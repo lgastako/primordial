@@ -1,0 +1,193 @@
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Primordial.Syntax.ParserSpec
+  ( prop_roundTrip
+  , spec_parser
+  ) where
+
+import Primordial.Prelude
+
+import Test.Hspec      ( Spec
+                       , describe
+                       , expectationFailure
+                       , it
+                       , shouldBe
+                       , shouldSatisfy
+                       )
+import Test.QuickCheck ( Property
+                       , counterexample
+                       , forAll
+                       , (===)
+                       )
+
+import qualified Data.Text as T
+
+import Primordial.Syntax         ( parseProgram
+                                 , renderSyntaxError
+                                 )
+import Primordial.Syntax.AST
+import Primordial.Syntax.Gen     ( genModule )
+import Primordial.Syntax.Helpers ( exprAs
+                                 , moduleAs
+                                 , patAs
+                                 , programOf
+                                 )
+import Primordial.Syntax.Pretty  ( renderModule )
+
+-- | Printing any (resolved) syntax tree and parsing the result gives back
+-- the same tree.
+prop_roundTrip :: Property
+prop_roundTrip = forAll genModule $ \m ->
+  let src = renderModule m
+  in counterexample (cs ("--- rendered source ---\n" <> src)) $
+       case parseProgram "<generated>" src of
+         Left err -> counterexample (cs (renderSyntaxError "<generated>" err)) False
+         Right m' -> stripSpans m' === m
+
+-- | The declarations of a module, without spans.
+declsOf :: Text -> Either Text [Decl]
+declsOf = map (moduleDecls . stripSpans) . programOf
+
+isLeft' :: Either a b -> Bool
+isLeft' = either (const True) (const False)
+
+n :: Text -> Name
+n = Name
+
+spec_parser :: Spec
+spec_parser = do
+  describe "declarations" $ do
+    it "parses data declarations" $
+      declsOf "data Maybe a = Nothing | Just a\ndata Void\n" `shouldBe` Right
+        [ DData noSpan (n "Maybe") [n "a"]
+            [ ConDecl noSpan (n "Nothing") []
+            , ConDecl noSpan (n "Just") [TVar noSpan (n "a")]
+            ]
+        , DData noSpan (n "Void") [] []
+        ]
+    it "parses type synonyms" $
+      moduleAs "type Pair a b = (a, b)" `shouldBe` Right "type Pair a b = (a, b)\n"
+    it "parses signatures for several names, including operators" $
+      declsOf "f, (+++) :: Int" `shouldBe` Right
+        [ DSig noSpan [n "f", n "+++"] (TCon noSpan (n "Int")) ]
+    it "parses function types right-associatively" $
+      moduleAs "f :: (a -> b) -> [a] -> Maybe b" `shouldBe`
+        Right "f :: (a -> b) -> [a] -> Maybe b\n"
+    it "groups adjacent equations into one function" $
+      map (map clauseCount) (declsOf "f 0 = 1\nf n = n\ng = 2\nf x = x\n")
+        `shouldBe` Right [Just (n "f", 2), Just (n "g", 1), Just (n "f", 1)]
+    it "parses infix definitions of operators" $
+      moduleAs "Cons x xs +++ ys = Cons x (xs +++ ys)\nx `plus` y = x + y\n" `shouldBe`
+        Right "Cons x xs +++ ys = Cons x (xs +++ ys)\n\nplus x y = (x + y)\n"
+    it "parses guards and where clauses" $
+      moduleAs "abs n\n  | n < 0 = negate n\n  | otherwise = n\n  where\n    unused = 1\n" `shouldBe`
+        Right "abs n\n  | (n < 0) = negate n\n  | otherwise = n\n  where\n    unused = 1\n"
+    it "rejects precedences above 9" $
+      moduleAs "infixl 10 +" `shouldSatisfy` isLeft'
+
+  describe "expressions" $ do
+    it "parses application left-associatively" $
+      exprAs "f x (g y) z" `shouldBe` Right "f x (g y) z"
+    it "parses lambdas, extending as far right as possible" $
+      exprAs "\\x (Just y) -> x + y" `shouldBe` Right "\\x (Just y) -> (x + y)"
+    it "parses if, tuples, lists and unit" $
+      exprAs "if c then (1, 'a', \"s\") else ([], [x, y], ())" `shouldBe`
+        Right "if c then (1, 'a', \"s\") else ([], [x, y], ())"
+    it "parses operators as values" $
+      exprAs "foldr (+) 0 ((:) x [])" `shouldBe` Right "foldr (+) 0 ((:) x [])"
+    it "parses type annotations, which bind loosest" $
+      exprAs "f x + 1 :: Int" `shouldBe` Right "((f x + 1) :: Int)"
+    it "parses hex integers" $
+      exprAs "0xFF" `shouldBe` Right "255"
+
+  describe "literals" $ do
+    it "decodes escapes in strings" $
+      case declsOf "s = \"a\\n\\t\\\\\\\"\\u{1F600}\\u{0}\"" of
+        Right [DFun _ _ [Clause _ [] (Rhs _ (Unguarded (ELit _ (LString t))) [])]] ->
+          t `shouldBe` "a\n\t\\\"\x1F600\0"
+        other -> expectationFailure ("unexpected: " <> show other)
+    it "re-escapes what needs escaping when printing" $
+      exprAs "\"tab\\there \\u{7} \\u{e9}\"" `shouldBe` Right "\"tab\\there \\u{7} \233\""
+    it "parses character literals, including quotes" $
+      exprAs "['x', '\\'', '\"']" `shouldBe` Right "['x', '\\'', '\"']"
+    it "rejects surrogate code points" $
+      exprAs "'\\u{D800}'" `shouldSatisfy` isLeft'
+
+  describe "lexical details" $ do
+    it "skips line comments and nested block comments" $
+      moduleAs "-- a comment\nx = 1 {- one {- two -} still one -} + 2 -- trailing\n" `shouldBe`
+        Right "x = (1 + 2)\n"
+    it "treats -- followed by a symbol as an operator, not a comment" $
+      exprAs "a --> b" `shouldBe` Right "(a --> b)"
+    it "allows keywords as prefixes of identifiers" $
+      exprAs "lettuce of' iffy" `shouldBe` Right "lettuce of' iffy"
+    it "rejects keywords as identifiers" $
+      moduleAs "let = 1" `shouldSatisfy` isLeft'
+
+  describe "layout" $ do
+    it "does not accept explicit semicolons (yet)" $
+      exprAs "let x = 1; in x" `shouldSatisfy` isLeft'  -- no explicit semicolons (yet)
+    it "parses one-line let and case" $
+      exprAs "let x = 1 in case x of A -> 2" `shouldBe`
+        Right "let x = 1\nin case x of\n     A -> 2"
+    it "continues an item on more-indented lines" $
+      moduleAs "f = g\n  x\n    y\n\ng = 1\n" `shouldBe` Right "f = g x y\n\ng = 1\n"
+    it "ends a block when a line is indented less than its items" $
+      -- '+ 3' is outside the case: it applies to the whole case expression.
+      moduleAs "f x = case x of\n        A -> 1\n        B -> 2\n    + 3\n" `shouldBe`
+        Right "f x = ((case x of\n          A -> 1\n          B -> 2) + 3)\n"
+    it "closes nested blocks one level at a time" $
+      moduleAs (T.unlines
+        [ "f x = case x of"
+        , "  A -> case y of"
+        , "    B -> 1"
+        , "    C -> 2"
+        , "  D -> 3"
+        ]) `shouldBe` Right (T.unlines
+        [ "f x = case x of"
+        , "        A -> case y of"
+        , "               B -> 1"
+        , "               C -> 2"
+        , "        D -> 3"
+        ])
+    it "allows 'in' in the column of the let's items" $
+      exprAs "let\n  x = 1\n  in x" `shouldBe` Right "let x = 1\nin x"
+    it "attaches where to the equation, not to a case alternative" $
+      case declsOf "f = case x of\n      A -> y\n  where\n    y = 2\n" of
+        Right [DFun _ _ [Clause _ [] (Rhs _ (Unguarded (ECase _ _ [CaseAlt _ _ (Rhs _ _ altWhere)])) eqWhere)]] -> do
+          length altWhere `shouldBe` 0
+          length eqWhere `shouldBe` 1
+        other -> expectationFailure ("unexpected: " <> show other)
+    it "ends a block at a comma that can't continue its last item" $
+      -- Regression: the fixity declaration used to swallow the tuple's comma.
+      exprAs "(case e of p -> x where infix 4 ==, y)" `shouldBe`
+        Right "(case e of\n   p -> x\n     where\n       infix 4 ==, y)"
+    it "counts columns in code points, so wide characters don't shift layout" $
+      -- Regression: megaparsec >= 9.7 counts these as two columns each.
+      moduleAs "x = (\"\54620\44544\", let a = 1\n               b = 2\n           in a)\n" `shouldBe`
+        Right "x = (\"\54620\44544\", let a = 1\n               b = 2\n           in a)\n"
+    it "expands tabs to the next multiple of 8" $
+      moduleAs "x = let a = 1\n\tb = 2\n    in a\n" `shouldBe`
+        Right "x = let a = 1\n        b = 2\n    in a\n"
+    it "rejects an alternative indented less than the first" $
+      moduleAs "f = case x of\n  A -> 1\n B -> 2\n" `shouldSatisfy` isLeft'
+    it "rejects a top-level declaration that is not in column 1's block" $
+      moduleAs "x = 1\n  y = 2\n" `shouldSatisfy` isLeft'
+
+  describe "patterns" $ do
+    it "parses nested constructor, tuple, list and literal patterns" $
+      patAs "Pair (Just _) [x, 'c', \"s\", 3] : (a, b) : ()" `shouldBe`
+        Right "(Pair (Just _) [x, 'c', \"s\", 3] : ((a, b) : ()))"
+
+  describe "the example program" $
+    it "round-trips examples/basics.prim" $ do
+      src <- readFile "examples/basics.prim"
+      case programOf src of
+        Left err -> expectationFailure (cs err)
+        Right m  -> map stripSpans (programOf (renderModule m)) `shouldBe` Right (stripSpans m)
+  where
+    clauseCount = \case
+      DFun _ name clauses -> Just (name, length clauses)
+      _                   -> Nothing

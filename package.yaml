@@ -21,6 +21,8 @@ dependencies:
 - containers
 - generic-lens
 - lens
+- megaparsec
+- prettyprinter
 - protolude
 - text
 - uuid
@@ -60,6 +62,8 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    build-tools:
+    - tasty-discover:tasty-discover
     dependencies:
     - primordial
     - QuickCheck

@@ -1,0 +1,326 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The surface-syntax parser. Produces unresolved operator sequences
+-- ('EOpSeq', 'POpSeq'); see "Primordial.Syntax.Fixity".
+--
+-- Grammar sketch (layout blocks marked @{ }@):
+--
+-- > module  ::= { topdecl }
+-- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
+-- >           | 'type' Con var* '=' type
+-- >           | decl
+-- > decl    ::= fixity | var (',' var)* '::' type | lhs rhs('=')
+-- > lhs     ::= var apat* | pat10 varop pat10
+-- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
+-- > exp     ::= opseq ['::' type]
+-- > opseq   ::= ['-'] lexp (op ['-'] lexp)*
+-- > lexp    ::= '\' apat+ '->' exp | 'let' { decl } 'in' exp
+-- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
+-- >           | aexp+
+-- > alt     ::= pat rhs('->')
+module Primordial.Syntax.Parser
+  ( parseExpr
+  , parseModule
+  , parsePat
+  , parseType
+  ) where
+
+import Primordial.Prelude hiding ( try )
+
+import Control.Monad.Fail ( fail )
+import Text.Megaparsec    ( eof
+                          , option
+                          , sepBy
+                          , sepBy1
+                          , try
+                          , (<?>)
+                          )
+
+import qualified Text.Megaparsec as MP
+
+import Primordial.Syntax.AST
+import Primordial.Syntax.Lexer
+
+-- * Entry points
+
+parseModule :: FilePath -> Text -> Either ParseError Module
+parseModule = runParser (moduleP <* eof)
+
+parseExpr :: FilePath -> Text -> Either ParseError Expr
+parseExpr = runParser (expr <* eof)
+
+parsePat :: FilePath -> Text -> Either ParseError Pat
+parsePat = runParser (pat <* eof)
+
+parseType :: FilePath -> Text -> Either ParseError Type
+parseType = runParser (typeP <* eof)
+
+-- * Declarations
+
+moduleP :: Parser Module
+moduleP = Module . groupClauses <$> block topDecl
+
+topDecl :: Parser Decl
+topDecl = dataDecl <|> typeDecl <|> localDecl
+
+-- | Declarations allowed in @let@ and @where@ blocks.
+localDecl :: Parser Decl
+localDecl = fixityDecl <|> sigDecl <|> funClause
+
+-- | Merge adjacent equations for the same name into one 'DFun'.
+groupClauses :: [Decl] -> [Decl]
+groupClauses = foldr step []
+  where
+    step (DFun s n cs1) (DFun s' n' cs2 : rest)
+      | n == n' = DFun (joinSpan s s') n (cs1 <> cs2) : rest
+    step d rest = d : rest
+
+dataDecl :: Parser Decl
+dataDecl = withSpan $ do
+  keyword "data"
+  n    <- Name <$> conId
+  vs   <- many (Name <$> varId)
+  cons <- option [] (reservedOp "=" *> sepBy1 conDecl (reservedOp "|"))
+  pure (\s -> DData s n vs cons)
+  where
+    conDecl = withSpan $ do
+      n  <- Name <$> conId
+      ts <- many atype
+      pure (\s -> ConDecl s n ts)
+
+typeDecl :: Parser Decl
+typeDecl = withSpan $ do
+  keyword "type"
+  n  <- Name <$> conId
+  vs <- many (Name <$> varId)
+  reservedOp "="
+  t <- typeP
+  pure (\s -> DType s n vs t)
+
+fixityDecl :: Parser Decl
+fixityDecl = withSpan $ do
+  assoc <- MP.choice
+    [ AssocLeft  <$ keyword "infixl"
+    , AssocRight <$ keyword "infixr"
+    , AssocNone  <$ keyword "infix"
+    ]
+  prec <- integer
+  when (prec > 9) $ fail "operator precedence must be between 0 and 9"
+  -- A comma only continues the list if an operator follows it, so a block
+  -- ending in a fixity declaration can be followed by a comma on the same
+  -- line, as in @(case e of p -> x where infix 4 ==, y)@.
+  ops <- (:) <$> opName <*> many (try (punct ',' *> opName))
+  pure (\s -> DFixity s (OpFixity assoc (fromIntegral prec)) ops)
+  where
+    opName = Name <$> (varSym <|> conSym <|> backtick (varId <|> conId))
+
+sigDecl :: Parser Decl
+sigDecl = withSpan $ do
+  ns <- try (sepBy1 varName (punct ',') <* reservedOp "::")
+  t  <- typeP
+  pure (\s -> DSig s ns t)
+
+-- | One equation; 'groupClauses' merges equations into functions.
+funClause :: Parser Decl
+funClause = withSpan $ do
+  (n, ps) <- try infixLhs <|> prefixLhs
+  r       <- rhs (reservedOp "=")
+  pure (\s -> DFun s n [Clause s ps r])
+  where
+    infixLhs = do
+      l  <- conAppPat
+      op <- Name <$> (varSym <|> backtick varId)
+      r  <- conAppPat
+      pure (op, [l, r])
+    prefixLhs = (,) <$> varName <*> many apat
+
+-- | A variable name, or a variable operator in parentheses: @f@, @(+)@.
+varName :: Parser Name
+varName = Name <$> (varId <|> try (punct '(' *> varSym <* punct ')'))
+  <?> "variable"
+
+-- | A right-hand side whose separator is @=@ (equations) or @->@ (case
+-- alternatives).
+rhs :: Parser () -> Parser Rhs
+rhs sep = withSpan $ do
+  body <- guardedBody <|> unguardedBody
+  ws   <- option [] (keyword "where" *> (groupClauses <$> block localDecl))
+  pure (\s -> Rhs s body ws)
+  where
+    unguardedBody = Unguarded <$> (sep *> expr)
+    guardedBody   = Guarded <$> some guardP
+    guardP    = withSpan $ do
+      reservedOp "|"
+      cond <- expr
+      sep
+      e <- expr
+      pure (\s -> Guard s cond e)
+
+-- * Types
+
+typeP :: Parser Type
+typeP = do
+  t <- btype
+  option t $ do
+    reservedOp "->"
+    r <- typeP
+    pure (TFun (joinSpan (typeSpan t) (typeSpan r)) t r)
+
+btype :: Parser Type
+btype = do
+  t  <- atype
+  ts <- many atype
+  pure (foldl' tapp t ts)
+  where
+    tapp f x = TApp (joinSpan (typeSpan f) (typeSpan x)) f x
+
+atype :: Parser Type
+atype = withSpan (MP.choice [var, con, parens, listT]) <?> "type"
+  where
+    var    = flip TVar . Name <$> varId
+    con    = flip TCon . Name <$> conId
+    listT  = flip TList <$> (punct '[' *> typeP <* punct ']')
+    parens = do
+      ts <- punct '(' *> sepBy typeP (punct ',') <* punct ')'
+      pure $ case ts of
+        [t] -> const t
+        _   -> flip TTuple ts
+
+-- * Patterns
+
+-- | A full pattern: constructor applications joined by constructor operators.
+pat :: Parser Pat
+pat = withSpan $ do
+  p0   <- conAppPat
+  rest <- many ((,) <$> conOp <*> conAppPat)
+  pure $ case rest of
+    [] -> const p0
+    _  -> \s -> POpSeq s (OpOperand p0 : concatMap (\(o, p) -> [o, OpOperand p]) rest)
+  where
+    conOp = withSpan $ do
+      n <- Name <$> (conSym <|> backtick conId)
+      pure (\s -> OpOperator s n)
+
+-- | A constructor applied to arguments, or an atomic pattern.
+conAppPat :: Parser Pat
+conAppPat = conApp <|> apat
+  where
+    conApp = withSpan $ do
+      n    <- Name <$> conId
+      args <- many apat
+      pure (\s -> PCon s n args)
+
+-- | An atomic pattern: one that never needs parentheses as an argument.
+apat :: Parser Pat
+apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
+  where
+    wild   = PWild <$ keyword "_"
+    var    = flip PVar . Name <$> varId
+    con    = (\n s -> PCon s (Name n) []) <$> conId
+    lit    = flip PLit <$> literal
+    listP  = flip PList <$> (punct '[' *> sepBy pat (punct ',') <* punct ']')
+    parens = do
+      ps <- punct '(' *> sepBy pat (punct ',') <* punct ')'
+      pure $ case ps of
+        [p] -> const p
+        _   -> flip PTuple ps
+
+-- * Expressions
+
+expr :: Parser Expr
+expr = do
+  e <- opExpr
+  option e $ do
+    reservedOp "::"
+    t <- typeP
+    pure (EAnn (joinSpan (exprSpan e) (typeSpan t)) e t)
+
+-- | A flat operator sequence; a single operand is returned as itself.
+opExpr :: Parser Expr
+opExpr = withSpan $ do
+  e0   <- operand
+  rest <- many ((:) <$> operatorItem <*> operand)
+  pure $ case e0 <> concat rest of
+    [OpOperand e] -> const e
+    items         -> \s -> EOpSeq s items
+  where
+    operand = do
+      neg <- optional (withSpan (OpNegate <$ minus))
+      e   <- lexp
+      pure (maybe [] pure neg <> [OpOperand e])
+    minus = lexeme (try (MP.single '-' <* MP.notFollowedBy (MP.satisfy isSymbolChar)))
+    operatorItem = withSpan $ do
+      n <- Name <$> (varSym <|> conSym <|> backtick (varId <|> conId))
+      pure (\s -> OpOperator s n)
+
+lexp :: Parser Expr
+lexp = MP.choice [lambda, letE, ifE, caseE, fexp]
+  where
+    lambda = withSpan $ do
+      reservedOp "\\"
+      ps <- some apat
+      reservedOp "->"
+      body <- expr
+      pure (\s -> ELam s ps body)
+    letE = withSpan $ do
+      keyword "let"
+      ds <- groupClauses <$> block localDecl
+      keyword "in"
+      body <- expr
+      pure (\s -> ELet s ds body)
+    ifE = withSpan $ do
+      keyword "if"
+      c <- expr
+      keyword "then"
+      t <- expr
+      keyword "else"
+      e <- expr
+      pure (\s -> EIf s c t e)
+    caseE = withSpan $ do
+      keyword "case"
+      scrut <- expr
+      keyword "of"
+      alts <- block caseAlt
+      pure (\s -> ECase s scrut alts)
+    caseAlt = withSpan $ do
+      p <- pat
+      r <- rhs (reservedOp "->")
+      pure (\s -> CaseAlt s p r)
+
+-- | Function application.
+fexp :: Parser Expr
+fexp = do
+  f    <- aexp
+  args <- many aexp
+  pure (foldl' eapp f args)
+  where
+    eapp f x = EApp (joinSpan (exprSpan f) (exprSpan x)) f x
+
+aexp :: Parser Expr
+aexp = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
+  where
+    var  = flip EVar . Name <$> varId
+    con  = flip ECon . Name <$> conId
+    lit  = flip ELit <$> literal
+    listE = flip EList <$> (punct '[' *> sepBy expr (punct ',') <* punct ']')
+    parens = do
+      punct '('
+      opRef <|> tupleOrParens
+    -- (+), (:), (-): an operator used as a value
+    opRef = try $ do
+      n <- Name <$> (varSym <|> conSym)
+      punct ')'
+      pure (\s -> if isConName n then ECon s n else EVar s n)
+    tupleOrParens = do
+      es <- sepBy expr (punct ',') <* punct ')'
+      pure $ case es of
+        [e] -> const e
+        _   -> flip ETuple es
+
+literal :: Parser Literal
+literal = MP.choice
+  [ LInt    <$> integer
+  , LChar   <$> charLiteral
+  , LString <$> stringLiteral
+  ]

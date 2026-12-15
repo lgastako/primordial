@@ -1,0 +1,246 @@
+{-# LANGUAGE DataKinds         #-}
+{-# LANGUAGE DeriveGeneric     #-}
+{-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE FlexibleContexts  #-}
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TypeApplications  #-}
+
+-- | The surface syntax tree, as produced by the parser.
+--
+-- Every node carries a 'Span'. Operator sequences are parsed flat into
+-- 'EOpSeq' / 'POpSeq' and turned into 'EOp' / 'ENeg' / 'PCon' by
+-- "Primordial.Syntax.Fixity"; nothing after fixity resolution should ever see
+-- an @*OpSeq@ node.
+module Primordial.Syntax.AST
+  ( -- * Source locations
+    Pos(..)
+  , Span(..)
+  , noSpan
+  , joinSpan
+  , stripSpans
+    -- * Names
+  , Name(..)
+  , isConName
+  , isOperatorName
+    -- * Syntax
+  , Assoc(..)
+  , Body(..)
+  , CaseAlt(..)
+  , Clause(..)
+  , ConDecl(..)
+  , Decl(..)
+  , Expr(..)
+  , Guard(..)
+  , Literal(..)
+  , Module(..)
+  , OpFixity(..)
+  , OpItem(..)
+  , Pat(..)
+  , Rhs(..)
+  , Type(..)
+    -- * Spans of nodes
+  , declSpan
+  , exprSpan
+  , patSpan
+  , typeSpan
+  ) where
+
+import Primordial.Prelude
+
+import Control.Lens                ( over )
+import Data.Generics.Product.Types ( HasTypes
+                                   , types
+                                   )
+
+import qualified Data.Char as C
+import qualified Data.Text as T
+
+-- * Source locations
+
+-- | A 1-based line and column.
+data Pos = Pos
+  { posLine   :: !Int
+  , posColumn :: !Int
+  } deriving (Eq, Generic, Ord, Show)
+
+-- | The region of source a node came from: 'spanEnd' is the position just
+-- after the node's last character.
+data Span = Span
+  { spanStart :: !Pos
+  , spanEnd   :: !Pos
+  } deriving (Eq, Generic, Ord, Show)
+
+-- | The span of nodes that did not come from source (generated or desugared).
+noSpan :: Span
+noSpan = Span (Pos 0 0) (Pos 0 0)
+
+-- | The smallest span covering both arguments, assuming the first comes first.
+joinSpan :: Span -> Span -> Span
+joinSpan a b = Span (spanStart a) (spanEnd b)
+
+-- | Replace every span inside a value with 'noSpan', for comparing trees
+-- structurally.
+stripSpans :: HasTypes s Span => s -> s
+stripSpans = over (types @Span) (const noSpan)
+
+-- * Names
+
+newtype Name = Name { unName :: Text }
+  deriving (Eq, Generic, Ord, Show)
+
+-- | Constructors start with an upper-case letter; constructor operators start
+-- with @:@.
+isConName :: Name -> Bool
+isConName (Name t) = case T.uncons t of
+  Just (c, _) -> C.isUpper c || c == ':'
+  Nothing     -> False
+
+-- | Operators are made of symbol characters (@+@, @<>@, @:@); identifiers are
+-- not, even when used infix with backticks.
+isOperatorName :: Name -> Bool
+isOperatorName (Name t) = case T.uncons t of
+  Just (c, _) -> not (C.isAlpha c || c == '_')
+  Nothing     -> False
+
+-- * Syntax
+
+data Literal
+  = LInt Integer
+  | LChar Char
+  | LString Text
+  deriving (Eq, Generic, Show)
+
+data Type
+  = TVar Span Name
+  | TCon Span Name
+  | TApp Span Type Type
+  | TFun Span Type Type
+  | TTuple Span [Type]       -- ^ @()@ is the empty tuple; never one element
+  | TList Span Type
+  deriving (Eq, Generic, Show)
+
+-- | One element of a flat, not yet fixity-resolved operator sequence.
+data OpItem a
+  = OpOperand a
+  | OpOperator Span Name
+  | OpNegate Span            -- ^ prefix @-@ (expressions only)
+  deriving (Eq, Foldable, Functor, Generic, Show, Traversable)
+
+data Pat
+  = PVar Span Name
+  | PWild Span
+  | PLit Span Literal
+  | PCon Span Name [Pat]     -- ^ also resolved constructor operators: @x : xs@
+  | PTuple Span [Pat]        -- ^ @()@ is the empty tuple; never one element
+  | PList Span [Pat]
+  | POpSeq Span [OpItem Pat] -- ^ unresolved; removed by fixity resolution
+  deriving (Eq, Generic, Show)
+
+data Expr
+  = EVar Span Name
+  | ECon Span Name
+  | ELit Span Literal
+  | EApp Span Expr Expr
+  | ELam Span [Pat] Expr
+  | ELet Span [Decl] Expr
+  | EIf Span Expr Expr Expr
+  | ECase Span Expr [CaseAlt]
+  | ETuple Span [Expr]        -- ^ @()@ is the empty tuple; never one element
+  | EList Span [Expr]
+  | EAnn Span Expr Type       -- ^ @e :: t@
+  | ENeg Span Expr            -- ^ prefix negation, after fixity resolution
+  | EOp Span Name Expr Expr   -- ^ binary operator, after fixity resolution
+  | EOpSeq Span [OpItem Expr] -- ^ unresolved; removed by fixity resolution
+  deriving (Eq, Generic, Show)
+
+-- | The right-hand side of an equation or case alternative, with its @where@
+-- bindings (which scope over all guards).
+data Rhs = Rhs Span Body [Decl]
+  deriving (Eq, Generic, Show)
+
+data Body
+  = Unguarded Expr
+  | Guarded [Guard]
+  deriving (Eq, Generic, Show)
+
+-- | @| condition = result@ (or @->@ in a case alternative).
+data Guard = Guard Span Expr Expr
+  deriving (Eq, Generic, Show)
+
+-- | One equation of a function: its argument patterns and right-hand side.
+data Clause = Clause Span [Pat] Rhs
+  deriving (Eq, Generic, Show)
+
+data CaseAlt = CaseAlt Span Pat Rhs
+  deriving (Eq, Generic, Show)
+
+data Assoc
+  = AssocLeft
+  | AssocRight
+  | AssocNone
+  deriving (Eq, Generic, Ord, Show)
+
+data OpFixity = OpFixity Assoc Int
+  deriving (Eq, Generic, Show)
+
+data ConDecl = ConDecl Span Name [Type]
+  deriving (Eq, Generic, Show)
+
+data Decl
+  = DSig Span [Name] Type                 -- ^ @f, g :: t@
+  | DFun Span Name [Clause]               -- ^ all adjacent equations for one name
+  | DData Span Name [Name] [ConDecl]      -- ^ @data T a = C a | D@
+  | DType Span Name [Name] Type           -- ^ @type T a = t@
+  | DFixity Span OpFixity [Name]          -- ^ @infixl 6 +, -@
+  deriving (Eq, Generic, Show)
+
+newtype Module = Module { moduleDecls :: [Decl] }
+  deriving (Eq, Generic, Show)
+
+-- * Spans of nodes
+
+exprSpan :: Expr -> Span
+exprSpan = \case
+  EVar s _     -> s
+  ECon s _     -> s
+  ELit s _     -> s
+  EApp s _ _   -> s
+  ELam s _ _   -> s
+  ELet s _ _   -> s
+  EIf s _ _ _  -> s
+  ECase s _ _  -> s
+  ETuple s _   -> s
+  EList s _    -> s
+  EAnn s _ _   -> s
+  ENeg s _     -> s
+  EOp s _ _ _  -> s
+  EOpSeq s _   -> s
+
+patSpan :: Pat -> Span
+patSpan = \case
+  PVar s _   -> s
+  PWild s    -> s
+  PLit s _   -> s
+  PCon s _ _ -> s
+  PTuple s _ -> s
+  PList s _  -> s
+  POpSeq s _ -> s
+
+typeSpan :: Type -> Span
+typeSpan = \case
+  TVar s _   -> s
+  TCon s _   -> s
+  TApp s _ _ -> s
+  TFun s _ _ -> s
+  TTuple s _ -> s
+  TList s _  -> s
+
+declSpan :: Decl -> Span
+declSpan = \case
+  DSig s _ _      -> s
+  DFun s _ _      -> s
+  DData s _ _ _   -> s
+  DType s _ _ _   -> s
+  DFixity s _ _   -> s

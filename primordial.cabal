@@ -26,6 +26,12 @@ source-repository head
 library
   exposed-modules:
       Primordial.Prelude
+      Primordial.Syntax
+      Primordial.Syntax.AST
+      Primordial.Syntax.Fixity
+      Primordial.Syntax.Lexer
+      Primordial.Syntax.Parser
+      Primordial.Syntax.Pretty
   other-modules:
       Paths_primordial
   hs-source-dirs:
@@ -37,6 +43,8 @@ library
     , containers
     , generic-lens
     , lens
+    , megaparsec
+    , prettyprinter
     , protolude
     , text
     , uuid
@@ -56,7 +64,9 @@ executable primordial
     , containers
     , generic-lens
     , lens
+    , megaparsec
     , optparse-applicative
+    , prettyprinter
     , primordial
     , protolude
     , text
@@ -68,10 +78,16 @@ test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
   other-modules:
+      Primordial.Syntax.FixitySpec
+      Primordial.Syntax.Gen
+      Primordial.Syntax.Helpers
+      Primordial.Syntax.ParserSpec
       Paths_primordial
   hs-source-dirs:
       test
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
+  build-tool-depends:
+      tasty-discover:tasty-discover
   build-depends:
       QuickCheck
     , base >=4.7 && <5
@@ -80,6 +96,8 @@ test-suite primordial-test
     , generic-lens
     , hspec
     , lens
+    , megaparsec
+    , prettyprinter
     , primordial
     , protolude
     , tasty

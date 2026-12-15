@@ -1,0 +1,40 @@
+-- A tour of the syntax the parser understands so far.
+
+data List a = Nil | Cons a (List a)
+
+data Maybe a = Nothing | Just a
+
+type Pair a b = (a, b)
+
+infixr 5 +++
+
+(+++) :: List a -> List a -> List a
+Nil +++ ys = ys
+Cons x xs +++ ys = Cons x (xs +++ ys)
+
+length :: List a -> Int
+length xs = case xs of
+  Nil -> 0
+  Cons _ rest -> 1 + length rest
+
+fromList :: [a] -> List a
+fromList xs = case xs of
+  [] -> Nil
+  y : ys -> Cons y (fromList ys)
+
+classify :: Int -> String
+classify n
+  | n < 0 = "negative"
+  | n == 0 = "zero"
+  | otherwise = describe big
+  where
+    big = n > 100
+    describe b = if b then "big" else "small"
+
+{- Layout, lambdas, operators
+   and {- nested -} comments. -}
+main :: Int
+main =
+  let double = \x -> x * 2
+      xs = fromList [1, 2, 3]
+  in - double (length (xs +++ xs)) `div` 2 * 3 + 1

@@ -1,0 +1,431 @@
+# CLAUDE.md
+
+Guidance for working in this repository. Claude does most of the day-to-day
+maintenance here; John will point out style or design specifics as they come up.
+
+## What this project is
+
+`primordial` is the bootstrap (v0) compiler for a new programming language, written
+in Haskell. The long-term goal is a **self-modifying agent written in its own
+language**, running in the browser, able to change itself and hot-swap the changes
+with zero downtime.
+
+### The language
+
+- **Haskell-like in syntax and foundations**: pure, statically typed, Hindley-Milner
+  inference, algebraic data types, pattern matching, records.
+- **Lazy by default.** Typeclasses are planned, but not for the first milestone.
+- **Effects follow Roc's platform model.** Programs are pure, and all effects come
+  from the host platform.
+- **Content-addressed definitions**, inspired by Unison. Definitions and interfaces
+  are identified by hash. This gives versioning and safe hot swapping, and makes an
+  interface change produce a new identity instead of silently half-matching.
+
+### The VM and runtime model
+
+The VM is high-level, closer to the JVM than to a raw machine. Programs never deal
+with hosts, ports, URLs, credentials or file paths.
+
+- **Named, typed endpoints** are the only way to reach the world, for example
+  `PostgreSQLDbEndpoint (Name "CustomerDB")` or `CAS (Name "Artifacts")`. An
+  endpoint type is an interface; a name is a logical handle.
+- **A binding layer outside the program** maps endpoints to real resources: a CAS
+  might be IPFS, a local directory or Redis; a DB endpoint maps to a connection
+  string with credentials. The program never sees any of this.
+- **Endpoints are resolved dynamically, at runtime.** Resolution returns a
+  `Result`, because bindings can be missing, revoked or rebound. Handles should be
+  revocable.
+- **The resolver is itself a capability.** Code receives a scoped resolver and can
+  only pass narrowed versions of it to others. Names must never become ambient
+  authority. Rough shape:
+  ```haskell
+  resolve : Resolver -> Iface t -> Name -> Eff (Result ResolveError t)
+  narrow  : Resolver -> NamePattern -> Resolver
+  ```
+- **There are two kinds of endpoint:**
+  - *Derived* endpoints are interfaces implemented in-language from endpoints the
+    code already holds. They can never grant more authority than their parts. The
+    agent may invent these freely, and that is an explicit sub-goal.
+  - *Primitive* endpoints are backed by a host adapter and a real-world binding.
+    Creating one expands authority, so it goes through the human-controlled layer.
+- **Profiles decide which endpoint types exist at all.** Low-level interfaces (raw
+  files, sockets) exist for bootstrapping, but the "blessed" profiles do not expose
+  them. Concretely, a profile is the set of host imports a module may link against.
+
+### Compilation target
+
+- **WasmGC.** Use GC structs and arrays, not a hand-written garbage collector.
+  Guile Hoot is a useful reference for compiling a functional language this way.
+- The emitted WASM is tested under **Node**, since V8 supports WasmGC, so tests run
+  from `stack test` without a browser.
+- **Write our own binary WASM encoder** with `ByteString` builders. Existing Haskell
+  WASM libraries are thin and predate WasmGC, and we need full control over the GC
+  type encodings.
+- Primitive endpoints become WIT-style host imports. In the browser the host is JS:
+  IndexedDB or OPFS for a local CAS, `fetch` to an IPFS gateway, and so on.
+
+### Bootstrapping plan
+
+1. **v0 (this repo):** a Haskell compiler that parses the language, type-checks it,
+   emits WasmGC and runs `main` under Node.
+2. Rewrite the compiler in the language itself, and compile it once with v0. The
+   resulting `.wasm` compiler runs in the browser, and from then on the system is
+   self-hosting.
+3. The agent loop: the agent proposes a source change, the in-browser compiler
+   builds it, it's tested in a sandbox, and the code is hot-swapped. The swap,
+   test-gate and rollback machinery lives in a small fixed kernel **outside the
+   agent's reach**.
+
+**Milestones toward the first working loop:**
+
+1. **Parser** (done): layout-sensitive parsing, fixity resolution and a
+   pretty-printer that round-trips. See "The front end" below.
+2. **Type checker:** Hindley-Milner inference over the parsed module.
+3. **Code generation:** emit WasmGC and run `main` under Node.
+4. **Laziness:** thunks and forcing in the generated code.
+
+After those: hot-swap one function, and add one CAS endpoint backed by IndexedDB.
+
+**Keeping self-hosting viable.** The compiler will eventually be rewritten in the
+language itself. Laziness and (later) typeclasses are fine to rely on, because the
+language will have them. Avoid building the compiler core on GHC-specific type-level
+features (GADTs, type families, heavy `DataKinds`) unless there is a real need, so
+the rewrite stays straightforward.
+
+## Build and tooling
+
+- Build with **Stack** and **hpack**. `package.yaml` is the source of truth; never
+  edit `primordial.cabal` by hand.
+- Modules are picked up automatically from `src/`, `app/` and `test/`.
+- The language is `Haskell2010`, so extensions must be enabled explicitly.
+- `ghc-options` include `-Wall` and `-Wmissing-export-lists`, so **every module needs
+  an explicit export list**, test modules included. Keep the build warning-free.
+- Makefile targets:
+  - `make build` builds with `-O2`.
+  - `make develop` runs ghcid on `stack ghci`.
+  - `make run ARGS=...` runs the executable.
+  - `make watch` runs `stack test --fast --file-watch`.
+- The CLI (`app/Main.hs`) uses optparse-applicative subcommands.
+
+## Language extensions
+
+Enable extensions **with per-file pragmas**, never `default-extensions` in
+package.yaml; more tooling understands per-file pragmas. Every module starts with
+at least:
+
+```haskell
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+```
+
+Add others per file as needed (`LambdaCase`, `DeriveGeneric`, `OverloadedLabels`,
+`ScopedTypeVariables`, `TypeApplications`, `DataKinds`, and so on). Sort them, and
+align the closing `#-}` as `app/Main.hs` does.
+
+## The prelude: `Primordial.Prelude` (Protolude)
+
+- **Always `import Primordial.Prelude`.** Never import Protolude directly, and never
+  use the implicit Prelude.
+- Project-wide helpers belong in `Primordial.Prelude`.
+- It re-exports `protolude-0.3.5` (the version pinned by the Stackage snapshot) and
+  adds `cs`.
+- It **hides the kind `Type`**, because the compiler's own syntax trees use that
+  name everywhere. Import `Data.Kind (Type)` in the rare module that needs the kind.
+- It imports `Data.Generics.Labels ()`, so `#field` lenses work in every module.
+
+### Missing or renamed compared with the standard Prelude
+
+| Prelude                            | Here                                                              |
+|------------------------------------|-------------------------------------------------------------------|
+| `error`                            | `panic :: HasCallStack => Text -> a` (`error` is not exported)    |
+| `id`                               | `identity`                                                        |
+| `head :: [a] -> a`                 | `head :: Foldable f => f a -> Maybe a`                            |
+| `tail`, `init`, `last`, `(!!)`     | `tailMay`, `initMay`, `lastMay`, `atMay`, plus `*Def` and `*Safe` variants |
+| `maximum` / `minimum` on empty     | prefer `maximumMay` / `minimumMay`                                |
+| `fromJust`, `read`                 | pattern match, `fromMaybe`, `readMaybe`, `readEither`             |
+| `lookup` (on assoc lists)          | not exported; use a `Map` or import `Data.List (lookup)`          |
+| `undefined`, `trace*`              | exported, but they raise **warnings**; never commit them          |
+| `notImplemented`                   | a warning-raising placeholder, also never committed               |
+
+If you really need a partial function, import it explicitly from
+`Protolude.Partial` or `Protolude.Unsafe`. That makes it greppable.
+
+### Generalised functions
+
+- **`map` is `fmap`.** It works on any `Functor`, so `map f (Just x)` is fine.
+- **`show :: (Show a, StringConv String b) => a -> b`** returns any string type.
+  This is convenient, but it is ambiguous when nothing fixes the result type
+  (see below).
+- **`putStrLn` and `putStr`** go through a `Print` class over `String`, `Text`,
+  `LText`, `ByteString` and `LByteString`. Under `OverloadedStrings`, a call like
+  `putStrLn "hi"` is ambiguous. **Prefer `putText`** (and `putErrText`, `putLText`,
+  `putByteString`).
+- **`print`, `putText`, `throwIO` and `throwTo` are lifted to `MonadIO`.**
+- **`sum` and `product` are strict** (`foldl'`).
+- **Text-based IO and string functions:** `readFile`, `writeFile`, `appendFile`,
+  `getLine`, `getContents`, `interact`, `lines`, `words`, `unlines` and `unwords` all
+  use strict `Text`. `getArgs` still returns `[String]`.
+- **`die :: Text -> IO a`.**
+
+### String conversion: `cs` and `toS`
+
+There are two polymorphic conversion functions in scope:
+
+- **`cs` is our default.** It is defined in `Primordial.Prelude` as
+  `strConv Lenient`. It converts between `String`, `Text`, `LText`, `ByteString`
+  and `LByteString` in every direction. When it decodes bytes to text, it
+  **replaces invalid UTF-8 with U+FFFD** instead of failing.
+- **`toS`** is Protolude's `ConvertText`. It is total, but it deliberately has **no
+  conversion between bytes and text**. Don't use it; use `cs`.
+
+Rules:
+
+1. **Use `cs` everywhere, except at untrusted boundaries.**
+2. At an untrusted boundary, decode explicitly and handle the failure. Examples are
+   source files the compiler reads, network or endpoint payloads, and anything
+   user-supplied. Use `decodeUtf8' :: ByteString -> Either UnicodeException Text`,
+   or `strConv Strict` from `Protolude.Conv`. This way encoding bugs surface instead
+   of turning silently into U+FFFD.
+3. **Ambiguity is the main gotcha.** `cs` (`StringConv a b => a -> b`) and `show`
+   are polymorphic in both directions. Both sides must be fixed by context:
+   ```haskell
+   putText (cs bytes)              -- fine: putText fixes Text, bytes fixes the source
+   let t = cs (show n)             -- ambiguous: annotate
+   let t = cs (show n :: String) :: Text
+   let t = show n :: Text          -- better: show already targets any string type
+   cs "literal"                    -- ambiguous under OverloadedStrings: just use the literal
+   ```
+   With `TypeApplications`, the type order is source then target:
+   `cs @ByteString @Text b`, and `show @Int @Text n`.
+4. Don't write `cs (show x)`. `show` already produces the string type you need.
+
+### Name clashes with Protolude exports
+
+Protolude puts many common names in scope. Several of them collide with names a
+compiler naturally wants:
+
+`check`, `link`, `force`, `local`, `sym`, `trans`, `repr`, `cast`, `state`, `get`,
+`put`, `ask`, `reader`, `group`, `replace`, `ignore`, `try`, `handle`, `retry`,
+`wait`, `first`, `second`, `fold`, `swap`, `zero`, `one`, `bit`, `shift`, `ord`,
+`chr`, `option`, `diff`.
+
+A top-level definition with one of these names causes an "ambiguous occurrence"
+error at its use sites, and a local binding with one causes a `-Wname-shadowing`
+warning. Either pick a different name (`typeCheck`, `linkModule`, `forceThunk`), or
+hide the Protolude version in that module:
+
+```haskell
+import Primordial.Prelude hiding ( check, link )
+```
+
+Prefer renaming for local bindings, and `hiding` when the name is the module's
+natural vocabulary.
+
+Protolude also exports **types and record fields** that collide with compiler or
+library vocabulary:
+
+- From `Data.Monoid`: `Alt`, `First`, `Last`, `Sum`, `Product`, `Any`, `All`,
+  `Dual`, `Endo`, `Ap`. That's why case alternatives are `CaseAlt` in the AST.
+- From `GHC.Generics`: `Fixity`, `Associativity`, `Prefix`, `Infix`, `Constructor`,
+  `Selector`, `Datatype`, `Meta`. That's why the AST uses `OpFixity` and `Assoc`.
+- From `GHC.ExecutionStack`: `Location`, `SrcLoc`, and their fields `sourceLine`,
+  `sourceColumn`, `srcLoc`, `objectName`, `functionName`. These clash with
+  megaparsec's `SourcePos` fields, so `Primordial.Syntax.Lexer` hides them.
+- `try` is `Control.Exception.try`. Modules that use megaparsec need
+  `import Primordial.Prelude hiding ( try )`.
+
+When a new type name is ambiguous, check `ghci> :info Name` before choosing a
+workaround.
+
+Two other gaps:
+
+- **`fail` is not exported.** Protolude exports the `MonadFail` class without its
+  method, so import `Control.Monad.Fail ( fail )` where a parser needs it.
+- **Use Protolude's `many`, `some` and `optional`** (from `Alternative`). Don't import
+  megaparsec's same-named combinators; they would be ambiguous.
+
+Also note that `first` and `second` are the **Bifunctor** versions, not the Arrow
+versions.
+
+### Also in scope
+
+- **mtl:** `State`/`StateT`, `Reader`/`ReaderT`, `Except`/`ExceptT`, `MonadState`,
+  `MonadReader`, `MonadError`, `get`, `put`, `gets`, `modify`, `asks`, `local`,
+  `throwError`, `catchError`, `lift`, `liftIO`.
+- **STM and async:** `STM`, `atomically`, `async`, `wait`, `race`, `concurrently`,
+  `MVar`, `Chan`.
+- **Exceptions:** `Exception`, `SomeException`, `try`, `catch`, `bracket`,
+  `finally`, `evaluate`.
+- **Combinators:**
+  - `bool :: a -> a -> Bool -> a`
+  - `(&)`, `on`, `(<&>)`, `($>)`, `void`, `foreach`, `(<<$>>)`
+  - `whenM`, `unlessM`, `ifM`, `guardM`
+  - `note :: e -> Maybe a -> Either e a`
+  - `hush :: Either e a -> Maybe a`
+  - `maybeToRight`, `rightToMaybe`
+  - `ordNub`, `sortOn`, `uncons`, `unsnoc`, `applyN`, `pass` (`pure ()`)
+- **Types only:**
+  - `Map`, `Set`, `Seq`, `IntMap` and `IntSet` are exported **as types only**.
+    Their functions need qualified imports.
+  - `Text`, `LText`, `ByteString`, `LByteString`, `NonEmpty (:|)`, `Proxy`, `Void`,
+    `Generic`, `Typeable`, `Hashable`, `NFData`.
+
+## Imports
+
+- **Use explicit import lists** for every unqualified import other than the prelude.
+- **Standard qualified aliases:**
+
+  | Module                                  | Alias    |
+  |-----------------------------------------|----------|
+  | `Data.Map.Strict`                       | `Map`    |
+  | `Data.Set`                              | `Set`    |
+  | `Data.Sequence`                         | `Seq`    |
+  | `Data.IntMap.Strict`                    | `IntMap` |
+  | `Data.Text`                             | `T`      |
+  | `Data.Text.Lazy`                        | `LT`     |
+  | `Data.ByteString`                       | `BS`     |
+  | `Data.ByteString.Lazy`                  | `LBS`    |
+  | `Data.ByteString.Builder`               | `BB`     |
+  | `Data.Vector`                           | `V`      |
+  | `Data.Char`                             | `C`      |
+  | `Data.Aeson` (and related modules)      | `JSON`   |
+  | `Database.PostgreSQL.Simple`            | `PG`     |
+
+  For anything else, choose a short, obvious alias; John will adjust specifics.
+
+- **Lens:** import `Control.Lens` with an explicit list (`(^.)`, `(.~)`, `(%~)`,
+  `(?~)`, `view`, `over`, `set`, `Lens'`, and so on). An open import clashes with
+  Protolude over `uncons`, `unsnoc` and `(<&>)`.
+
+## Records and lenses
+
+- **Use generic-lens with `OverloadedLabels` and `#field` access.** Records derive
+  `Generic`, which needs `DeriveGeneric` under Haskell2010:
+  ```haskell
+  {-# LANGUAGE DataKinds         #-}
+  {-# LANGUAGE DeriveGeneric     #-}
+  {-# LANGUAGE OverloadedLabels  #-}
+
+  data Binding = Binding { name :: Text, arity :: Int }
+    deriving (Eq, Generic, Show)
+
+  bump :: Binding -> Binding
+  bump b = b & #arity %~ (+ 1)
+
+  label :: Binding -> Text
+  label b = b ^. #name
+  ```
+- `#field` needs the orphan instance from `Data.Generics.Labels`.
+  `Primordial.Prelude` imports it, and instances propagate through imports, so
+  every module has it.
+- For "every X inside this value", use generic-lens's `types`, for example
+  `over (types @Span) (const noSpan)`. That's how `stripSpans` works.
+- Sum types (like the AST) use positional fields, because record fields on sum
+  types are partial (`-Wpartial-fields`). Labels are for single-constructor records.
+- Don't write hand-written lenses or `makeLenses` unless there's a specific reason.
+
+## Style
+
+There is no formatter yet; John has a particular style and will flag specifics.
+Until then, follow `app/Main.hs`:
+
+- 2-space indentation.
+- Leading commas in multi-line lists, records and export/import lists.
+- Aligned pragmas, `case` arms and import lists where it helps readability.
+- `\case` (with `LambdaCase`) for one-argument dispatch.
+- `where` blocks with type signatures on local helpers.
+- Top-level type signatures always.
+- Prefer `Text` over `String`.
+- Prefer total functions and `Either`/`Maybe` over exceptions in pure code.
+- Use `panic` only for genuine invariant violations.
+
+## Tests
+
+- **Use hspec, with QuickCheck or Hedgehog for properties.** Tests are discovered by
+  tasty-discover (`test/Driver.hs`).
+- Put modules under `test/` mirroring `src/`, named `*Spec.hs`. For example,
+  `test/Primordial/Syntax/ParserSpec.hs` has module `Primordial.Syntax.ParserSpec`.
+- Discovered prefixes:
+  - `spec_foo :: Spec` for hspec, via tasty-hspec.
+  - `prop_foo :: <Testable>` for QuickCheck, via tasty-quickcheck.
+  - `hprop_foo :: Property` for Hedgehog. This needs `hedgehog` and `tasty-hedgehog`
+    added to the test dependencies in `package.yaml` the first time it is used.
+  - `unit_` and `test_` also work, but prefer the ones above.
+- Because of `-Wmissing-export-lists`, **test modules export their discovered
+  functions explicitly**, for example `module Primordial.FooSpec ( spec_foo ) where`.
+- Run `stack test`, or `make watch` for continuous testing. Tests for emitted WASM
+  run the output under Node.
+- Non-test helper modules (generators, shared helpers) also live under `test/`. They
+  must not define `spec_` or `prop_` functions.
+- **Generators are plain `Gen` values used with `forAll`**, not `Arbitrary` instances
+  for project types. Those instances would be orphans and trigger `-Worphans`.
+- To stress a property, pass tasty options, for example:
+  `stack test --test-arguments '-p roundTrip --quickcheck-tests 20000 --quickcheck-max-size 60'`.
+- Test output can include non-ASCII text, so run with a UTF-8 locale
+  (`LANG=C.UTF-8`) or GHC fails with `commitBuffer: invalid argument`.
+- **Keep Haskell source files ASCII.** Write non-ASCII test data as escapes, for
+  example `"\54620\44544"`. tasty-discover reads test files using the locale
+  encoding and crashes on non-ASCII text under a C locale.
+- `tasty-discover` is declared under `build-tools` in `package.yaml`, so Stack
+  builds and uses the snapshot's version rather than whatever is on `PATH`.
+
+## The front end (`Primordial.Syntax.*`)
+
+The pipeline is: source text → `Parser` → AST with flat operator sequences →
+`Fixity` → resolved AST → (next: the type checker).
+
+| Module                         | Role                                                                 |
+|--------------------------------|----------------------------------------------------------------------|
+| `Primordial.Syntax`            | Entry point: `parseProgram :: FilePath -> Text -> Either SyntaxError Module`, `renderSyntaxError` |
+| `Primordial.Syntax.AST`        | Syntax trees; every node carries a `Span`; `stripSpans` for comparisons |
+| `Primordial.Syntax.Lexer`      | Token parsers, comments, literals, and the layout machinery (`block`) |
+| `Primordial.Syntax.Parser`     | The grammar, with a sketch in the module header                      |
+| `Primordial.Syntax.Fixity`     | The Haskell 2010 fixity resolution algorithm, including prefix negation |
+| `Primordial.Syntax.Pretty`     | Rendering back to source                                             |
+
+`primordial parse FILE` prints a file back fully parenthesised; add `--ast` for the
+raw tree. `examples/basics.prim` is a tour of the current syntax.
+
+### Design decisions
+
+- **Layout without virtual braces.** `block` parses items aligned on one column.
+  Every token goes through `lexeme`, which rejects tokens that aren't strictly
+  right of the current item's column (except the item's first token). A token that
+  can't continue an item simply ends it, which gives the effect of Haskell's
+  `parse-error(t)` rule for the common cases (`let x = 1 in x`). Explicit
+  `{ ; }` are not supported yet.
+- **Layout columns count code points**, with tabs advancing to the next multiple
+  of 8 (Haskell's rule). The lexer computes positions itself (`posAt` in
+  `Lexer`) and doesn't use megaparsec's columns: from 9.7 on, megaparsec counts
+  East Asian wide characters as two columns, which broke layout on lines with CJK
+  text. Megaparsec's own error messages still show its display columns; that's
+  fine for carets.
+- **Fixity is resolved after parsing**, so fixity declarations can appear anywhere
+  in their scope. Top-level declarations scope over the module, and `let`/`where`
+  declarations over their block, including the `let` body. Undeclared operators
+  are `infixl 9`; `Fixity.defaultFixities` has the built-ins.
+- **The pretty-printer parenthesises every operator application, negation and
+  annotation.** This means printing never depends on fixities. It also guarantees
+  `parse . render == id` (up to spans), and `prop_roundTrip` tests exactly that.
+  Keep it that way: any printer or parser change has to keep the property passing.
+  Run the stress settings above after touching either.
+- **Literal escapes** are `\n \t \r \0 \\ \" \'` and `\u{hex}` for any Unicode
+  scalar value. These deliberately differ from Haskell's decimal and `\&` escapes,
+  which are ambiguous. Integers are decimal or `0x` hex. There are no float
+  literals yet.
+- **Operators:** symbols starting with `:` are constructors. `:` itself is the cons
+  constructor, not reserved. Identifiers become operators with backticks.
+  `(op)` is an operator used as a value.
+
+### Not supported yet
+
+`do` notation, operator sections, records, `newtype`, type classes, modules and
+imports, as-patterns, negative literal patterns, `where` on lambdas, explicit
+braces and semicolons, and floats.
+
+### Verify with the real toolchain
+
+Always verify with `stack test` on the pinned snapshot (LTS 24, GHC 9.10), not a
+different GHC or library set. A first attempt with Ubuntu's GHC 9.4 packages
+missed a layout bug caused by a megaparsec version difference. Claude's cloud
+workspace can reach Hackage, Stackage and GHC downloads, so Stack works there too.

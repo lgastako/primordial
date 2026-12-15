@@ -1,0 +1,224 @@
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Render syntax back to source.
+--
+-- The output always re-parses to the same tree (that's a tested property),
+-- which drives two choices: every binary operator application, negation and
+-- type annotation is parenthesised, so fixities never matter; and every
+-- layout block is placed with 'align' or 'nest' relative to its enclosing
+-- item, so indentation is always valid.
+module Primordial.Syntax.Pretty
+  ( prettyDecl
+  , prettyExpr
+  , prettyModule
+  , prettyPat
+  , prettyType
+  , render
+  , renderModule
+  ) where
+
+import Primordial.Prelude
+
+import Prettyprinter                    ( Doc
+                                        , LayoutOptions( LayoutOptions )
+                                        , PageWidth( Unbounded )
+                                        , align
+                                        , brackets
+                                        , comma
+                                        , concatWith
+                                        , hardline
+                                        , hsep
+                                        , layoutPretty
+                                        , nest
+                                        , parens
+                                        , pretty
+                                        , punctuate
+                                        , vsep
+                                        , (<+>)
+                                        )
+import Prettyprinter.Render.Text        ( renderStrict )
+import Numeric                          ( showHex )
+
+import qualified Data.Char as C
+import qualified Data.Text as T
+
+import Primordial.Syntax.AST
+
+render :: Doc ann -> Text
+render = renderStrict . layoutPretty (LayoutOptions Unbounded)
+
+renderModule :: Module -> Text
+renderModule = render . prettyModule
+
+-- | Top-level declarations are separated by blank lines, except that a type
+-- signature stays attached to the declaration after it.
+prettyModule :: Module -> Doc ann
+prettyModule (Module ds) = go ds <> hardline
+  where
+    go = \case
+      []                          -> mempty
+      [d]                         -> prettyDecl d
+      d@DSig{} : rest@(DFun{} : _) -> prettyDecl d <> hardline <> go rest
+      d : rest                    -> prettyDecl d <> hardline <> hardline <> go rest
+
+-- * Declarations
+
+prettyDecl :: Decl -> Doc ann
+prettyDecl = \case
+  DSig _ ns t ->
+    hsep (punctuate comma (map prettyVarName ns)) <+> "::" <+> prettyType t
+  DFun _ n clauses ->
+    vsep (map (prettyClause n) clauses)
+  DData _ n vs cons ->
+    hsep ("data" : prettyName n : map prettyName vs) <> case cons of
+      [] -> mempty
+      _  -> " =" <+> concatWith (\a b -> a <+> "|" <+> b) (map prettyCon cons)
+  DType _ n vs t ->
+    hsep ("type" : prettyName n : map prettyName vs) <+> "=" <+> prettyType t
+  DFixity _ (OpFixity assoc prec) ns ->
+    assocKeyword assoc <+> pretty prec <+> hsep (punctuate comma (map prettyOpName ns))
+  where
+    prettyCon (ConDecl _ n ts) = hsep (prettyName n : map (prettyTypeAt 2) ts)
+    assocKeyword = \case
+      AssocLeft  -> "infixl"
+      AssocRight -> "infixr"
+      AssocNone  -> "infix"
+
+-- | Operators with two arguments are defined infix: @x +++ y = ...@.
+prettyClause :: Name -> Clause -> Doc ann
+prettyClause n (Clause _ ps r) = lhs <> prettyRhs "=" r
+  where
+    lhs = case ps of
+      [l, r'] | isOperatorName n ->
+        prettyPatAt 1 l <+> prettyName n <+> prettyPatAt 1 r'
+      _ -> hsep (prettyVarName n : map (prettyPatAt 2) ps)
+
+-- | Starts with a space (unguarded) or a newline (guarded).
+prettyRhs :: Doc ann -> Rhs -> Doc ann
+prettyRhs sep (Rhs _ body ws) = bodyDoc <> whereDoc
+  where
+    bodyDoc = case body of
+      Unguarded e -> " " <> sep <+> prettyExpr e
+      Guarded gs  -> nest 2 (mconcat (map guardDoc gs))
+    guardDoc (Guard _ cond e) =
+      hardline <> "|" <+> prettyExpr cond <+> sep <+> prettyExpr e
+    whereDoc = case ws of
+      [] -> mempty
+      _  -> nest 2 (hardline <> "where" <> nest 2 (hardline <> vsep (map prettyDecl ws)))
+
+-- * Expressions
+
+prettyExpr :: Expr -> Doc ann
+prettyExpr = prettyExprAt 0
+
+-- | Levels: 0 anything; 1 an operand or function (application allowed);
+-- 2 an argument (atomic only).
+prettyExprAt :: Int -> Expr -> Doc ann
+prettyExprAt lvl = \case
+  EVar _ n     -> prettyVarName n
+  ECon _ n     -> prettyVarName n
+  ELit _ l     -> prettyLit l
+  EApp _ f x   -> wrapIf (lvl > 1) (prettyExprAt 1 f <+> prettyExprAt 2 x)
+  ELam _ ps b  -> wrapIf (lvl > 0) $
+    "\\" <> hsep (map (prettyPatAt 2) ps) <+> "->" <+> prettyExpr b
+  ELet _ ds b  -> wrapIf (lvl > 0) . align $ vsep
+    [ "let" <+> align (vsep (map prettyDecl ds))
+    , "in" <+> prettyExpr b
+    ]
+  EIf _ c t e  -> wrapIf (lvl > 0) $
+    "if" <+> prettyExpr c <+> "then" <+> prettyExpr t <+> "else" <+> prettyExpr e
+  ECase _ e as -> wrapIf (lvl > 0) . align $
+    "case" <+> prettyExpr e <+> "of" <> nest 2 (mconcat (map ((hardline <>) . prettyAlt) as))
+  ETuple _ es  -> parens (hsep (punctuate comma (map prettyExpr es)))
+  EList _ es   -> brackets (hsep (punctuate comma (map prettyExpr es)))
+  EAnn _ e t   -> parens (prettyExprAt 1 e <+> "::" <+> prettyType t)
+  ENeg _ e     -> parens ("-" <+> prettyExprAt 1 e)
+  EOp _ n l r  -> parens (prettyExprAt 1 l <+> prettyOpName n <+> prettyExprAt 1 r)
+  EOpSeq _ is  -> parens (hsep (map opItem is))
+  where
+    prettyAlt (CaseAlt _ p r) = prettyPat p <> prettyRhs "->" r
+    opItem = \case
+      OpOperand e    -> prettyExprAt 1 e
+      OpOperator _ n -> prettyOpName n
+      OpNegate _     -> "-"
+
+-- * Patterns
+
+prettyPat :: Pat -> Doc ann
+prettyPat = prettyPatAt 0
+
+-- | Levels: 0 anything; 1 a constructor application; 2 atomic only.
+prettyPatAt :: Int -> Pat -> Doc ann
+prettyPatAt lvl = \case
+  PVar _ n      -> prettyName n
+  PWild _       -> "_"
+  PLit _ l      -> prettyLit l
+  PCon _ n []   -> prettyVarName n
+  PCon _ n [l, r]
+    | isOperatorName n ->
+        parens (prettyPatAt 1 l <+> prettyName n <+> prettyPatAt 1 r)
+  PCon _ n ps   -> wrapIf (lvl > 1) (hsep (prettyName n : map (prettyPatAt 2) ps))
+  PTuple _ ps   -> parens (hsep (punctuate comma (map prettyPat ps)))
+  PList _ ps    -> brackets (hsep (punctuate comma (map prettyPat ps)))
+  POpSeq _ is   -> parens (hsep (map opItem is))
+  where
+    opItem = \case
+      OpOperand p    -> prettyPatAt 1 p
+      OpOperator _ n -> prettyOpName n
+      OpNegate _     -> "-"
+
+-- * Types
+
+prettyType :: Type -> Doc ann
+prettyType = prettyTypeAt 0
+
+-- | Levels: 0 anything; 1 an application; 2 atomic only.
+prettyTypeAt :: Int -> Type -> Doc ann
+prettyTypeAt lvl = \case
+  TVar _ n    -> prettyName n
+  TCon _ n    -> prettyName n
+  TApp _ f x  -> wrapIf (lvl > 1) (prettyTypeAt 1 f <+> prettyTypeAt 2 x)
+  TFun _ a b  -> wrapIf (lvl > 0) (prettyTypeAt 1 a <+> "->" <+> prettyTypeAt 0 b)
+  TTuple _ ts -> parens (hsep (punctuate comma (map prettyType ts)))
+  TList _ t   -> brackets (prettyType t)
+
+-- * Names and literals
+
+prettyName :: Name -> Doc ann
+prettyName (Name t) = pretty t
+
+-- | A name in a value position: operators get parentheses, @(+)@.
+prettyVarName :: Name -> Doc ann
+prettyVarName n
+  | isOperatorName n = parens (prettyName n)
+  | otherwise        = prettyName n
+
+-- | A name in an operator position: identifiers get backticks, @`div`@.
+prettyOpName :: Name -> Doc ann
+prettyOpName n
+  | isOperatorName n = prettyName n
+  | otherwise        = "`" <> prettyName n <> "`"
+
+prettyLit :: Literal -> Doc ann
+prettyLit = \case
+  LInt i    -> pretty i
+  LChar c   -> pretty ("'" <> escapeChar '\'' c <> "'")
+  LString t -> pretty ("\"" <> T.concatMap (escapeChar '"') t <> "\"")
+
+-- | Escape one character for a literal delimited by @quote@, using exactly
+-- the escapes the lexer accepts.
+escapeChar :: Char -> Char -> Text
+escapeChar quote c
+  | c == quote                     = T.pack ['\\', c]
+  | c == '\\'                      = "\\\\"
+  | c == '\n'                      = "\\n"
+  | c == '\t'                      = "\\t"
+  | c == '\r'                      = "\\r"
+  | C.isPrint c && c /= '\0'       = T.singleton c
+  | otherwise                      = "\\u{" <> T.pack (showHex (C.ord c) "") <> "}"
+
+wrapIf :: Bool -> Doc ann -> Doc ann
+wrapIf True  = parens
+wrapIf False = identity

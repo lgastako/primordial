@@ -17,17 +17,31 @@ import Options.Applicative ( Parser
                            , hsubparser
                            , info
                            , long
+                           , metavar
                            , option
                            , progDesc
                            , short
+                           , strArgument
+                           , switch
                            , value
                            )
 
+import qualified Data.ByteString as BS
+
+import Primordial.Syntax        ( parseProgram
+                                , renderSyntaxError
+                                )
+import Primordial.Syntax.Pretty ( renderModule )
+
 data Cmd
   = Docs
+  | Parse FilePath DumpAst
   | Serve Port
   | Show
   deriving (Show)
+
+-- | Print the raw syntax tree instead of re-rendered source.
+type DumpAst = Bool
 
 type Port = Int
 
@@ -43,6 +57,8 @@ cmdP :: Parser Cmd
 cmdP = hsubparser . mconcat $
   [ command "docs"  (docsP
       `withInfo` "Show the documentation")
+  , command "parse" (parseP
+      `withInfo` "Parse a source file and print it back, fixity-resolved")
   , command "serve" (serveP
       `withInfo` "Serve the application on the given port")
   , command "show"  (showP
@@ -54,6 +70,11 @@ cmdP = hsubparser . mconcat $
 
 docsP :: Parser Cmd
 docsP = pure Docs
+
+parseP :: Parser Cmd
+parseP = Parse
+  <$> strArgument (metavar "FILE")
+  <*> switch (long "ast" <> help "Print the syntax tree instead of source")
 
 serveP :: Parser Cmd
 serveP = Serve <$> portP
@@ -72,5 +93,14 @@ portP = option auto . mconcat $
 run :: Cmd -> IO ()
 run = \case
   Docs -> putText "Coming soon, perhaps?  We shall see."
+  Parse file dumpAst -> do
+    -- Source files are an untrusted boundary: decode strictly.
+    bytes <- BS.readFile file
+    src   <- either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)
+    case parseProgram file src of
+      Left err -> die (renderSyntaxError file err)
+      Right m
+        | dumpAst   -> putText (show m)
+        | otherwise -> putStr (renderModule m)
   Serve port -> putText $ "Serving on port " <> show port
   Show -> putText "Showing the application"
