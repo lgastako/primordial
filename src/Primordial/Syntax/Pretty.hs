@@ -68,7 +68,7 @@ prettyModule (Module ds) = go ds <> hardline
 prettyDecl :: Decl -> Doc ann
 prettyDecl = \case
   DSig _ ns t ->
-    hsep (punctuate comma (map prettyVarName ns)) <+> "::" <+> prettyType t
+    hsep (punctuate comma (map prettyVarName ns)) <+> ":" <+> prettyType t
   DFun _ n clauses ->
     vsep (map (prettyClause n) clauses)
   DData _ n vs cons ->
@@ -133,7 +133,7 @@ prettyExprAt lvl = \case
     "case" <+> prettyExpr e <+> "of" <> nest 2 (mconcat (map ((hardline <>) . prettyAlt) as))
   ETuple _ es  -> parens (hsep (punctuate comma (map prettyExpr es)))
   EList _ es   -> brackets (hsep (punctuate comma (map prettyExpr es)))
-  EAnn _ e t   -> parens (prettyExprAt 1 e <+> "::" <+> prettyType t)
+  EAnn _ e t   -> parens (prettyExprAt 1 e <+> ":" <+> prettyType t)
   ENeg _ e     -> parens ("-" <+> prettyExprAt 1 e)
   EOp _ n l r  -> parens (prettyExprAt 1 l <+> prettyOpName n <+> prettyExprAt 1 r)
   EOpSeq _ is  -> parens (hsep (map opItem is))

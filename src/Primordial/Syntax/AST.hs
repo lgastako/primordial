@@ -91,7 +91,7 @@ newtype Name = Name { unName :: Text }
   deriving (Eq, Generic, Ord, Show)
 
 -- | Constructors start with an upper-case letter; constructor operators start
--- with @:@.
+-- with @:@ (like the list constructor @::@).
 isConName :: Name -> Bool
 isConName (Name t) = case T.uncons t of
   Just (c, _) -> C.isUpper c || c == ':'
@@ -132,7 +132,7 @@ data Pat
   = PVar Span Name
   | PWild Span
   | PLit Span Literal
-  | PCon Span Name [Pat]     -- ^ also resolved constructor operators: @x : xs@
+  | PCon Span Name [Pat]     -- ^ also resolved constructor operators: @x :: xs@
   | PTuple Span [Pat]        -- ^ @()@ is the empty tuple; never one element
   | PList Span [Pat]
   | POpSeq Span [OpItem Pat] -- ^ unresolved; removed by fixity resolution
@@ -149,7 +149,7 @@ data Expr
   | ECase Span Expr [CaseAlt]
   | ETuple Span [Expr]        -- ^ @()@ is the empty tuple; never one element
   | EList Span [Expr]
-  | EAnn Span Expr Type       -- ^ @e :: t@
+  | EAnn Span Expr Type       -- ^ @e : t@
   | ENeg Span Expr            -- ^ prefix negation, after fixity resolution
   | EOp Span Name Expr Expr   -- ^ binary operator, after fixity resolution
   | EOpSeq Span [OpItem Expr] -- ^ unresolved; removed by fixity resolution
@@ -189,7 +189,7 @@ data ConDecl = ConDecl Span Name [Type]
   deriving (Eq, Generic, Show)
 
 data Decl
-  = DSig Span [Name] Type                 -- ^ @f, g :: t@
+  = DSig Span [Name] Type                 -- ^ @f, g : t@
   | DFun Span Name [Clause]               -- ^ all adjacent equations for one name
   | DData Span Name [Name] [ConDecl]      -- ^ @data T a = C a | D@
   | DType Span Name [Name] Type           -- ^ @type T a = t@

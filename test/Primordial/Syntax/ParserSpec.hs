@@ -70,11 +70,11 @@ spec_parser = do
     it "parses type synonyms" $
       moduleAs "type Pair a b = (a, b)" `shouldBe` Right "type Pair a b = (a, b)\n"
     it "parses signatures for several names, including operators" $
-      declsOf "f, (+++) :: Int" `shouldBe` Right
+      declsOf "f, (+++) : Int" `shouldBe` Right
         [ DSig noSpan [n "f", n "+++"] (TCon noSpan (n "Int")) ]
     it "parses function types right-associatively" $
-      moduleAs "f :: (a -> b) -> [a] -> Maybe b" `shouldBe`
-        Right "f :: (a -> b) -> [a] -> Maybe b\n"
+      moduleAs "f : (a -> b) -> [a] -> Maybe b" `shouldBe`
+        Right "f : (a -> b) -> [a] -> Maybe b\n"
     it "groups adjacent equations into one function" $
       map (map clauseCount) (declsOf "f 0 = 1\nf n = n\ng = 2\nf x = x\n")
         `shouldBe` Right [Just (n "f", 2), Just (n "g", 1), Just (n "f", 1)]
@@ -96,9 +96,9 @@ spec_parser = do
       exprAs "if c then (1, 'a', \"s\") else ([], [x, y], ())" `shouldBe`
         Right "if c then (1, 'a', \"s\") else ([], [x, y], ())"
     it "parses operators as values" $
-      exprAs "foldr (+) 0 ((:) x [])" `shouldBe` Right "foldr (+) 0 ((:) x [])"
+      exprAs "foldr (+) 0 ((::) x [])" `shouldBe` Right "foldr (+) 0 ((::) x [])"
     it "parses type annotations, which bind loosest" $
-      exprAs "f x + 1 :: Int" `shouldBe` Right "((f x + 1) :: Int)"
+      exprAs "f x + 1 : Int" `shouldBe` Right "((f x + 1) : Int)"
     it "parses hex integers" $
       exprAs "0xFF" `shouldBe` Right "255"
 
@@ -176,10 +176,31 @@ spec_parser = do
     it "rejects a top-level declaration that is not in column 1's block" $
       moduleAs "x = 1\n  y = 2\n" `shouldSatisfy` isLeft'
 
+  describe "the : / :: swap" $ do
+    it "uses : for signatures and annotations" $
+      declsOf "f : Int\nx = (y : Int)\n" `shouldBe` Right
+        [ DSig noSpan [n "f"] (TCon noSpan (n "Int"))
+        , DFun noSpan (n "x")
+            [ Clause noSpan [] (Rhs noSpan (Unguarded (EAnn noSpan (EVar noSpan (n "y")) (TCon noSpan (n "Int")))) []) ]
+        ]
+    it "uses :: as the (constructor) cons operator" $
+      exprAs "x :: xs" `shouldBe` Right "(x :: xs)"
+    it "parses an annotation without spaces" $
+      exprAs "x:Int" `shouldBe` Right "(x : Int)"
+    it "parses cons without spaces" $
+      exprAs "x::xs" `shouldBe` Right "(x :: xs)"
+    it "treats (::) as a constructor" $
+      exprAs "(::)" `shouldBe` Right "(::)"
+    it "rejects : as an operator or operator name" $ do
+      exprAs "(:)" `shouldSatisfy` isLeft'
+      moduleAs "infixr 5 :" `shouldSatisfy` isLeft'
+    it "still allows other operators starting with :" $
+      exprAs "a :+ b :| c" `shouldBe` Right "((a :+ b) :| c)"
+
   describe "patterns" $ do
     it "parses nested constructor, tuple, list and literal patterns" $
-      patAs "Pair (Just _) [x, 'c', \"s\", 3] : (a, b) : ()" `shouldBe`
-        Right "(Pair (Just _) [x, 'c', \"s\", 3] : ((a, b) : ()))"
+      patAs "Pair (Just _) [x, 'c', \"s\", 3] :: (a, b) :: ()" `shouldBe`
+        Right "(Pair (Just _) [x, 'c', \"s\", 3] :: ((a, b) :: ()))"
 
   describe "the example program" $
     it "round-trips examples/basics.prim" $ do

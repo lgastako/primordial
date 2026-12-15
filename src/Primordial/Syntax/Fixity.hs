@@ -42,7 +42,7 @@ defaultFixities = Map.fromList . concat $
   [ ops AssocRight 9 ["."]
   , ops AssocLeft  7 ["*", "/", "div", "mod"]
   , ops AssocLeft  6 ["+", "-"]
-  , ops AssocRight 5 [":", "++"]
+  , ops AssocRight 5 ["::", "++"]
   , ops AssocNone  4 ["==", "/=", "<", "<=", ">", ">="]
   , ops AssocRight 3 ["&&"]
   , ops AssocRight 2 ["||"]

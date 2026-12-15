@@ -232,7 +232,8 @@ ident firstOk = do
 varSym :: Parser Text
 varSym = lexeme (try (operator (not . T.isPrefixOf ":"))) <?> "operator"
 
--- | A constructor operator: symbol characters starting with @:@.
+-- | A constructor operator: symbol characters starting with @:@, such as
+-- @::@ or @:+@ (but not @:@ alone, which is reserved).
 conSym :: Parser Text
 conSym = lexeme (try (operator (T.isPrefixOf ":"))) <?> "constructor operator"
 
@@ -298,8 +299,9 @@ reservedWords = Set.fromList
   , "newtype", "of", "then", "type", "where"
   ]
 
--- | Symbol sequences with fixed meanings. @:@ is not one of them: it is the
--- list constructor operator.
+-- | Symbol sequences with fixed meanings. Unlike Haskell, @:@ is the type
+-- annotation ("has type") and @::@ is not reserved: it is the list
+-- constructor operator.
 reservedOps :: Set Text
 reservedOps = Set.fromList
-  [ "..", "::", "=", "\\", "|", "<-", "->", "@", "~", "=>" ]
+  [ "..", ":", "=", "\\", "|", "<-", "->", "@", "~", "=>" ]

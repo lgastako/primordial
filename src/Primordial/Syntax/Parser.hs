@@ -4,16 +4,17 @@
 -- | The surface-syntax parser. Produces unresolved operator sequences
 -- ('EOpSeq', 'POpSeq'); see "Primordial.Syntax.Fixity".
 --
--- Grammar sketch (layout blocks marked @{ }@):
+-- Grammar sketch (layout blocks marked @{ }@; @::=@ here is grammar notation,
+-- not the cons operator):
 --
 -- > module  ::= { topdecl }
 -- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
 -- >           | 'type' Con var* '=' type
 -- >           | decl
--- > decl    ::= fixity | var (',' var)* '::' type | lhs rhs('=')
+-- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
 -- > lhs     ::= var apat* | pat10 varop pat10
 -- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
--- > exp     ::= opseq ['::' type]
+-- > exp     ::= opseq [':' type]
 -- > opseq   ::= ['-'] lexp (op ['-'] lexp)*
 -- > lexp    ::= '\' apat+ '->' exp | 'let' { decl } 'in' exp
 -- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
@@ -117,7 +118,7 @@ fixityDecl = withSpan $ do
 
 sigDecl :: Parser Decl
 sigDecl = withSpan $ do
-  ns <- try (sepBy1 varName (punct ',') <* reservedOp "::")
+  ns <- try (sepBy1 varName (punct ',') <* reservedOp ":")
   t  <- typeP
   pure (\s -> DSig s ns t)
 
@@ -232,7 +233,7 @@ expr :: Parser Expr
 expr = do
   e <- opExpr
   option e $ do
-    reservedOp "::"
+    reservedOp ":"
     t <- typeP
     pure (EAnn (joinSpan (exprSpan e) (typeSpan t)) e t)
 
@@ -307,7 +308,7 @@ aexp = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
     parens = do
       punct '('
       opRef <|> tupleOrParens
-    -- (+), (:), (-): an operator used as a value
+    -- (+), (::), (-): an operator used as a value
     opRef = try $ do
       n <- Name <$> (varSym <|> conSym)
       punct ')'

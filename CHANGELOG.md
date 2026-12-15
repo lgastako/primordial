@@ -10,5 +10,6 @@ and this project adheres to the
 
 - Front end: layout-sensitive parser for the core syntax, fixity resolution,
   a round-tripping pretty-printer, and `primordial parse FILE [--ast]`.
+- Swap `:` and `::`: `:` is now "has type" and `::` is list cons.
 
 ## 0.1.0.0 - YYYY-MM-DD

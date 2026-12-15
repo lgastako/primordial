@@ -31,8 +31,8 @@ spec_fixity = do
       exprAs "1 + 2 * 3" `shouldBe` Right "(1 + (2 * 3))"
     it "associates - to the left" $
       exprAs "1 - 2 - 3" `shouldBe` Right "((1 - 2) - 3)"
-    it "associates : to the right" $
-      exprAs "x : y : zs" `shouldBe` Right "(x : (y : zs))"
+    it "associates :: (cons) to the right" $
+      exprAs "x :: y :: zs" `shouldBe` Right "(x :: (y :: zs))"
     it "associates $ and . to the right" $
       exprAs "f . g $ h $ x" `shouldBe` Right "((f . g) $ (h $ x))"
     it "binds application tighter than any operator" $
@@ -72,6 +72,6 @@ spec_fixity = do
 
   describe "patterns" $ do
     it "resolves constructor operators" $
-      patAs "x : y : zs" `shouldBe` Right "(x : (y : zs))"
+      patAs "x :: y :: zs" `shouldBe` Right "(x :: (y :: zs))"
     it "mixes constructor application and operators" $
-      patAs "Just x : rest" `shouldBe` Right "(Just x : rest)"
+      patAs "Just x :: rest" `shouldBe` Right "(Just x :: rest)"

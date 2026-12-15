@@ -36,7 +36,7 @@ varIds, conIds, varOps, conOps :: [Text]
 varIds = ["x", "y", "xs", "foo", "bar'", "z_1", "_a", "lettuce", "of'"]
 conIds = ["Nil", "Cons", "Just", "T", "Pair2"]
 varOps = ["+", "-", "*", "<>", "==", "++", "$", ".", "&&&", "<$>", "!"]
-conOps = [":", ":+", ":|"]
+conOps = ["::", ":+", ":|"]
 
 name :: [Text] -> Gen Name
 name = map Name . elements

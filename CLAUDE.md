@@ -12,6 +12,9 @@ with zero downtime.
 
 ### The language
 
+- **Planned differences from Haskell** are listed in `README.md`: `:` and `::`
+  swapped (done), exhaustive `case` required (an error, not a warning), and
+  `Result` instead of `Either`.
 - **Haskell-like in syntax and foundations**: pure, statically typed, Hindley-Milner
   inference, algebraic data types, pattern matching, records.
 - **Lazy by default.** Typeclasses are planned, but not for the first milestone.
@@ -413,8 +416,12 @@ raw tree. `examples/basics.prim` is a tour of the current syntax.
   scalar value. These deliberately differ from Haskell's decimal and `\&` escapes,
   which are ambiguous. Integers are decimal or `0x` hex. There are no float
   literals yet.
-- **Operators:** symbols starting with `:` are constructors. `:` itself is the cons
-  constructor, not reserved. Identifiers become operators with backticks.
+- **`:` and `::` are swapped relative to Haskell.** `:` means "has type", in
+  signatures (`f : Int -> Int`) and annotations (`(e : Int)`), and is reserved.
+  `::` is the list cons constructor (`x :: xs`, `infixr 5`). Remember this when
+  writing test sources; Haskell habits will produce the wrong one.
+- **Operators:** symbols starting with `:` are constructors (`::`, `:+`, `:|`).
+  `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.
 
 ### Not supported yet
