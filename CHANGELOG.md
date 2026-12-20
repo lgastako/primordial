@@ -19,3 +19,8 @@ and this project adheres to the
   (`Primordial.Syntax.Deps`), and `primordial check FILE`.
 
 ## 0.1.0.0 - YYYY-MM-DD
+- Type checker (`Primordial.Typecheck`): Hindley-Milner inference with
+  let-polymorphism, algebraic data types, type synonyms, signatures (rigid
+  type variables, polymorphic recursion) and annotations. `primordial check`
+  now runs it; `--types` prints the inferred types.
+- The built-in names now live in `Primordial.Syntax.Builtins`, with their types.

@@ -27,19 +27,26 @@ import Options.Applicative ( Parser
                            )
 
 import qualified Data.ByteString as BS
+import qualified Data.Map.Strict as Map
 
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
-import Primordial.Syntax.AST    ( Module )
+import Primordial.Syntax.AST    ( Module
+                                , Name( Name )
+                                )
 import Primordial.Syntax.Pretty ( renderModule )
 import Primordial.Syntax.Scope  ( builtinScope
                                 , checkModule
                                 , renderScopeErrors
                                 )
+import Primordial.Typecheck      ( renderScheme
+                                , renderTypeErrors
+                                , typeCheck
+                                )
 
 data Cmd
-  = Check FilePath
+  = Check FilePath ShowTypes
   | Docs
   | Parse FilePath DumpAst
   | Serve Port
@@ -48,6 +55,9 @@ data Cmd
 
 -- | Print the raw syntax tree instead of re-rendered source.
 type DumpAst = Bool
+
+-- | Print the inferred type of every top-level definition.
+type ShowTypes = Bool
 
 type Port = Int
 
@@ -62,7 +72,7 @@ cmdInfoP = info
 cmdP :: Parser Cmd
 cmdP = hsubparser . mconcat $
   [ command "check" (checkP
-      `withInfo` "Check a source file: syntax and scope")
+      `withInfo` "Check a source file: syntax, scope and types")
   , command "docs"  (docsP
       `withInfo` "Show the documentation")
   , command "parse" (parseP
@@ -77,7 +87,9 @@ cmdP = hsubparser . mconcat $
     withInfo p desc = info p (progDesc . cs $ desc)
 
 checkP :: Parser Cmd
-checkP = Check <$> strArgument (metavar "FILE")
+checkP = Check
+  <$> strArgument (metavar "FILE")
+  <*> switch (long "types" <> help "Print the inferred type of each top-level definition")
 
 docsP :: Parser Cmd
 docsP = pure Docs
@@ -103,11 +115,17 @@ portP = option auto . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
-  Check file -> do
+  Check file showTypes -> do
     m <- loadModule file
     case checkModule builtinScope m of
-      []   -> putText "ok"
+      [] -> pass
       errs -> die (renderScopeErrors file errs)
+    case typeCheck m of
+      Left errs -> die (renderTypeErrors file errs)
+      Right types
+        | showTypes -> for_ (Map.toList types) $ \(Name n, scheme) ->
+            putText (n <> " : " <> renderScheme scheme)
+        | otherwise -> putText "ok"
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
     m <- loadModule file

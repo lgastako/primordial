@@ -1,0 +1,270 @@
+{-# LANGUAGE DataKinds         #-}
+{-# LANGUAGE DeriveGeneric     #-}
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedLabels  #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The inference monad and the machinery under it: fresh variables,
+-- levels, substitution, unification, instantiation and generalisation.
+--
+-- Generalisation uses levels (as in OCaml) rather than scanning the
+-- environment: every unification variable remembers the let-nesting depth
+-- it was created at, and binding a variable to a type lowers the levels of
+-- the variables inside it. At the end of a binding group, the variables
+-- deeper than the enclosing level are exactly the ones nothing outside can
+-- see, so those are the ones to quantify.
+--
+-- Rigid variables (from type signatures) get levels too. A rigid variable
+-- may only be bound into variables created at its own level or deeper, which
+-- is what stops it escaping the binding whose signature introduced it.
+module Primordial.Typecheck.Monad
+  ( ConInfo(..)
+  , Env(..)
+  , Infer
+  , St
+  , TypeError(..)
+  , TypeInfo(..)
+  , attempt
+  , emptyEnv
+  , freshMeta
+  , generalize
+  , inLevel
+  , instantiate
+  , report
+  , resolve
+  , runInfer
+  , skolemize
+  , unify
+  , zonk
+  , foundErrors
+  ) where
+
+import Primordial.Prelude hiding ( TypeError )
+
+import Control.Lens ( (%~)
+                    , (.~)
+                    , (^.)
+                    )
+
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.Map.Strict    as Map
+import qualified Data.Text          as T
+
+import Primordial.Syntax.AST   ( Name( Name )
+                               , Span
+                               , Type
+                               )
+import Primordial.Typecheck.Types
+
+-- | A problem found by the type checker, where it was found.
+data TypeError = TypeError Span Text
+  deriving (Eq, Show)
+
+-- | What a type name stands for.
+data TypeInfo
+  = DataType Int           -- ^ an algebraic or primitive type, with its number of parameters
+  | Synonym [Name] Type    -- ^ @type T a b = ...@, expanded wherever it is used
+  deriving (Eq, Show)
+
+-- | What the checker knows about a data constructor.
+data ConInfo = ConInfo
+  { conScheme   :: Scheme
+  , conArity    :: Int
+  , conOwner    :: Name     -- ^ the type it belongs to
+  , conSiblings :: [Name]   -- ^ all the constructors of that type, in order
+  } deriving (Eq, Generic, Show)
+
+-- | The names in scope.
+data Env = Env
+  { envValues :: Map Name Scheme
+  , envTypes  :: Map Name TypeInfo
+  , envCons   :: Map Name ConInfo
+  } deriving (Eq, Generic, Show)
+
+emptyEnv :: Env
+emptyEnv = Env Map.empty Map.empty Map.empty
+
+data St = St
+  { nextId      :: !Int
+  , curLevel    :: !Int
+  , substs      :: IntMap Ty
+  , metaLevels  :: IntMap Int
+  , rigidLevels :: IntMap Int
+  , found       :: [TypeError]  -- ^ recovered-from errors, latest first
+  } deriving (Generic)
+
+-- | Errors abort the binding group they occur in; the group's owner catches
+-- them with 'attempt', records them with 'report' and carries on.
+type Infer = ReaderT Env (ExceptT TypeError (State St))
+
+-- | Run a computation; also returns the errors that were recovered from, in
+-- order.
+runInfer :: Infer a -> (Either TypeError a, [TypeError])
+runInfer m = (r, reverse (st ^. #found))
+  where
+    (r, st) = runState (runExceptT (runReaderT m emptyEnv)) St
+      { nextId      = 0
+      , curLevel    = 0
+      , substs      = IntMap.empty
+      , metaLevels  = IntMap.empty
+      , rigidLevels = IntMap.empty
+      , found       = []
+      }
+
+-- | The errors recovered from so far, in order.
+foundErrors :: Infer [TypeError]
+foundErrors = gets (reverse . (^. #found))
+
+-- | Run a computation, turning a failure into a value. The level is restored
+-- (it is left incremented when a failure unwinds out of 'inLevel').
+attempt :: Infer a -> Infer (Either TypeError a)
+attempt m = do
+  lvl <- gets (^. #curLevel)
+  r <- (Right <$> m) `catchError` (pure . Left)
+  modify' (#curLevel .~ lvl)
+  pure r
+
+report :: TypeError -> Infer ()
+report e = modify' (#found %~ (e :))
+
+-- | A strict 'modify'; the state is updated on every unification.
+modify' :: (St -> St) -> Infer ()
+modify' f = state (\s -> let s' = f s in s' `seq` ((), s'))
+
+-- * Fresh variables and levels
+
+freshId :: Infer Int
+freshId = do
+  i <- gets (^. #nextId)
+  modify' (#nextId .~ i + 1)
+  pure i
+
+-- | A fresh unification variable at the current level.
+freshMeta :: Infer Ty
+freshMeta = do
+  i   <- freshId
+  lvl <- gets (^. #curLevel)
+  modify' (#metaLevels %~ IntMap.insert i lvl)
+  pure (TyMeta i)
+
+freshRigid :: Name -> Infer Ty
+freshRigid n = do
+  i   <- freshId
+  lvl <- gets (^. #curLevel)
+  modify' (#rigidLevels %~ IntMap.insert i lvl)
+  pure (TyRigid n i)
+
+-- | Run a computation one level deeper.
+inLevel :: Infer a -> Infer a
+inLevel m = do
+  modify' (#curLevel %~ (+ 1))
+  r <- m
+  modify' (#curLevel %~ subtract 1)
+  pure r
+
+metaLevel :: Int -> Infer Int
+metaLevel i = gets (IntMap.findWithDefault 0 i . (^. #metaLevels))
+
+-- * Substitution
+
+-- | Follow the substitution at the top of a type only.
+resolve :: Ty -> Infer Ty
+resolve = \case
+  t@(TyMeta i) -> gets (IntMap.lookup i . (^. #substs)) >>= \case
+    Just t' -> resolve t'
+    Nothing -> pure t
+  t -> pure t
+
+-- | Apply the substitution everywhere in a type.
+zonk :: Ty -> Infer Ty
+zonk t = resolve t >>= \case
+  TyApp f x -> TyApp <$> zonk f <*> zonk x
+  t'        -> pure t'
+
+replaceBound :: Map Name Ty -> Ty -> Ty
+replaceBound m = \case
+  TyBound n -> Map.findWithDefault (TyBound n) n m
+  TyApp f x -> TyApp (replaceBound m f) (replaceBound m x)
+  t         -> t
+
+replaceMetas :: Map Int Ty -> Ty -> Ty
+replaceMetas m = \case
+  TyMeta i  -> Map.findWithDefault (TyMeta i) i m
+  TyApp f x -> TyApp (replaceMetas m f) (replaceMetas m x)
+  t         -> t
+
+-- * Schemes
+
+-- | A fresh copy of a scheme's type, to use at one place.
+instantiate :: Scheme -> Infer Ty
+instantiate (Forall vs t) = do
+  ms <- traverse (const freshMeta) vs
+  pure (replaceBound (Map.fromList (zip vs ms)) t)
+
+-- | The type a binding must be checked against: the scheme's variables
+-- become rigid, fit only for themselves.
+skolemize :: Scheme -> Infer Ty
+skolemize (Forall vs t) = do
+  rs <- traverse freshRigid vs
+  pure (replaceBound (Map.fromList (zip vs rs)) t)
+
+-- | Quantify over the unification variables that are deeper than the current
+-- level. Call this after leaving the level the binding was inferred at.
+generalize :: Ty -> Infer Scheme
+generalize t0 = do
+  t   <- zonk t0
+  lvl <- gets (^. #curLevel)
+  qs  <- filterM (fmap (> lvl) . metaLevel) (metasOf t)
+  let names = map (Name . varName) [0 .. length qs - 1]
+  pure (Forall names (replaceMetas (Map.fromList (zip qs (map TyBound names))) t))
+  where
+    varName :: Int -> Text
+    varName k = T.singleton (toEnum (fromEnum 'a' + k `mod` 26))
+      <> (if k >= 26 then show (k `div` 26) else "")
+
+-- * Unification
+
+-- | @unify span expected actual@ makes the two types equal, or fails with an
+-- error at the span.
+unify :: Span -> Ty -> Ty -> Infer ()
+unify sp expected actual = go expected actual
+  where
+    go a b = do
+      a' <- resolve a
+      b' <- resolve b
+      case (a', b') of
+        (TyMeta i, TyMeta j) | i == j       -> pass
+        (TyMeta i, t)                       -> bindMeta i t
+        (t, TyMeta i)                       -> bindMeta i t
+        (TyCon x, TyCon y) | x == y         -> pass
+        (TyRigid _ i, TyRigid _ j) | i == j -> pass
+        (TyApp f x, TyApp g y)              -> go f g >> go x y
+        _                                   -> failWith "type mismatch"
+    bindMeta i t = do
+      t'  <- zonk t
+      lvl <- metaLevel i
+      occursAndLevels i lvl t'
+      modify' (#substs %~ IntMap.insert i t')
+    occursAndLevels i lvl = \case
+      TyMeta j
+        | j == i    -> failWith "occurs check: this would make an infinite type"
+        | otherwise -> do
+            lj <- metaLevel j
+            when (lj > lvl) $ modify' (#metaLevels %~ IntMap.insert j lvl)
+      TyRigid n r -> do
+        lr <- gets (IntMap.findWithDefault 0 r . (^. #rigidLevels))
+        when (lr > lvl) $
+          failWith ("the type variable '" <> unNameText n
+            <> "' would escape its scope (it is rigid: it comes from a type signature)")
+      TyApp f x   -> occursAndLevels i lvl f >> occursAndLevels i lvl x
+      _           -> pass
+    failWith why = do
+      e <- zonk expected
+      a <- zonk actual
+      let (es, as) = case renderTys [e, a] of
+            [x, y] -> (x, y)
+            _      -> ("?", "?")
+      throwError . TypeError sp $
+        why <> "\n  expected: " <> es <> "\n  actual:   " <> as
+    unNameText (Name n) = n

@@ -1,0 +1,137 @@
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Types as the type checker sees them, and how to show them.
+module Primordial.Typecheck.Types
+  ( Scheme(..)
+  , Ty(..)
+  , metasOf
+  , monoScheme
+  , renderScheme
+  , renderTys
+  , tyBool
+  , tyChar
+  , tyFun
+  , tyInt
+  , tyList
+  , tyString
+  , tyTuple
+  , unwindApp
+  ) where
+
+import Primordial.Prelude
+
+import qualified Data.Map.Strict as Map
+import qualified Data.Text       as T
+
+import Primordial.Syntax.AST ( Name( Name, unName ) )
+
+-- | A monotype.
+--
+-- Function, list and tuple types are applications of the type constructors
+-- @->@, @[]@ and @(,)@, @(,,)@, ... (the empty tuple is @()@), so that unification
+-- needs no special cases for them.
+data Ty
+  = TyMeta Int         -- ^ a unification variable
+  | TyRigid Name Int   -- ^ a variable from a type signature, in scope of its binding
+  | TyBound Name       -- ^ a variable bound by a 'Scheme'; only inside one
+  | TyCon Name
+  | TyApp Ty Ty
+  deriving (Eq, Show)
+
+-- | A type quantified over the named variables.
+data Scheme = Forall [Name] Ty
+  deriving (Eq, Show)
+
+monoScheme :: Ty -> Scheme
+monoScheme = Forall []
+
+tyInt, tyChar, tyString, tyBool :: Ty
+tyInt    = TyCon (Name "Int")
+tyChar   = TyCon (Name "Char")
+tyString = TyCon (Name "String")
+tyBool   = TyCon (Name "Bool")
+
+tyFun :: Ty -> Ty -> Ty
+tyFun a = TyApp (TyApp (TyCon (Name "->")) a)
+
+tyList :: Ty -> Ty
+tyList = TyApp (TyCon (Name "[]"))
+
+-- | The type of a tuple: @()@ for none (never one).
+tyTuple :: [Ty] -> Ty
+tyTuple ts = foldl' TyApp (TyCon (tupleName (length ts))) ts
+
+tupleName :: Int -> Name
+tupleName 0 = Name "()"
+tupleName n = Name ("(" <> T.replicate (n - 1) "," <> ")")
+
+-- | A type constructor or variable applied to arguments, as a head and a list.
+unwindApp :: Ty -> (Ty, [Ty])
+unwindApp = go []
+  where
+    go args = \case
+      TyApp f x -> go (x : args) f
+      t         -> (t, args)
+
+-- | The unification variables of a type, in order of first occurrence.
+metasOf :: Ty -> [Int]
+metasOf = ordNub . go
+  where
+    go = \case
+      TyMeta i  -> [i]
+      TyApp f x -> go f <> go x
+      _         -> []
+
+-- * Rendering
+
+-- | Show several types together, naming their unification variables
+-- consistently (@t1@, @t2@, ...) across all of them.
+renderTys :: [Ty] -> [Text]
+renderTys ts = map (renderWith name) ts
+  where
+    metas = ordNub (concatMap metasOf ts)
+    names = Map.fromList (zip metas [ 1 :: Int .. ])
+    name :: Int -> Text
+    name i = "t" <> show (Map.findWithDefault 0 i names)
+
+-- | Show a scheme, naming its quantified variables as they were written (or
+-- @a@, @b@, ... when generalised from inference).
+renderScheme :: Scheme -> Text
+renderScheme (Forall vs t)
+  | null vs   = renderWith metaName t
+  | otherwise = "forall " <> T.unwords (map unName vs) <> ". " <> renderWith metaName t
+  where
+    metaName :: Int -> Text
+    metaName i = "t" <> show i
+
+renderWith :: (Int -> Text) -> Ty -> Text
+renderWith meta = go (0 :: Int)
+  where
+    -- Precedences: 0 anything, 1 function argument, 2 type argument.
+    go p t = case unwindApp t of
+      (TyCon (Name "->"), [a, b]) ->
+        parensIf (p > 0) (go 1 a <> " -> " <> go 0 b)
+      (TyCon (Name "[]"), [a]) ->
+        "[" <> go 0 a <> "]"
+      (TyCon (Name n), args)
+        | isTupleName n, length args == tupleArity n, n /= "()" ->
+            "(" <> T.intercalate ", " (map (go 0) args) <> ")"
+      (h, []) -> atom h
+      (h, args) ->
+        parensIf (p > 1) (T.unwords (atom' h : map (go 2) args))
+    atom = \case
+      TyMeta i    -> meta i
+      TyRigid n _ -> unName n
+      TyBound n   -> unName n
+      TyCon n     -> unName n
+      t@(TyApp _ _) -> "(" <> go 0 t <> ")"
+    atom' h = case h of
+      TyApp _ _ -> "(" <> go 0 h <> ")"
+      _         -> atom h
+    parensIf b s = if b then "(" <> s <> ")" else s
+    isTupleName n = n == "()" || ("(," `T.isPrefixOf` n)
+    tupleArity n
+      | n == "()" = 0
+      | otherwise = T.length n - 1

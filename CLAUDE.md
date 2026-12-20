@@ -91,7 +91,9 @@ with hosts, ports, URLs, credentials or file paths.
 
 1. **Parser** (done): layout-sensitive parsing, fixity resolution and a
    pretty-printer that round-trips. See "The front end" below.
-2. **Type checker:** Hindley-Milner inference over the parsed module.
+2. **Type checker** (inference, signatures and annotations done; exhaustiveness
+   checking next): Hindley-Milner inference over the parsed module. See
+   "The type checker" below.
 3. **Code generation:** emit WasmGC and run `main` under Node.
 4. **Laziness:** thunks and forcing in the generated code.
 
@@ -403,11 +405,13 @@ infers `Deps.bindingGroups` in order).
 | `Primordial.Syntax.Fixity`     | The Haskell 2010 fixity resolution algorithm, including prefix negation |
 | `Primordial.Syntax.Scope`      | Scope and well-formedness checking: `checkModule builtinScope`, `renderScopeErrors` |
 | `Primordial.Syntax.Deps`       | Free variables and binding groups (SCCs) for inference               |
+| `Primordial.Syntax.Builtins`   | The built-in types, constructors and values, with their types, in surface syntax |
 | `Primordial.Syntax.Pretty`     | Rendering back to source                                             |
 
 `primordial parse FILE` prints a file back fully parenthesised; add `--ast` for the
-raw tree. `primordial check FILE` also runs the scope check and prints `ok` or
-the errors. `examples/basics.prim` is a tour of the current syntax.
+raw tree. `primordial check FILE` also runs the scope check and the type checker
+and prints `ok` or the errors; `--types` prints the inferred type of every
+top-level definition instead of `ok`. `examples/basics.prim` is a tour of the current syntax.
 
 ### Design decisions
 
@@ -451,15 +455,66 @@ the errors. `examples/basics.prim` is a tour of the current syntax.
   (all errors at once, in source order) and `Deps` supplies what inference
   needs. It is not part of `parseProgram`, because most parser tests use
   undefined names.
-- **Built-ins are a placeholder** (`Scope.builtinScope`) until there is a prelude
-  and modules. Module-level definitions shadow them. The type checker will
-  attach types to them. `String` is a built-in type for now (not `[Char]`).
+- **Built-ins are a placeholder** (`Primordial.Syntax.Builtins`) until there is a
+  prelude and modules. Module-level definitions shadow them. The table is written
+  once, in surface syntax, and both `Scope.builtinScope` and the type checker are
+  derived from it, so they cannot drift apart. `Int`, `Char` and `String` are
+  primitive types (`String` is not `[Char]`); `Bool` and the list type (type
+  constructor `[]`, constructors `[]` and `::`) are ordinary `data` declarations in
+  the table.
+- **Until typeclasses exist,** `==`, `/=`, `<`, `<=`, `>`, `>=` have type
+  `a -> a -> Bool` (structural comparison at every type; not sound for functions),
+  and `++` appends lists only, so there is no string concatenation yet. Both are
+  stand-ins to be replaced when classes land.
 - **Binding groups follow Haskell 2010 section 4.5.1:** references to a binding
   that has a type signature are not dependencies, so such a binding is never
   part of a cycle (and a signed self-recursive function is a non-recursive group).
 - **Operators:** symbols starting with `:` are constructors (`::`, `:+`, `:|`).
   `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.
+
+## The type checker (`Primordial.Typecheck.*`)
+
+Runs after the scope check, on the fixity-resolved module. `Primordial.Typecheck`
+is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)`.
+
+| Module                         | Role                                                          |
+|--------------------------------|---------------------------------------------------------------|
+| `Primordial.Typecheck`         | `typeCheck`, `renderTypeErrors`                               |
+| `Primordial.Typecheck.Types`   | `Ty`, `Scheme`, and rendering                                 |
+| `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
+| `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
+
+- **Protolude exports `TypeError` and `typeOf`**, so modules using ours write
+  `import Primordial.Prelude hiding ( TypeError )`.
+- **Level-based generalisation** (as in OCaml), not environment scans. Each
+  unification variable has a let-depth level; a binding group is inferred one level
+  deeper and the variables still deeper than the enclosing level are quantified.
+- **Bindings are inferred in `Deps.bindingGroups` order.** A binding with a
+  signature is checked against it (its signature is in scope for the whole block,
+  so polymorphic recursion works). Everything is generalised: there is no value
+  restriction, because the language is pure.
+- **Signature variables are rigid** (`TyRigid`, with a level) while checking the
+  binding, which is what stops them being specialised or escaping. Annotations
+  `(e : t)` are checked the same way, with `t` implicitly quantified, so
+  `(x : a)` is an error unless `x` really is polymorphic. There is no
+  ScopedTypeVariables: an inner signature's `a` is a fresh variable.
+- **Errors are per binding group.** An error aborts the group; its names then get
+  the type `forall a. a`, so one mistake doesn't produce follow-on errors. All
+  groups are still checked, and errors come back in source order.
+- **Function, list and tuple types are type applications** of `->`, `[]`, `(,)`,
+  `(,,)`, ... and `()`, so unification has no special cases for them.
+- **No kinds yet.** Type constructors must be applied to exactly as many arguments
+  as they declare (so `Maybe` unapplied is an error, and so is passing `Maybe` to
+  a higher-kinded parameter). Type synonyms must be fully applied and are expanded
+  during conversion.
+- **Types are identified by name.** A user type called `Bool` replaces the built-in
+  one, and then `if` (which needs the built-in `Bool`) will no longer accept its
+  conditions. Content-addressed identity will fix this; until then, don't shadow
+  built-in types.
+- **Planned next:** exhaustiveness checking as its own pass (it needs
+  `ConInfo.conSiblings`, already computed), with the type checker's data
+  constructor information.
 
 ### Not supported yet
 
