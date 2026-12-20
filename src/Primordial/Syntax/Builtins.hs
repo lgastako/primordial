@@ -1,0 +1,79 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The names every program can use without defining them, with their types.
+--
+-- A placeholder until the language has a prelude and modules. Everything
+-- here should be something that can't be written in the language itself.
+-- The table is written in surface syntax so that "Primordial.Syntax.Scope"
+-- (which only needs the names) and the type checker (which needs the types)
+-- both read the same source of truth and cannot drift apart.
+--
+-- Decisions baked in until typeclasses exist:
+--
+-- * @==@, @\/=@, @<@, @<=@, @>@ and @>=@ have the type @a -> a -> Bool@: a
+--   structural comparison at every type. This is a stand-in for @Eq@ and
+--   @Ord@ and will become a constrained type; it is not sound for functions.
+-- * @++@ appends lists only. @String@ is a primitive type, not @[Char]@, so
+--   there is no string concatenation yet.
+module Primordial.Syntax.Builtins
+  ( builtinDataDecls
+  , builtinPrimTypes
+  , builtinSigs
+  ) where
+
+import Primordial.Prelude
+
+import Primordial.Syntax.AST ( ConDecl( ConDecl )
+                             , Decl( DData )
+                             , Name( Name )
+                             , Type( TCon, TFun, TList, TVar )
+                             , noSpan
+                             )
+
+-- | Types with no definition in the language: @Int@ is i64.
+builtinPrimTypes :: [Name]
+builtinPrimTypes = map Name [ "Int", "Char", "String" ]
+
+-- | Algebraic data types that are built in. The list type is spelled with its
+-- own syntax: its type constructor is named @[]@ (which is also what
+-- @[a]@ means), with the constructors @[]@ and @::@.
+builtinDataDecls :: [Decl]
+builtinDataDecls =
+  [ DData noSpan (Name "Bool") []
+      [ ConDecl noSpan (Name "False") []
+      , ConDecl noSpan (Name "True") []
+      ]
+  , DData noSpan (Name "[]") [Name "a"]
+      [ ConDecl noSpan (Name "[]") []
+      , ConDecl noSpan (Name "::") [var "a", TList noSpan (var "a")]
+      ]
+  ]
+
+-- | The built-in values and their types.
+builtinSigs :: [(Name, Type)]
+builtinSigs = map (\(n, t) -> (Name n, t)) $
+  [ (op, int --> int --> int) | op <- [ "+", "-", "*", "div", "mod" ] ] <>
+  [ ("negate", int --> int) ] <>
+  [ (op, var "a" --> var "a" --> tBool) | op <- [ "==", "/=", "<", "<=", ">", ">=" ] ] <>
+  [ (op, tBool --> tBool --> tBool) | op <- [ "&&", "||" ] ] <>
+  [ ("not", tBool --> tBool)
+  , ("otherwise", tBool)
+  , ("++", tList (var "a") --> tList (var "a") --> tList (var "a"))
+  , ( "."
+    , (var "b" --> var "c") --> (var "a" --> var "b") --> var "a" --> var "c"
+    )
+  , ("$", (var "a" --> var "b") --> var "a" --> var "b")
+  ]
+  where
+    int   = TCon noSpan (Name "Int")
+    tBool = TCon noSpan (Name "Bool")
+    tList = TList noSpan
+
+infixr 0 -->
+
+(-->) :: Type -> Type -> Type
+(-->) = TFun noSpan
+
+var :: Text -> Type
+var = TVar noSpan . Name

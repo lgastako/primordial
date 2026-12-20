@@ -43,6 +43,10 @@ import qualified Data.Set        as Set
 import qualified Data.Text       as T
 
 import Primordial.Syntax.AST
+import Primordial.Syntax.Builtins ( builtinDataDecls
+                                  , builtinPrimTypes
+                                  , builtinSigs
+                                  )
 import Primordial.Syntax.Deps ( components
                               , declBinders
                               , patBinders
@@ -56,26 +60,15 @@ data Scope = Scope
   , typeNames  :: Set Name
   } deriving (Eq, Generic, Show)
 
--- | The names every program can use without defining them.
---
--- A placeholder until the language has a prelude and modules. The type
--- checker will attach types to these. Everything here should be something
--- that can't be written in the language itself.
+-- | The names every program can use without defining them: see
+-- "Primordial.Syntax.Builtins", which also gives their types.
 builtinScope :: Scope
 builtinScope = Scope
-  { valueNames = Set.fromList $ map Name
-      [ "+", "-", "*", "div", "mod", "negate"
-      , "==", "/=", "<", "<=", ">", ">="
-      , "&&", "||", "not", "otherwise"
-      , "++", ".", "$"
-      ]
+  { valueNames = Set.fromList (map fst builtinSigs)
   , conArities = Map.fromList
-      [ (Name "::", 2)
-      , (Name "True", 0)
-      , (Name "False", 0)
-      ]
-  , typeNames = Set.fromList $ map Name
-      [ "Int", "Char", "String", "Bool" ]
+      [ (n, length ts) | DData _ _ _ condecls <- builtinDataDecls, ConDecl _ n ts <- condecls ]
+  , typeNames  = Set.fromList $
+      builtinPrimTypes <> [ n | DData _ n _ _ <- builtinDataDecls ]
   }
 
 data ScopeError = ScopeError Span Text
