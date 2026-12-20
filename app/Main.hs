@@ -31,10 +31,16 @@ import qualified Data.ByteString as BS
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
+import Primordial.Syntax.AST    ( Module )
 import Primordial.Syntax.Pretty ( renderModule )
+import Primordial.Syntax.Scope  ( builtinScope
+                                , checkModule
+                                , renderScopeErrors
+                                )
 
 data Cmd
-  = Docs
+  = Check FilePath
+  | Docs
   | Parse FilePath DumpAst
   | Serve Port
   | Show
@@ -55,7 +61,9 @@ cmdInfoP = info
 
 cmdP :: Parser Cmd
 cmdP = hsubparser . mconcat $
-  [ command "docs"  (docsP
+  [ command "check" (checkP
+      `withInfo` "Check a source file: syntax and scope")
+  , command "docs"  (docsP
       `withInfo` "Show the documentation")
   , command "parse" (parseP
       `withInfo` "Parse a source file and print it back, fixity-resolved")
@@ -67,6 +75,9 @@ cmdP = hsubparser . mconcat $
   where
     withInfo :: Parser a -> Text -> ParserInfo a
     withInfo p desc = info p (progDesc . cs $ desc)
+
+checkP :: Parser Cmd
+checkP = Check <$> strArgument (metavar "FILE")
 
 docsP :: Parser Cmd
 docsP = pure Docs
@@ -92,15 +103,24 @@ portP = option auto . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
+  Check file -> do
+    m <- loadModule file
+    case checkModule builtinScope m of
+      []   -> putText "ok"
+      errs -> die (renderScopeErrors file errs)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
-    -- Source files are an untrusted boundary: decode strictly.
-    bytes <- BS.readFile file
-    src   <- either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)
-    case parseProgram file src of
-      Left err -> die (renderSyntaxError file err)
-      Right m
-        | dumpAst   -> putText (show m)
-        | otherwise -> putStr (renderModule m)
+    m <- loadModule file
+    if dumpAst
+      then putText (show m)
+      else putStr (renderModule m)
   Serve port -> putText $ "Serving on port " <> show port
   Show -> putText "Showing the application"
+
+-- | Read and parse a source file, or exit with the error.
+loadModule :: FilePath -> IO Module
+loadModule file = do
+  -- Source files are an untrusted boundary: decode strictly.
+  bytes <- BS.readFile file
+  src   <- either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)
+  either (die . renderSyntaxError file) pure (parseProgram file src)

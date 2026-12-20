@@ -1,0 +1,314 @@
+{-# LANGUAGE DataKinds         #-}
+{-# LANGUAGE DeriveGeneric     #-}
+{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedLabels  #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Scope and well-formedness checking of a fixity-resolved module.
+--
+-- This pass doesn't change the tree. It finds what the type checker would
+-- otherwise have to cope with, and reports all of it at once:
+--
+-- * names that aren't in scope: variables, operators, data constructors,
+--   types and type variables;
+-- * names bound twice in one scope: types, data constructors, definitions
+--   (equations for one name that aren't adjacent), type signatures, and
+--   variables of one pattern group;
+-- * equations of one function with different numbers of arguments;
+-- * type signatures without a binding;
+-- * constructor patterns with the wrong number of arguments;
+-- * cyclic type synonyms.
+--
+-- Scoping follows Haskell: top-level declarations scope over the whole
+-- module, @let@ and @where@ bindings are recursive, @where@ bindings scope
+-- over all the guards of their equation, and inner bindings shadow outer
+-- ones. Module-level definitions also shadow the built-ins.
+module Primordial.Syntax.Scope
+  ( Scope(..)
+  , ScopeError(..)
+  , builtinScope
+  , checkModule
+  , renderScopeErrors
+  ) where
+
+import Primordial.Prelude
+
+import Control.Lens ( (%~)
+                    , (^.)
+                    )
+
+import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
+import qualified Data.Text       as T
+
+import Primordial.Syntax.AST
+import Primordial.Syntax.Deps ( components
+                              , declBinders
+                              , patBinders
+                              )
+
+-- | What is in scope: value names (variables and operators), data
+-- constructors with their number of fields, and types.
+data Scope = Scope
+  { valueNames :: Set Name
+  , conArities :: Map Name Int
+  , typeNames  :: Set Name
+  } deriving (Eq, Generic, Show)
+
+-- | The names every program can use without defining them.
+--
+-- A placeholder until the language has a prelude and modules. The type
+-- checker will attach types to these. Everything here should be something
+-- that can't be written in the language itself.
+builtinScope :: Scope
+builtinScope = Scope
+  { valueNames = Set.fromList $ map Name
+      [ "+", "-", "*", "div", "mod", "negate"
+      , "==", "/=", "<", "<=", ">", ">="
+      , "&&", "||", "not", "otherwise"
+      , "++", ".", "$"
+      ]
+  , conArities = Map.fromList
+      [ (Name "::", 2)
+      , (Name "True", 0)
+      , (Name "False", 0)
+      ]
+  , typeNames = Set.fromList $ map Name
+      [ "Int", "Char", "String", "Bool" ]
+  }
+
+data ScopeError = ScopeError Span Text
+  deriving (Eq, Show)
+
+-- | Check a module against the built-ins (or any other starting scope).
+-- Errors come back in source order.
+checkModule :: Scope -> Module -> [ScopeError]
+checkModule builtin (Module ds) = sortOn errorStart . concat $
+  [ dupErrors "multiple declarations of type" typeDecls
+  , dupErrors "multiple declarations of data constructor"
+      [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ <- condecls ]
+  , concatMap (checkTypeDecl scope) ds
+  , synonymCycles ds
+  , checkDecls scope ds
+  ]
+  where
+    typeDecls =
+      [ (s, n) | DData s n _ _ <- ds ] <> [ (s, n) | DType s n _ _ <- ds ]
+    scope = builtin
+      & #typeNames  %~ Set.union (Set.fromList (map snd typeDecls))
+      & #conArities %~ Map.union (Map.fromList
+          [ (n, length ts) | DData _ _ _ condecls <- ds, ConDecl _ n ts <- condecls ])
+      & bindValues (map snd (declBinders ds))
+    errorStart (ScopeError s _) = spanStart s
+
+-- | One error per line of output, like a compiler: @file:line:col: error:@.
+renderScopeErrors :: FilePath -> [ScopeError] -> Text
+renderScopeErrors file = T.concat . map render
+  where
+    render (ScopeError (Span (Pos line col) _) msg) =
+      cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  " <> msg <> "\n"
+
+-- * Declarations
+
+-- | @data@ and @type@ declarations: their types may only mention types in
+-- scope and the declaration's own type variables.
+checkTypeDecl :: Scope -> Decl -> [ScopeError]
+checkTypeDecl scope = \case
+  DData s _ vs condecls ->
+    distinctVars s vs
+      <> concat [ checkType scope (Just (Set.fromList vs)) t | ConDecl _ _ ts <- condecls, t <- ts ]
+  DType s _ vs t ->
+    distinctVars s vs <> checkType scope (Just (Set.fromList vs)) t
+  _ -> []
+
+distinctVars :: Span -> [Name] -> [ScopeError]
+distinctVars s vs =
+  [ ScopeError s ("type variable '" <> unName v <> "' is bound more than once")
+  | v <- ordNub (dups vs)
+  ]
+  where
+    dups xs = [ x | (x, k) <- Map.toList (Map.fromListWith (+) [ (x, 1 :: Int) | x <- xs ]), k > 1 ]
+
+-- | Type synonyms can't (directly or indirectly) refer to themselves.
+synonymCycles :: [Decl] -> [ScopeError]
+synonymCycles ds = concat [ cycleError grp | (grp, True) <- components nodes ]
+  where
+    synonyms = Set.fromList [ n | DType _ n _ _ <- ds ]
+    nodes    =
+      [ ((s, n), n, filter (`Set.member` synonyms) (typeCons t))
+      | DType s n _ t <- ds
+      ]
+    cycleError grp = case sortOn (spanStart . fst) grp of
+      []              -> []
+      sorted@((s, _) : _) ->
+        [ ScopeError s . ("cyclic type synonym declarations: " <>) . T.intercalate ", " $
+            [ "'" <> unName n <> "'" | (_, n) <- sorted ]
+        ]
+
+-- | Check a block of declarations (a module, or a @let@ or @where@ block)
+-- whose binders are already in scope.
+checkDecls :: Scope -> [Decl] -> [ScopeError]
+checkDecls scope ds = concat
+  [ dupErrors "multiple definitions of" (declBinders ds)
+  , dupErrors "multiple type signatures for" sigNames
+  , [ ScopeError s ("type signature for '" <> unName n <> "' lacks an accompanying binding")
+    | (s, n) <- sigNames
+    , n `Set.notMember` bound
+    ]
+  , concat [ checkFunction scope n clauses | DFun _ n clauses <- ds ]
+  , concat [ checkType scope Nothing t | DSig _ _ t <- ds ]
+  ]
+  where
+    sigNames = [ (s, n) | DSig s ns _ <- ds, n <- ns ]
+    bound    = Set.fromList (map snd (declBinders ds))
+
+-- | All the equations of a function take the same number of arguments.
+checkFunction :: Scope -> Name -> [Clause] -> [ScopeError]
+checkFunction scope n clauses = arityErrors <> concatMap (checkClause scope) clauses
+  where
+    arityErrors = case [ (s, length ps) | Clause s ps _ <- clauses ] of
+      []              -> []
+      (_, k) : others ->
+        take 1
+          [ ScopeError s ("equations for '" <> unName n <> "' have different numbers of arguments")
+          | (s, k') <- others
+          , k' /= k
+          ]
+
+checkClause :: Scope -> Clause -> [ScopeError]
+checkClause scope (Clause _ ps r) =
+  checkPats scope ps <> checkRhs (bindPats ps scope) r
+
+-- | A right-hand side's @where@ bindings scope over all its guards and bodies.
+checkRhs :: Scope -> Rhs -> [ScopeError]
+checkRhs scope (Rhs _ body ws) =
+  checkDecls scope' ws <> case body of
+    Unguarded e -> checkExpr scope' e
+    Guarded gs  -> concat [ checkExpr scope' c <> checkExpr scope' e | Guard _ c e <- gs ]
+  where
+    scope' = bindValues (map snd (declBinders ws)) scope
+
+-- * Expressions
+
+checkExpr :: Scope -> Expr -> [ScopeError]
+checkExpr scope = go
+  where
+    go = \case
+      EVar s n       -> variable s n
+      ECon s n       -> constructor s n
+      ELit _ _       -> []
+      EApp _ f x     -> go f <> go x
+      ELam _ ps b    -> checkPats scope ps <> checkExpr (bindPats ps scope) b
+      ELet _ ds b    ->
+        let scope' = bindValues (map snd (declBinders ds)) scope
+        in checkDecls scope' ds <> checkExpr scope' b
+      EIf _ c t e    -> go c <> go t <> go e
+      ECase _ e as   -> go e <> concatMap alternative as
+      ETuple _ es    -> concatMap go es
+      EList _ es     -> concatMap go es
+      EAnn _ e t     -> go e <> checkType scope Nothing t
+      ENeg _ e       -> go e
+      EOp s n l r    -> operator s n <> go l <> go r
+      EOpSeq _ _     -> unresolved "operator sequence"
+    alternative (CaseAlt _ p r) =
+      checkPats scope [p] <> checkRhs (bindPats [p] scope) r
+    operator s n
+      | isConName n = constructor s n
+      | otherwise   = variable s n
+    variable s n =
+      [ ScopeError s (what <> " not in scope: '" <> unName n <> "'")
+      | n `Set.notMember` (scope ^. #valueNames)
+      ]
+      where
+        what | isOperatorName n = "operator"
+             | otherwise        = "variable"
+    constructor s n =
+      [ ScopeError s ("data constructor not in scope: '" <> unName n <> "'")
+      | n `Map.notMember` (scope ^. #conArities)
+      ]
+
+-- * Patterns
+
+-- | Constructors exist and are applied to the right number of arguments, and
+-- no variable is bound twice by the patterns of one clause, lambda or
+-- alternative.
+checkPats :: Scope -> [Pat] -> [ScopeError]
+checkPats scope ps =
+  concatMap go ps <> dupErrors "conflicting definitions of" (concatMap patBinders ps)
+  where
+    go = \case
+      PVar _ _     -> []
+      PWild _      -> []
+      PLit _ _     -> []
+      PCon s n qs  -> constructor s n (length qs) <> concatMap go qs
+      PTuple _ qs  -> concatMap go qs
+      PList _ qs   -> concatMap go qs
+      POpSeq _ _   -> unresolved "pattern operator sequence"
+    constructor s n k = case Map.lookup n (scope ^. #conArities) of
+      Nothing -> [ScopeError s ("data constructor not in scope: '" <> unName n <> "'")]
+      Just a
+        | a /= k    ->
+            [ ScopeError s ("constructor '" <> unName n <> "' should have "
+                <> arguments a <> ", but has " <> show k) ]
+        | otherwise -> []
+    arguments :: Int -> Text
+    arguments a = show a <> (if a == 1 then " argument" else " arguments")
+
+-- * Types
+
+-- | Types mentioned are in scope. Type variables are checked against the
+-- given set, or, with 'Nothing', are implicitly quantified and always fine
+-- (signatures and annotations).
+checkType :: Scope -> Maybe (Set Name) -> Type -> [ScopeError]
+checkType scope tvars = go
+  where
+    go = \case
+      TVar s n ->
+        [ ScopeError s ("type variable not in scope: '" <> unName n <> "'")
+        | Just vs <- [tvars]
+        , n `Set.notMember` vs
+        ]
+      TCon s n ->
+        [ ScopeError s ("type not in scope: '" <> unName n <> "'")
+        | n `Set.notMember` (scope ^. #typeNames)
+        ]
+      TApp _ f x  -> go f <> go x
+      TFun _ a b  -> go a <> go b
+      TTuple _ ts -> concatMap go ts
+      TList _ t   -> go t
+
+typeCons :: Type -> [Name]
+typeCons = \case
+  TVar _ _    -> []
+  TCon _ n    -> [n]
+  TApp _ f x  -> typeCons f <> typeCons x
+  TFun _ a b  -> typeCons a <> typeCons b
+  TTuple _ ts -> concatMap typeCons ts
+  TList _ t   -> typeCons t
+
+-- * Helpers
+
+bindValues :: [Name] -> Scope -> Scope
+bindValues ns scope = scope & #valueNames %~ Set.union (Set.fromList ns)
+
+bindPats :: [Pat] -> Scope -> Scope
+bindPats ps = bindValues (map snd (concatMap patBinders ps))
+
+-- | An error for each name that already occurred earlier in the list.
+dupErrors :: Text -> [(Span, Name)] -> [ScopeError]
+dupErrors what = go Map.empty
+  where
+    go :: Map Name Pos -> [(Span, Name)] -> [ScopeError]
+    go _ [] = []
+    go seen ((s, n) : rest) = case Map.lookup n seen of
+      Just earlier ->
+        ScopeError s (what <> " '" <> unName n <> "' (first at " <> showPos earlier <> ")")
+          : go seen rest
+      Nothing -> go (Map.insert n (spanStart s) seen) rest
+    showPos :: Pos -> Text
+    showPos (Pos line col) = show line <> ":" <> show col
+
+unresolved :: Text -> a
+unresolved what =
+  panic ("Primordial.Syntax.Scope: unresolved " <> what <> " (fixity resolution must run first)")

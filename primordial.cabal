@@ -28,10 +28,12 @@ library
       Primordial.Prelude
       Primordial.Syntax
       Primordial.Syntax.AST
+      Primordial.Syntax.Deps
       Primordial.Syntax.Fixity
       Primordial.Syntax.Lexer
       Primordial.Syntax.Parser
       Primordial.Syntax.Pretty
+      Primordial.Syntax.Scope
   other-modules:
       Paths_primordial
   hs-source-dirs:
@@ -78,10 +80,12 @@ test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
   other-modules:
+      Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
       Primordial.Syntax.Gen
       Primordial.Syntax.Helpers
       Primordial.Syntax.ParserSpec
+      Primordial.Syntax.ScopeSpec
       Paths_primordial
   hs-source-dirs:
       test

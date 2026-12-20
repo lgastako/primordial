@@ -15,5 +15,7 @@ and this project adheres to the
 - Multiple fixity declarations for an operator in one scope are an error.
 - Fix parsing of type annotations in case guards: `y | p : Bool -> z`.
 - Fix parsing time being quadratic in line length.
+- Scope checking (`Primordial.Syntax.Scope`) and dependency analysis
+  (`Primordial.Syntax.Deps`), and `primordial check FILE`.
 
 ## 0.1.0.0 - YYYY-MM-DD
