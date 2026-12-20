@@ -40,7 +40,9 @@ import Primordial.Syntax.Scope  ( builtinScope
                                 , checkModule
                                 , renderScopeErrors
                                 )
-import Primordial.Typecheck      ( renderScheme
+import Primordial.Typecheck      ( checkExhaustive
+                                , renderExhaustiveErrors
+                                , renderScheme
                                 , renderTypeErrors
                                 , typeCheck
                                 )
@@ -120,12 +122,14 @@ run = \case
     case checkModule builtinScope m of
       [] -> pass
       errs -> die (renderScopeErrors file errs)
-    case typeCheck m of
-      Left errs -> die (renderTypeErrors file errs)
-      Right types
-        | showTypes -> for_ (Map.toList types) $ \(Name n, scheme) ->
-            putText (n <> " : " <> renderScheme scheme)
-        | otherwise -> putText "ok"
+    types <- either (die . renderTypeErrors file) pure (typeCheck m)
+    case checkExhaustive m of
+      []   -> pass
+      errs -> die (renderExhaustiveErrors file errs)
+    if showTypes
+      then for_ (Map.toList types) $ \(Name n, scheme) ->
+        putText (n <> " : " <> renderScheme scheme)
+      else putText "ok"
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
     m <- loadModule file

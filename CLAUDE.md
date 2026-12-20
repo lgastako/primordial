@@ -91,9 +91,9 @@ with hosts, ports, URLs, credentials or file paths.
 
 1. **Parser** (done): layout-sensitive parsing, fixity resolution and a
    pretty-printer that round-trips. See "The front end" below.
-2. **Type checker** (inference, signatures and annotations done; exhaustiveness
-   checking next): Hindley-Milner inference over the parsed module. See
-   "The type checker" below.
+2. **Type checker** (done: inference, signatures, annotations and exhaustiveness):
+   Hindley-Milner inference over the parsed module, then an exhaustiveness pass.
+   See "The type checker" below.
 3. **Code generation:** emit WasmGC and run `main` under Node.
 4. **Laziness:** thunks and forcing in the generated code.
 
@@ -409,8 +409,8 @@ infers `Deps.bindingGroups` in order).
 | `Primordial.Syntax.Pretty`     | Rendering back to source                                             |
 
 `primordial parse FILE` prints a file back fully parenthesised; add `--ast` for the
-raw tree. `primordial check FILE` also runs the scope check and the type checker
-and prints `ok` or the errors; `--types` prints the inferred type of every
+raw tree. `primordial check FILE` also runs the scope check, the type checker and
+the exhaustiveness check, and prints `ok` or the errors; `--types` prints the inferred type of every
 top-level definition instead of `ok`. `examples/basics.prim` is a tour of the current syntax.
 
 ### Design decisions
@@ -473,6 +473,19 @@ top-level definition instead of `ok`. `examples/basics.prim` is a tour of the cu
   `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.
 
+### Not supported yet
+
+`do` notation, operator sections, records, `newtype`, type classes, modules and
+imports, as-patterns, negative literal patterns, `where` on lambdas, explicit
+braces and semicolons, and floats.
+
+### Verify with the real toolchain
+
+Always verify with `stack test` on the pinned snapshot (LTS 24, GHC 9.10), not a
+different GHC or library set. A first attempt with Ubuntu's GHC 9.4 packages
+missed a layout bug caused by a megaparsec version difference. Claude's cloud
+workspace can reach Hackage, Stackage and GHC downloads, so Stack works there too.
+
 ## The type checker (`Primordial.Typecheck.*`)
 
 Runs after the scope check, on the fixity-resolved module. `Primordial.Typecheck`
@@ -484,6 +497,7 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 | `Primordial.Typecheck.Types`   | `Ty`, `Scheme`, and rendering                                 |
 | `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
 | `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
+| `Primordial.Typecheck.Exhaustive` | The exhaustiveness pass, separate from inference            |
 
 - **Protolude exports `TypeError` and `typeOf`**, so modules using ours write
   `import Primordial.Prelude hiding ( TypeError )`.
@@ -512,19 +526,19 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
   one, and then `if` (which needs the built-in `Bool`) will no longer accept its
   conditions. Content-addressed identity will fix this; until then, don't shadow
   built-in types.
-- **Planned next:** exhaustiveness checking as its own pass (it needs
-  `ConInfo.conSiblings`, already computed), with the type checker's data
-  constructor information.
 
-### Not supported yet
+### Exhaustiveness (`Primordial.Typecheck.Exhaustive`)
 
-`do` notation, operator sections, records, `newtype`, type classes, modules and
-imports, as-patterns, negative literal patterns, `where` on lambdas, explicit
-braces and semicolons, and floats.
+A separate pass, `checkExhaustive :: Module -> [ExhaustiveError]`, which
+`primordial check` runs only on a module that type checks. It is syntactic (it
+reads the data declarations and the patterns, not types) and is the Maranget
+pattern-matrix algorithm; an error shows one value that no equation matches.
 
-### Verify with the real toolchain
-
-Always verify with `stack test` on the pinned snapshot (LTS 24, GHC 9.10), not a
-different GHC or library set. A first attempt with Ubuntu's GHC 9.4 packages
-missed a layout bug caused by a megaparsec version difference. Claude's cloud
-workspace can reach Hackage, Stackage and GHC downloads, so Stack works there too.
+- It checks `case`, multi-clause functions and lambda patterns. Tuples and lists
+  are treated as constructors (`[]`, `::`, `(,)`, ...); literals are an infinite
+  type, so they need a catch-all.
+- **Guards:** an equation or alternative only covers anything if its guards end in
+  `otherwise` (or `True`). There is no attempt to prove that `x < 0` and `x >= 0`
+  together cover everything. The error says so.
+- A catch-all covers whatever constructors are left. Detecting when that set
+  changes is the planned (unscheduled) feature in git-bug 7868887.

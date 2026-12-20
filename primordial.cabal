@@ -28,12 +28,18 @@ library
       Primordial.Prelude
       Primordial.Syntax
       Primordial.Syntax.AST
+      Primordial.Syntax.Builtins
       Primordial.Syntax.Deps
       Primordial.Syntax.Fixity
       Primordial.Syntax.Lexer
       Primordial.Syntax.Parser
       Primordial.Syntax.Pretty
       Primordial.Syntax.Scope
+      Primordial.Typecheck
+      Primordial.Typecheck.Exhaustive
+      Primordial.Typecheck.Infer
+      Primordial.Typecheck.Monad
+      Primordial.Typecheck.Types
   other-modules:
       Paths_primordial
   hs-source-dirs:
@@ -86,6 +92,8 @@ test-suite primordial-test
       Primordial.Syntax.Helpers
       Primordial.Syntax.ParserSpec
       Primordial.Syntax.ScopeSpec
+      Primordial.Typecheck.ExhaustiveSpec
+      Primordial.TypecheckSpec
       Paths_primordial
   hs-source-dirs:
       test

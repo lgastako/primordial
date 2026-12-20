@@ -3,10 +3,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The type checker's public face: a scope-checked module in, the types of
--- its top-level definitions (or all the errors found) out.
+-- its top-level definitions (or all the errors found) out; then, on a
+-- well-typed module, the exhaustiveness check.
 module Primordial.Typecheck
-  ( Scheme
+  ( ExhaustiveError(..)
+  , Scheme
   , TypeError(..)
+  , checkExhaustive
+  , renderExhaustiveErrors
   , renderScheme
   , renderTypeErrors
   , typeCheck
@@ -21,6 +25,10 @@ import Primordial.Syntax.AST       ( Module
                                    , Pos( Pos )
                                    , Span( Span, spanStart )
                                    )
+import Primordial.Typecheck.Exhaustive ( ExhaustiveError( ExhaustiveError )
+                                       , checkExhaustive
+                                       , renderExhaustiveErrors
+                                       )
 import Primordial.Typecheck.Infer  ( inferModule )
 import Primordial.Typecheck.Monad  ( TypeError( TypeError )
                                    , runInfer

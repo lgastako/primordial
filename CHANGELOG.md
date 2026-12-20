@@ -24,3 +24,6 @@ and this project adheres to the
   type variables, polymorphic recursion) and annotations. `primordial check`
   now runs it; `--types` prints the inferred types.
 - The built-in names now live in `Primordial.Syntax.Builtins`, with their types.
+- Exhaustiveness checking (`Primordial.Typecheck.Exhaustive`) for `case`,
+  multi-clause functions, lambda patterns and guards; `primordial check` runs it
+  on programs that type check.
