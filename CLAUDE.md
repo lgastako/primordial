@@ -17,6 +17,14 @@ with zero downtime.
   `Result` instead of `Either`.
 - **Haskell-like in syntax and foundations**: pure, statically typed, Hindley-Milner
   inference, algebraic data types, pattern matching, records.
+- **Exhaustiveness is required for all case analysis**: `case` expressions,
+  multi-clause functions and guards. A non-exhaustive match is an error.
+  `otherwise` counts as a catch-all.
+- **Planned, not scheduled:** detect at compile time when the constructors covered
+  by a catch-all change (for example, a constructor was added to the type), and
+  require either an automatic rule or manual intervention to proceed without
+  updating the case.
+- **`Int` is i64.** Arbitrary precision will be a separate `Integer` type, later.
 - **Lazy by default.** Typeclasses are planned, but not for the first milestone.
 - **Effects follow Roc's platform model.** Programs are pure, and all effects come
   from the host platform.
@@ -109,6 +117,9 @@ the rewrite stays straightforward.
   - `make run ARGS=...` runs the executable.
   - `make watch` runs `stack test --fast --file-watch`.
 - The CLI (`app/Main.hs`) uses optparse-applicative subcommands.
+- **Issues are tracked with [git-bug](https://github.com/git-bug/git-bug)**, not
+  GitHub Issues (`git bug bug`, `git bug bug new`). git-bug drops lines starting
+  with `#` from messages, so use bold text for headings.
 
 ## Language extensions
 
@@ -405,8 +416,9 @@ raw tree. `examples/basics.prim` is a tour of the current syntax.
   fine for carets.
 - **Fixity is resolved after parsing**, so fixity declarations can appear anywhere
   in their scope. Top-level declarations scope over the module, and `let`/`where`
-  declarations over their block, including the `let` body. Undeclared operators
-  are `infixl 9`; `Fixity.defaultFixities` has the built-ins.
+  declarations over their block, including the `let` body. An operator can have
+  only one fixity declaration per scope. Undeclared operators are `infixl 9`;
+  `Fixity.defaultFixities` has the built-ins.
 - **The pretty-printer parenthesises every operator application, negation and
   annotation.** This means printing never depends on fixities. It also guarantees
   `parse . render == id` (up to spans), and `prop_roundTrip` tests exactly that.
@@ -420,6 +432,10 @@ raw tree. `examples/basics.prim` is a tour of the current syntax.
   signatures (`f : Int -> Int`) and annotations (`(e : Int)`), and is reserved.
   `::` is the list cons constructor (`x :: xs`, `infixr 5`). Remember this when
   writing test sources; Haskell habits will produce the wrong one.
+- **In a case alternative's guard, `->` ends an unparenthesised annotation**, so
+  `y | p : Bool -> z` works and a function type there needs parentheses. The
+  round-trip property doesn't exercise this (the printer parenthesises
+  annotations), so it has its own tests.
 - **Operators:** symbols starting with `:` are constructors (`::`, `:+`, `:|`).
   `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.

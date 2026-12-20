@@ -8,8 +8,8 @@
 -- rules for prefix negation.
 --
 -- Fixity declarations scope like bindings: top-level ones over the module,
--- @let@/@where@ ones over their block. Operators with no declaration are
--- @infixl 9@.
+-- @let@/@where@ ones over their block. Declaring an operator's fixity twice in
+-- the same scope is an error. Operators with no declaration are @infixl 9@.
 module Primordial.Syntax.Fixity
   ( FixityEnv
   , FixityError(..)
@@ -56,15 +56,19 @@ lookupFixity :: FixityEnv -> Name -> OpFixity
 lookupFixity env n = Map.findWithDefault (OpFixity AssocLeft 9) n env
 
 -- | Add the fixity declarations of a block, shadowing outer ones.
-withDecls :: [Decl] -> FixityEnv -> FixityEnv
-withDecls ds env = Map.fromList declared `Map.union` env
+withDecls :: [Decl] -> FixityEnv -> Either FixityError FixityEnv
+withDecls ds env = (`Map.union` env) <$> foldlM declare Map.empty declared
   where
-    declared = [ (n, f) | DFixity _ f ns <- ds, n <- ns ]
+    declared = [ (s, n, f) | DFixity s f ns <- ds, n <- ns ]
+    declare m (s, n, f)
+      | Map.member n m =
+          Left (FixityError s ("multiple fixity declarations for '" <> unName n <> "'"))
+      | otherwise = Right (Map.insert n f m)
 
 resolveModule :: Module -> Either FixityError Module
-resolveModule (Module ds) = Module <$> traverse (resolveDecl env) ds
-  where
-    env = withDecls ds defaultFixities
+resolveModule (Module ds) = do
+  env <- withDecls ds defaultFixities
+  Module <$> traverse (resolveDecl env) ds
 
 resolveDecl :: FixityEnv -> Decl -> Either FixityError Decl
 resolveDecl env = \case
@@ -77,7 +81,7 @@ resolveClause env (Clause s ps r) =
 
 resolveRhs :: FixityEnv -> Rhs -> Either FixityError Rhs
 resolveRhs env (Rhs s body ws) = do
-  let env' = withDecls ws env
+  env' <- withDecls ws env
   body' <- case body of
     Unguarded e -> Unguarded <$> resolveExpr env' e
     Guarded gs  -> Guarded <$> traverse (resolveGuard env') gs
@@ -97,7 +101,7 @@ resolveExpr env = go
       EApp s f x      -> EApp s <$> go f <*> go x
       ELam s ps body  -> ELam s <$> traverse (resolvePat env) ps <*> go body
       ELet s ds body  -> do
-        let env' = withDecls ds env
+        env' <- withDecls ds env
         ELet s <$> traverse (resolveDecl env') ds <*> resolveExpr env' body
       EIf s c t e     -> EIf s <$> go c <*> go t <*> go e
       ECase s e alts  -> ECase s <$> go e <*> traverse resolveAlt alts

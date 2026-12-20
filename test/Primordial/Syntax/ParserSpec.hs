@@ -22,6 +22,8 @@ import Test.QuickCheck ( Property
                        , (===)
                        )
 
+import System.Timeout  ( timeout )
+
 import qualified Data.Text as T
 
 import Primordial.Syntax         ( parseProgram
@@ -84,6 +86,22 @@ spec_parser = do
     it "parses guards and where clauses" $
       moduleAs "abs n\n  | n < 0 = negate n\n  | otherwise = n\n  where\n    unused = 1\n" `shouldBe`
         Right "abs n\n  | (n < 0) = negate n\n  | otherwise = n\n  where\n    unused = 1\n"
+    it "parses infix constructor declarations" $
+      declsOf "data L a = Nil | a :+ L a" `shouldBe` Right
+        [ DData noSpan (n "L") [n "a"]
+            [ ConDecl noSpan (n "Nil") []
+            , ConDecl noSpan (n ":+")
+                [ TVar noSpan (n "a")
+                , TApp noSpan (TCon noSpan (n "L")) (TVar noSpan (n "a"))
+                ]
+            ]
+        ]
+    it "parses backticked infix constructor declarations" $
+      moduleAs "data P = Int `P` (Int -> Int)" `shouldBe`
+        Right "data P = P Int (Int -> Int)\n"
+    it "prints infix constructor declarations infix" $
+      moduleAs "data L a = (a -> a) :+ L a | Nil" `shouldBe`
+        Right "data L a = (a -> a) :+ L a | Nil\n"
     it "rejects precedences above 9" $
       moduleAs "infixl 10 +" `shouldSatisfy` isLeft'
 
@@ -196,6 +214,33 @@ spec_parser = do
       moduleAs "infixr 5 :" `shouldSatisfy` isLeft'
     it "still allows other operators starting with :" $
       exprAs "a :+ b :| c" `shouldBe` Right "((a :+ b) :| c)"
+
+  describe "annotations in guards" $ do
+    it "ends the type at a case guard's arrow" $
+      exprAs "case x of\n  y | p : Bool -> z" `shouldBe`
+        exprAs "case x of\n  y | (p : Bool) -> z"
+    it "allows applied types" $
+      exprAs "case x of\n  y | p : F Bool -> z" `shouldBe`
+        exprAs "case x of\n  y | (p : F Bool) -> z"
+    it "ends the type at the arrow after a lambda, let or if" $ do
+      exprAs "case x of\n  y | \\q -> q : T -> z" `shouldBe`
+        exprAs "case x of\n  y | (\\q -> (q : T)) -> z"
+      exprAs "case x of\n  y | let q = 1 in q : T -> z" `shouldBe`
+        exprAs "case x of\n  y | (let q = 1 in (q : T)) -> z"
+      exprAs "case x of\n  y | if a then b else c : T -> z" `shouldBe`
+        exprAs "case x of\n  y | (if a then b else (c : T)) -> z"
+    it "still allows function types in an equation's guard" $
+      moduleAs "f\n  | p : A -> B = z\n" `shouldBe` moduleAs "f\n  | (p : A -> B) = z\n"
+    it "still allows function types in a case alternative's body" $
+      exprAs "case x of\n  y | p -> z : A -> B" `shouldBe`
+        exprAs "case x of\n  y | p -> (z : A -> B)"
+
+  describe "long lines" $
+    -- Regression: computing columns used to rescan the line for every token.
+    it "parses a 100k-element single-line list promptly" $ do
+      let src = "x = [" <> T.intercalate ", " (replicate 100000 "1") <> "]\n"
+      done <- timeout 20000000 (evaluate (either (const False) (const True) (programOf src)))
+      done `shouldBe` Just True
 
   describe "patterns" $ do
     it "parses nested constructor, tuple, list and literal patterns" $

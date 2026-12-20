@@ -80,6 +80,8 @@ prettyDecl = \case
   DFixity _ (OpFixity assoc prec) ns ->
     assocKeyword assoc <+> pretty prec <+> hsep (punctuate comma (map prettyOpName ns))
   where
+    prettyCon (ConDecl _ n [l, r])
+      | isOperatorName n = prettyTypeAt 1 l <+> prettyName n <+> prettyTypeAt 1 r
     prettyCon (ConDecl _ n ts) = hsep (prettyName n : map (prettyTypeAt 2) ts)
     assocKeyword = \case
       AssocLeft  -> "infixl"

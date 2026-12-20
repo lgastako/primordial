@@ -70,6 +70,20 @@ spec_fixity = do
       moduleAs "f = a % b % c\n  where\n    infixr 5 %\n"
         `shouldBe` Right "f = (a % (b % c))\n  where\n    infixr 5 %\n"
 
+  describe "conflicting declarations" $ do
+    it "are rejected at the top level" $
+      moduleAs "infixl 6 <+>\ninfixr 2 <+>\n" `shouldSatisfy` failsWith "multiple fixity declarations for '<+>'"
+    it "are rejected even when identical" $
+      moduleAs "infixl 6 <+>\ninfixl 6 <+>\n" `shouldSatisfy` failsWith "multiple fixity declarations for '<+>'"
+    it "are rejected within one declaration" $
+      moduleAs "infixl 6 <+>, <+>\n" `shouldSatisfy` failsWith "multiple fixity declarations for '<+>'"
+    it "are rejected in let blocks" $
+      exprAs "let\n  infixl 6 %\n  infixr 5 %\nin x" `shouldSatisfy` failsWith "multiple fixity declarations for '%'"
+    it "are rejected in where blocks" $
+      moduleAs "f = x\n  where\n    infixl 6 %\n    infixr 5 %\n" `shouldSatisfy` failsWith "multiple fixity declarations for '%'"
+    it "do not include overriding a default" $
+      moduleAs "infixr 6 +\nx = a + b + c\n" `shouldBe` Right "infixr 6 +\n\nx = (a + (b + c))\n"
+
   describe "patterns" $ do
     it "resolves constructor operators" $
       patAs "x :: y :: zs" `shouldBe` Right "(x :: (y :: zs))"

@@ -11,6 +11,7 @@
 -- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
 -- >           | 'type' Con var* '=' type
 -- >           | decl
+-- > condecl ::= btype conop btype | Con atype*
 -- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
 -- > lhs     ::= var apat* | pat10 varop pat10
 -- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
@@ -20,6 +21,9 @@
 -- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
 -- >           | aexp+
 -- > alt     ::= pat rhs('->')
+--
+-- In the condition of a case alternative's guard, the type in an unparenthesised
+-- annotation is a @btype@: a @->@ there ends the guard.
 module Primordial.Syntax.Parser
   ( parseExpr
   , parseModule
@@ -85,7 +89,13 @@ dataDecl = withSpan $ do
   cons <- option [] (reservedOp "=" *> sepBy1 conDecl (reservedOp "|"))
   pure (\s -> DData s n vs cons)
   where
-    conDecl = withSpan $ do
+    conDecl = withSpan (try infixCon <|> prefixCon)
+    infixCon = do
+      l <- btype
+      n <- Name <$> (conSym <|> backtick conId)
+      r <- btype
+      pure (\s -> ConDecl s n [l, r])
+    prefixCon = do
       n  <- Name <$> conId
       ts <- many atype
       pure (\s -> ConDecl s n ts)
@@ -126,7 +136,7 @@ sigDecl = withSpan $ do
 funClause :: Parser Decl
 funClause = withSpan $ do
   (n, ps) <- try infixLhs <|> prefixLhs
-  r       <- rhs (reservedOp "=")
+  r       <- rhs typeP (reservedOp "=")
   pure (\s -> DFun s n [Clause s ps r])
   where
     infixLhs = do
@@ -143,8 +153,8 @@ varName = Name <$> (varId <|> try (punct '(' *> varSym <* punct ')'))
 
 -- | A right-hand side whose separator is @=@ (equations) or @->@ (case
 -- alternatives).
-rhs :: Parser () -> Parser Rhs
-rhs sep = withSpan $ do
+rhs :: Parser Type -> Parser () -> Parser Rhs
+rhs guardAnn sep = withSpan $ do
   body <- guardedBody <|> unguardedBody
   ws   <- option [] (keyword "where" *> (groupClauses <$> block localDecl))
   pure (\s -> Rhs s body ws)
@@ -153,7 +163,7 @@ rhs sep = withSpan $ do
     guardedBody   = Guarded <$> some guardP
     guardP    = withSpan $ do
       reservedOp "|"
-      cond <- expr
+      cond <- exprWith guardAnn
       sep
       e <- expr
       pure (\s -> Guard s cond e)
@@ -230,16 +240,21 @@ apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
 -- * Expressions
 
 expr :: Parser Expr
-expr = do
-  e <- opExpr
+expr = exprWith typeP
+
+-- | An expression, using @ann@ to parse the type of any annotation that isn't
+-- closed off by brackets or a keyword.
+exprWith :: Parser Type -> Parser Expr
+exprWith ann = do
+  e <- opExpr ann
   option e $ do
     reservedOp ":"
-    t <- typeP
+    t <- ann
     pure (EAnn (joinSpan (exprSpan e) (typeSpan t)) e t)
 
 -- | A flat operator sequence; a single operand is returned as itself.
-opExpr :: Parser Expr
-opExpr = withSpan $ do
+opExpr :: Parser Type -> Parser Expr
+opExpr ann = withSpan $ do
   e0   <- operand
   rest <- many ((:) <$> operatorItem <*> operand)
   pure $ case e0 <> concat rest of
@@ -248,27 +263,27 @@ opExpr = withSpan $ do
   where
     operand = do
       neg <- optional (withSpan (OpNegate <$ minus))
-      e   <- lexp
+      e   <- lexp ann
       pure (maybe [] pure neg <> [OpOperand e])
     minus = lexeme (try (MP.single '-' <* MP.notFollowedBy (MP.satisfy isSymbolChar)))
     operatorItem = withSpan $ do
       n <- Name <$> (varSym <|> conSym <|> backtick (varId <|> conId))
       pure (\s -> OpOperator s n)
 
-lexp :: Parser Expr
-lexp = MP.choice [lambda, letE, ifE, caseE, fexp]
+lexp :: Parser Type -> Parser Expr
+lexp ann = MP.choice [lambda, letE, ifE, caseE, fexp]
   where
     lambda = withSpan $ do
       reservedOp "\\"
       ps <- some apat
       reservedOp "->"
-      body <- expr
+      body <- exprWith ann
       pure (\s -> ELam s ps body)
     letE = withSpan $ do
       keyword "let"
       ds <- groupClauses <$> block localDecl
       keyword "in"
-      body <- expr
+      body <- exprWith ann
       pure (\s -> ELet s ds body)
     ifE = withSpan $ do
       keyword "if"
@@ -276,7 +291,7 @@ lexp = MP.choice [lambda, letE, ifE, caseE, fexp]
       keyword "then"
       t <- expr
       keyword "else"
-      e <- expr
+      e <- exprWith ann
       pure (\s -> EIf s c t e)
     caseE = withSpan $ do
       keyword "case"
@@ -286,7 +301,7 @@ lexp = MP.choice [lambda, letE, ifE, caseE, fexp]
       pure (\s -> ECase s scrut alts)
     caseAlt = withSpan $ do
       p <- pat
-      r <- rhs (reservedOp "->")
+      r <- rhs btype (reservedOp "->")
       pure (\s -> CaseAlt s p r)
 
 -- | Function application.

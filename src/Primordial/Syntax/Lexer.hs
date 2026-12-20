@@ -70,6 +70,7 @@ import qualified Data.Char                  as C
 import qualified Data.Set                   as Set
 import qualified Data.Text                  as T
 import qualified Data.Vector                as V
+import qualified Data.Vector.Unboxed        as VU
 import qualified Text.Megaparsec            as MP
 import qualified Text.Megaparsec.Char.Lexer as L
 
@@ -82,22 +83,27 @@ import Primordial.Syntax.AST ( Pos( Pos, posColumn )
 -- token (which is allowed to sit exactly in that column).
 data Env = Env !SourceLines !Int !Int
 
--- | The input split into lines, with the offset at which each line starts,
--- so a position can be found from an offset.
-data SourceLines = SourceLines !(V.Vector Int) !(V.Vector Text)
+-- | The offset at which each line starts, and the column of every offset,
+-- so a position can be found from an offset. Columns are computed once up
+-- front: finding them by scanning the line would make parsing quadratic in
+-- line length.
+data SourceLines = SourceLines !(V.Vector Int) !(VU.Vector Int)
 
 sourceLines :: Text -> SourceLines
-sourceLines src = SourceLines (V.fromList starts) (V.fromList ls)
+sourceLines src = SourceLines (V.fromList starts) columns
   where
-    ls     = T.splitOn "\n" src
-    starts = scanl (\off l -> off + T.length l + 1) 0 ls
+    starts  = scanl (\off l -> off + T.length l + 1) 0 (T.splitOn "\n" src)
+    columns = VU.fromListN (T.length src + 1) (scanl advance 1 (T.unpack src))
+    advance col c
+      | c == '\n' = 1
+      | c == '\t' = ((col - 1) `div` 8 + 1) * 8 + 1
+      | otherwise = col + 1
 
 -- | The 1-based line and column of an offset (counted in characters).
 posAt :: SourceLines -> Int -> Pos
-posAt (SourceLines starts ls) off = Pos (i + 1) (column prefix)
+posAt (SourceLines starts columns) off = Pos (i + 1) (columns VU.! off)
   where
-    i      = lastLineStartingBy 0 (V.length starts - 1)
-    prefix = T.take (off - starts V.! i) (ls V.! i)
+    i = lastLineStartingBy 0 (V.length starts - 1)
     -- binary search for the last line starting at or before off
     lastLineStartingBy lo hi
       | lo >= hi  = lo
@@ -106,10 +112,6 @@ posAt (SourceLines starts ls) off = Pos (i + 1) (column prefix)
           in if starts V.! mid <= off
                then lastLineStartingBy mid hi
                else lastLineStartingBy lo (mid - 1)
-    column = (+ 1) . T.foldl' advance 0
-    advance col c
-      | c == '\t' = (col `div` 8 + 1) * 8
-      | otherwise = col + 1
 
 -- | Parsers carry the layout context, and the end position of the last token
 -- consumed (so spans don't include trailing whitespace).

@@ -166,8 +166,16 @@ genRhs = sized $ \n -> do
 -- | Up to three declarations. Adjacent equations for the same name would be
 -- merged into one function by the parser, so drop such repeats.
 genDecls :: Gen Decl -> Gen [Decl]
-genDecls g = dedupe <$> upTo 3 g
+genDecls g = dropRefixed [] . dedupe <$> upTo 3 g
   where
+    -- An operator may only have one fixity declaration per block.
+    dropRefixed seen = \case
+      DFixity s f ops : rest ->
+        case filter (`notElem` seen) (ordNub ops) of
+          []   -> dropRefixed seen rest
+          ops' -> DFixity s f ops' : dropRefixed (ops' <> seen) rest
+      d : rest -> d : dropRefixed seen rest
+      []       -> []
     dedupe = \case
       d1@(DFun _ n1 _) : DFun _ n2 _ : rest | n1 == n2 -> dedupe (d1 : rest)
       d : rest                                       -> d : dedupe rest
@@ -206,7 +214,10 @@ genData :: Gen Decl
 genData = DData noSpan
   <$> name conIds
   <*> upTo 2 (name varIds)
-  <*> upTo 3 (ConDecl noSpan <$> name conIds <*> upTo 2 (smaller genType))
+  <*> upTo 3 (oneof [prefixCon, infixCon])
+  where
+    prefixCon = ConDecl noSpan <$> name conIds <*> upTo 2 (smaller genType)
+    infixCon  = ConDecl noSpan <$> name conOps <*> vectorOf 2 (smaller genType)
 
 genModule :: Gen Module
 genModule = Module <$> genDecls topDecl
