@@ -124,6 +124,12 @@ the rewrite stays straightforward.
 - **Always commit your work as you complete it**: when a coherent piece is done and
   `stack test` passes, commit it, without waiting to be asked. Don't push unless
   John asks. Keep unrelated changes in separate commits.
+- **Install missing tools; don't give up.** If a tool the workflow needs
+  (`git-bug`, `stack`, `node`, ...) isn't on `PATH`, install it and carry on
+  instead of reporting that you can't. Try `sudo apt-get install`, then a
+  prebuilt release binary from GitHub (check `uname -m`; put it in
+  `~/.local/bin`), then building from source. Only stop and ask if every route
+  is blocked, for example by the network policy, and say which one.
 - **Issues are tracked with [git-bug](https://github.com/git-bug/git-bug)**, not
   GitHub Issues (`git bug bug`, `git bug bug new`). git-bug drops lines starting
   with `#` from messages, so use bold text for headings.
