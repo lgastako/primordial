@@ -17,3 +17,7 @@ names `Terminal` and `Chat`; `examples/bindings.json` points `Chat` at a local
 Ollama, and changing that file (to an OpenAI-compatible service or Anthropic, or
 a scripted fake) changes the model without recompiling anything. It needs Node 22
 or later (24 is what the tests use).
+
+Set `model` in the bindings to one you have pulled (`ollama list`). From a sandbox,
+point `baseUrl` at `http://host.docker.internal:11434`; Node needs
+`NODE_USE_ENV_PROXY=1` there to honour the sandbox proxy (already set in it).
