@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798414977,"nonce":"19MV3MSDskX7Xjfpcep+6WPhvJA=","message":"Done: primitive string ops in the built-ins, a prelude written in the language (prelude/Prelude.prim) prepended to every program, Result, Maybe, list and string functions, UTF-8 unpack/pack, showInt.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798414977,"nonce":"sOjzpuSIAwB09xQiay6MMUEAcAg=","status":2}]}
