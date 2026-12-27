@@ -1,0 +1,53 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Compile a program and run it under Node, for tests of the generated code.
+module Primordial.Run
+  ( runMain
+  , runNode
+  , withWasm
+  ) where
+
+import Primordial.Prelude
+
+import Data.UUID.V4        ( nextRandom )
+import System.Directory    ( createDirectoryIfMissing
+                           , getTemporaryDirectory
+                           , removeFile
+                           )
+import System.Exit         ( ExitCode( ExitSuccess ) )
+import System.FilePath     ( (</>) )
+import System.Process      ( readProcessWithExitCode )
+
+import qualified Data.ByteString as BS
+import qualified Data.Text       as T
+
+import Primordial.Compile ( compileProgram )
+
+-- | Compile a program, write the module to a temporary file, and pass its
+-- path to the action; the file is removed afterwards.
+withWasm :: Text -> (FilePath -> IO a) -> IO (Either Text a)
+withWasm src act = case compileProgram "test.prim" src of
+  Left err    -> pure (Left err)
+  Right bytes -> do
+    dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
+    createDirectoryIfMissing True dir
+    name <- show <$> nextRandom
+    let path = dir </> (name <> ".wasm")
+    BS.writeFile path bytes
+    r <- act path
+    removeFile path
+    pure (Right r)
+
+-- | Run @node script args...@ from the repository root.
+runNode :: FilePath -> [[Char]] -> IO (Either Text Text)
+runNode script args = do
+  (code, out, err) <- readProcessWithExitCode "node" (script : args) ""
+  pure $ if code == ExitSuccess
+    then Right (T.strip (cs out))
+    else Left (T.strip (cs err))
+
+-- | Compile a program and show the value of its @main@ (integers, strings
+-- and @[tag, fields...]@ for constructors).
+runMain :: Text -> IO (Either Text Text)
+runMain src = join . first identity <$> withWasm src (\p -> runNode "host/show.mjs" [p])

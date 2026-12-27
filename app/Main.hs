@@ -22,13 +22,17 @@ import Options.Applicative ( Parser
                            , progDesc
                            , short
                            , strArgument
+                           , strOption
                            , switch
                            , value
                            )
 
+import System.FilePath ( dropExtension )
+
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 
+import Primordial.Compile       ( compileProgram )
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
@@ -48,7 +52,8 @@ import Primordial.Typecheck      ( checkExhaustive
                                 )
 
 data Cmd
-  = Check FilePath ShowTypes
+  = Build FilePath (Maybe FilePath)
+  | Check FilePath ShowTypes
   | Docs
   | Parse FilePath DumpAst
   | Serve Port
@@ -73,7 +78,9 @@ cmdInfoP = info
 
 cmdP :: Parser Cmd
 cmdP = hsubparser . mconcat $
-  [ command "check" (checkP
+  [ command "build" (buildP
+      `withInfo` "Compile a source file to a WebAssembly module")
+  , command "check" (checkP
       `withInfo` "Check a source file: syntax, scope and types")
   , command "docs"  (docsP
       `withInfo` "Show the documentation")
@@ -87,6 +94,12 @@ cmdP = hsubparser . mconcat $
   where
     withInfo :: Parser a -> Text -> ParserInfo a
     withInfo p desc = info p (progDesc . cs $ desc)
+
+buildP :: Parser Cmd
+buildP = Build
+  <$> strArgument (metavar "FILE")
+  <*> optional (strOption (long "output" <> short 'o' <> metavar "OUT"
+                           <> help "Where to write the module (default: FILE with .wasm)"))
 
 checkP :: Parser Cmd
 checkP = Check
@@ -117,6 +130,12 @@ portP = option auto . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
+  Build file out -> do
+    src <- readSource file
+    bytes <- either die pure (compileProgram file src)
+    let target = fromMaybe (dropExtension file <> ".wasm") out
+    BS.writeFile target bytes
+    putText ("wrote " <> cs target)
   Check file showTypes -> do
     m <- loadModule file
     case checkModule builtinScope m of
@@ -142,7 +161,11 @@ run = \case
 -- | Read and parse a source file, or exit with the error.
 loadModule :: FilePath -> IO Module
 loadModule file = do
-  -- Source files are an untrusted boundary: decode strictly.
-  bytes <- BS.readFile file
-  src   <- either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)
+  src <- readSource file
   either (die . renderSyntaxError file) pure (parseProgram file src)
+
+-- | Source files are an untrusted boundary: decode strictly.
+readSource :: FilePath -> IO Text
+readSource file = do
+  bytes <- BS.readFile file
+  either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)

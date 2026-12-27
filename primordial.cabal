@@ -25,6 +25,10 @@ source-repository head
 
 library
   exposed-modules:
+      Primordial.Codegen.Core
+      Primordial.Codegen.Desugar
+      Primordial.Codegen.Wasm
+      Primordial.Compile
       Primordial.Prelude
       Primordial.Syntax
       Primordial.Syntax.AST
@@ -40,6 +44,7 @@ library
       Primordial.Typecheck.Infer
       Primordial.Typecheck.Monad
       Primordial.Typecheck.Types
+      Primordial.Wasm.Encode
   other-modules:
       Paths_primordial
   hs-source-dirs:
@@ -49,10 +54,14 @@ library
       base >=4.7 && <5
     , bytestring
     , containers
+    , directory
+    , file-embed
+    , filepath
     , generic-lens
     , lens
     , megaparsec
     , prettyprinter
+    , process
     , protolude
     , text
     , uuid
@@ -70,12 +79,16 @@ executable primordial
       base >=4.7 && <5
     , bytestring
     , containers
+    , directory
+    , file-embed
+    , filepath
     , generic-lens
     , lens
     , megaparsec
     , optparse-applicative
     , prettyprinter
     , primordial
+    , process
     , protolude
     , text
     , uuid
@@ -86,6 +99,8 @@ test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
   other-modules:
+      Primordial.CodegenSpec
+      Primordial.Run
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
       Primordial.Syntax.Gen
@@ -105,12 +120,16 @@ test-suite primordial-test
     , base >=4.7 && <5
     , bytestring
     , containers
+    , directory
+    , file-embed
+    , filepath
     , generic-lens
     , hspec
     , lens
     , megaparsec
     , prettyprinter
     , primordial
+    , process
     , protolude
     , tasty
     , tasty-discover

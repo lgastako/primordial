@@ -1,0 +1,29 @@
+-- The prelude: definitions every program can use without importing anything.
+-- It is prepended to each program (a program's own definitions replace the
+-- prelude's of the same name), so it is written in the language itself.
+
+-- Booleans
+
+not : Bool -> Bool
+not True = False
+not False = True
+
+otherwise : Bool
+otherwise = True
+
+(&&) : Bool -> Bool -> Bool
+a && b = if a then b else False
+
+(||) : Bool -> Bool -> Bool
+a || b = if a then True else b
+
+-- Functions
+
+identity : a -> a
+identity x = x
+
+(.) : (b -> c) -> (a -> b) -> a -> c
+f . g = \x -> f (g x)
+
+($) : (a -> b) -> a -> b
+f $ x = f x

@@ -1,0 +1,119 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Primordial.CodegenSpec
+  ( spec_codegen
+  ) where
+
+import Primordial.Prelude
+
+import Test.Hspec ( Spec
+                  , describe
+                  , it
+                  , shouldBe
+                  )
+
+import qualified Data.Text as T
+
+import Primordial.Run ( runMain )
+
+-- | The shown value of @main@ for a program body.
+evalsTo :: Text -> Text -> IO ()
+evalsTo src expected = runMain src >>= (`shouldBe` Right expected)
+
+spec_codegen :: Spec
+spec_codegen = describe "generated code, run under Node" $ do
+  describe "arithmetic" $ do
+    it "adds, subtracts and multiplies" $
+      "main : Int\nmain = 2 + 3 * 4 - 1" `evalsTo` "13"
+    it "divides and takes remainders, flooring like Haskell" $ do
+      "main : Int\nmain = (0 - 7) `div` 2" `evalsTo` "-4"
+      "main : Int\nmain = (0 - 7) `mod` 3" `evalsTo` "2"
+      "main : Int\nmain = 7 `mod` (0 - 3)" `evalsTo` "-2"
+    it "negates" $
+      "main : Int\nmain = - (3 + 4)" `evalsTo` "-7"
+  describe "functions" $ do
+    it "recurses" $
+      T.unlines
+        [ "fact : Int -> Int"
+        , "fact n = if n <= 1 then 1 else n * fact (n - 1)"
+        , "main : Int"
+        , "main = fact 10" ] `evalsTo` "3628800"
+    it "runs a million tail calls without growing the stack" $
+      T.unlines
+        [ "loop : Int -> Int -> Int"
+        , "loop acc n = if n == 0 then acc else loop (acc + n) (n - 1)"
+        , "main : Int"
+        , "main = loop 0 1000000" ] `evalsTo` "500000500000"
+    it "supports closures and partial application" $
+      T.unlines
+        [ "add : Int -> Int -> Int"
+        , "add a b = a + b"
+        , "twice : (a -> a) -> a -> a"
+        , "twice f x = f (f x)"
+        , "main : Int"
+        , "main = let k = 10 in twice (add k) 1" ] `evalsTo` "21"
+    it "handles mutually recursive local functions" $
+      T.unlines
+        [ "main : Int"
+        , "main ="
+        , "  let even n = if n == 0 then True else odd (n - 1)"
+        , "      odd n = if n == 0 then False else even (n - 1)"
+        , "  in if even 10 then 1 else 0" ] `evalsTo` "1"
+    it "composes with the prelude's operators" $
+      T.unlines
+        [ "inc : Int -> Int"
+        , "inc x = x + 1"
+        , "main : Int"
+        , "main = (inc . inc) $ 5" ] `evalsTo` "7"
+  describe "data and patterns" $ do
+    it "matches constructors, including nested ones" $
+      T.unlines
+        [ "data Shape = Circle Int | Rect Int Int | Empty"
+        , "area : Shape -> Int"
+        , "area (Circle r) = 3 * r * r"
+        , "area (Rect w h) = w * h"
+        , "area Empty = 0"
+        , "main : Int"
+        , "main = area (Circle 2) + area (Rect 3 4) + area Empty" ] `evalsTo` "24"
+    it "falls through guards to the next equation" $
+      T.unlines
+        [ "classify : Int -> Int"
+        , "classify n | n < 0 = 0 - 1"
+        , "classify 0 = 0"
+        , "classify n | n > 100 = 2"
+        , "classify n = 1"
+        , "main : (Int, (Int, (Int, Int)))"
+        , "main = (classify (0 - 5), (classify 0, (classify 500, classify 7)))" ]
+        `evalsTo` "[0,-1,[0,0,[0,2,1]]]"
+    it "uses where bindings across guards" $
+      T.unlines
+        [ "f : Int -> Int"
+        , "f n | big = 1"
+        , "    | otherwise = 2"
+        , "  where big = n > 10"
+        , "main : Int"
+        , "main = f 11 * 10 + f 3" ] `evalsTo` "12"
+    it "matches lists and tuples" $
+      T.unlines
+        [ "len : [a] -> Int"
+        , "len [] = 0"
+        , "len (_ :: xs) = 1 + len xs"
+        , "swap : (a, b) -> (b, a)"
+        , "swap (a, b) = (b, a)"
+        , "main : (Int, Int)"
+        , "main = swap (len [1, 2, 3], 9)" ] `evalsTo` "[0,9,3]"
+    it "compares values structurally" $
+      T.unlines
+        [ "main : (Bool, (Bool, Bool))"
+        , "main = ([1, 2] == [1, 2], ((1, 2) < (1, 3), \"abc\" == \"abd\"))" ]
+        `evalsTo` "[0,[1],[0,[1],[0]]]"
+    it "short-circuits && and ||" $
+      T.unlines
+        [ "main : Int"
+        , "main = if 1 == 2 && 1 `div` 0 == 1 || 3 == 3 then 5 else 6" ] `evalsTo` "5"
+  describe "strings" $
+    it "has literals and compares them" $
+      T.unlines
+        [ "main : String"
+        , "main = if \"b\" > \"a\" then \"yes\" else \"no\"" ] `evalsTo` "\"yes\""
