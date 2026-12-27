@@ -1,3 +1,4 @@
 .stack-work
 *~
 host/test/.wire.wasm
+ignored/
