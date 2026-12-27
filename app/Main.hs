@@ -1,6 +1,7 @@
-{-# LANGUAGE LambdaCase        #-}
-{-# LANGUAGE NoImplicitPrelude #-}
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE LambdaCase          #-}
+{-# LANGUAGE NoImplicitPrelude   #-}
+{-# LANGUAGE OverloadedStrings   #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 module Main ( main ) where
 
@@ -27,7 +28,19 @@ import Options.Applicative ( Parser
                            , value
                            )
 
-import System.FilePath ( dropExtension )
+import System.Directory ( getTemporaryDirectory
+                        , removeFile
+                        )
+import System.FilePath  ( dropExtension
+                        , (</>)
+                        )
+import System.Process   ( createProcess
+                        , proc
+                        , waitForProcess
+                        )
+
+import qualified Data.UUID    as UUID
+import qualified Data.UUID.V4 as UUID
 
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
@@ -37,6 +50,7 @@ import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
                                 , checkProgram
                                 , compileProgram
                                 )
+import Primordial.Host         ( withHostDir )
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
@@ -49,6 +63,7 @@ import Primordial.Typecheck      ( renderScheme )
 data Cmd
   = Build FilePath (Maybe FilePath)
   | Check FilePath ShowTypes
+  | Run FilePath FilePath
   | Docs
   | Parse FilePath DumpAst
   | Serve Port
@@ -81,6 +96,8 @@ cmdP = hsubparser . mconcat $
       `withInfo` "Show the documentation")
   , command "parse" (parseP
       `withInfo` "Parse a source file and print it back, fixity-resolved")
+  , command "run"   (runP
+      `withInfo` "Compile a program and run it with the given bindings")
   , command "serve" (serveP
       `withInfo` "Serve the application on the given port")
   , command "show"  (showP
@@ -95,6 +112,12 @@ buildP = Build
   <$> strArgument (metavar "FILE")
   <*> optional (strOption (long "output" <> short 'o' <> metavar "OUT"
                            <> help "Where to write the module (default: FILE with .wasm)"))
+
+runP :: Parser Cmd
+runP = Run
+  <$> strArgument (metavar "FILE")
+  <*> strOption (long "bindings" <> short 'b' <> metavar "BINDINGS"
+                 <> help "JSON file mapping endpoint names to real resources")
 
 checkP :: Parser Cmd
 checkP = Check
@@ -139,6 +162,16 @@ run = \case
         when (n `Set.member` checkedUser checked) $
           putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
+  Run file bindings -> do
+    src   <- readSource file
+    bytes <- either die pure (compileProgram file src)
+    tmp   <- getTemporaryDirectory
+    uuid  <- UUID.nextRandom
+    let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
+    BS.writeFile wasm bytes
+    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings)
+              `finally` removeFile wasm
+    exitWith code
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
     m <- loadModule file
@@ -153,6 +186,14 @@ loadModule :: FilePath -> IO Module
 loadModule file = do
   src <- readSource file
   either (die . renderSyntaxError file) pure (parseProgram file src)
+
+-- | Run the host on a compiled module, with the terminal inherited.
+runNode :: FilePath -> FilePath -> FilePath -> IO ExitCode
+runNode script wasm bindings = do
+  (_, _, _, ph) <- createProcess (proc "node" [script, wasm, "--bindings", bindings])
+    `catch` \(e :: IOException) ->
+      die ("could not start node (version 22 or later is needed): " <> show e)
+  waitForProcess ph
 
 -- | Source files are an untrusted boundary: decode strictly.
 readSource :: FilePath -> IO Text

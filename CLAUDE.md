@@ -94,8 +94,12 @@ with hosts, ports, URLs, credentials or file paths.
 2. **Type checker** (done: inference, signatures, annotations and exhaustiveness):
    Hindley-Milner inference over the parsed module, then an exhaustiveness pass.
    See "The type checker" below.
-3. **Code generation:** emit WasmGC and run `main` under Node.
-4. **Laziness:** thunks and forcing in the generated code.
+3. **Code generation** (done, strict): emit WasmGC and run `main` under Node. See
+   "Code generation" below.
+4. **Laziness:** thunks and forcing in the generated code (git-bug 9e321fa).
+5. **The chat bot** (done, v0): `examples/chat.prim`, a split-window TUI over an
+   abstract LLM endpoint, with `Eff`, endpoints, a host runtime and provider
+   adapters. See "Effects and the host" below.
 
 After those: hot-swap one function, and add one CAS endpoint backed by IndexedDB.
 
@@ -399,8 +403,9 @@ Until then, follow `app/Main.hs`:
 ## The front end (`Primordial.Syntax.*`)
 
 The pipeline is: source text → `Parser` → AST with flat operator sequences →
-`Fixity` → resolved AST → `Scope` check → (next: the type checker, which
-infers `Deps.bindingGroups` in order).
+`Fixity` → resolved AST → `Scope` check → type checker (which infers
+`Deps.bindingGroups` in order) → exhaustiveness → code generation. `Primordial.Compile`
+runs all of it with the prelude prepended.
 
 | Module                         | Role                                                                 |
 |--------------------------------|----------------------------------------------------------------------|
@@ -416,8 +421,12 @@ infers `Deps.bindingGroups` in order).
 
 `primordial parse FILE` prints a file back fully parenthesised; add `--ast` for the
 raw tree. `primordial check FILE` also runs the scope check, the type checker and
-the exhaustiveness check, and prints `ok` or the errors; `--types` prints the inferred type of every
-top-level definition instead of `ok`. `examples/basics.prim` is a tour of the current syntax.
+the exhaustiveness check (with the language's prelude in scope), and prints `ok` or
+the errors; `--types` prints the inferred type of every top-level definition of the
+file instead of `ok`. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
+`primordial run FILE --bindings B.json` compiles and runs it under the embedded
+JavaScript host. `examples/basics.prim` is a tour of the current syntax and
+`examples/chat.prim` is the chat bot.
 
 ### Design decisions
 
@@ -479,11 +488,22 @@ top-level definition instead of `ok`. `examples/basics.prim` is a tour of the cu
   `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.
 
+- **`do` notation desugars at parse time** to applications of the prelude's
+  `bindEff` (`e; r` is `bindEff e (\_ -> r)`, `p <- e; r` is `bindEff e (\p -> r)`,
+  `let ds; r` is `let ds in r`). There is no `do` node, so `parse` shows the
+  desugared form. It is specific to `Eff` until classes exist; then it should
+  target `>>=` (and become a real node). A refutable pattern in a bind is a
+  non-exhaustive lambda, so the exhaustiveness check rejects it. Shadowing
+  `bindEff` changes what `do` means, like Haskell's RebindableSyntax.
+- **Fixity of prelude operators** (`<>` and the rest) lives in
+  `Fixity.defaultFixities`, because the prelude and a program are parsed
+  separately.
+
 ### Not supported yet
 
-`do` notation, operator sections, records, `newtype`, type classes, modules and
-imports, as-patterns, negative literal patterns, `where` on lambdas, explicit
-braces and semicolons, and floats.
+Operator sections, records, `newtype`, type classes, modules and imports,
+as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
+semicolons, and floats.
 
 ### Verify with the real toolchain
 
@@ -548,3 +568,92 @@ pattern-matrix algorithm; an error shows one value that no equation matches.
   together cover everything. The error says so.
 - A catch-all covers whatever constructors are left. Detecting when that set
   changes is the planned (unscheduled) feature in git-bug 7868887.
+
+## The language's prelude (`prelude/Prelude.prim`)
+
+Not to be confused with `Primordial.Prelude` (the Haskell one). It is source in the
+language itself, embedded in the compiler with file-embed and **prepended to every
+program**; a program's own definition of a name replaces the prelude's (including
+types and constructors). It holds the booleans, `Maybe`, `Result`, list and string
+functions, and the whole platform interface: `Wire`, `Eff`, `Resolver`, `Handle`,
+and the typed wrappers for the console, LLM and terminal endpoints. Anything that
+*can* be written in the language is written there; only what can't (integer and
+string primitives) is in `Syntax.Builtins` and `Codegen.Desugar.primTable`.
+
+- `&&` and `||` are defined in the prelude but compiled inline when saturated,
+  because evaluation is strict and they must short-circuit.
+- **Strictness gotcha:** `where` and `let` bindings that are not functions are
+  evaluated eagerly, even if no guard uses them. `where b = primStrAt s i` traps when
+  the index is out of range, before any guard checks it. Until laziness lands, write
+  the prelude (and programs) so that every binding is safe to evaluate.
+- Strings are UTF-8 bytes. `unpack`/`pack`, `stringLength`, `showInt`, `splitLines`
+  and friends are in the prelude, written over `primStrLen`/`primStrAt`/
+  `primStrFromList`/`primStrSlice`/`primStrAppend`.
+
+## Code generation (`Primordial.Codegen.*`, `Primordial.Wasm.Encode`)
+
+`Desugar` turns the checked AST into `Core` (an untyped strict lambda calculus with
+constructors, primitives and fatbar-style pattern matching: `CMatch`/`CGuard`
+fail to the second operand of the nearest enclosing `CAlt`). `Wasm` lowers Core to
+a WasmGC module; `Wasm.Encode` is our own binary encoder.
+
+- **Uniform representation:** every value is a `(ref null eq)`. Integers and chars
+  are a struct holding an `i64`; strings are `i8` arrays; constructors, tuples and
+  booleans are `{tag, fields array}` (tags are declaration order: `False`=0,
+  `[]`=0, `::`=1); functions are `{code, env}` closures taking one argument
+  (curried). Tail calls use `return_call`/`return_call_ref`, so loops don't grow
+  the stack.
+- The module has no imports. It exports `init`, `apply`, `get_main`,
+  `get_rootResolver`, and accessors (`con_tag`, `str_at`, ...) so the host can build
+  and inspect values. A runtime trap records its message first (`last_error`).
+- The runtime library (apply, structural compare, string helpers, floor
+  `div`/`mod`) is hand-assembled in `Codegen.Wasm.runtimeFuncs`; its function
+  indices are fixed (`firstUserFn` is the first free one).
+- Top-level lambdas are initialised first, then values in dependency order; a
+  recursive *value* is rejected until laziness exists.
+- Structural comparison (`==`, `<`, ...) is the runtime `cmp`; it traps on functions.
+
+## Effects and the host (`host/`, `Primordial.Host`)
+
+- **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
+  `data Eff a = Done a | Perform String Wire (Wire -> Eff a)`, with `pure`,
+  `bindEff` and `perform`. The host runs it with a trampoline (`host/eff.mjs`):
+  perform the request, resume the program with the response. Nothing in the WASM
+  module is async, so no JSPI is needed, and the same loop can later sit under a
+  hot-swapping kernel or a test fake.
+- **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
+  that crosses the boundary in both directions, so the host needs no knowledge of
+  program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
+  it in the prelude without changing the host.
+- **Endpoints.** `main : Resolver -> Eff ()`; the platform passes `rootResolver`.
+  `resolve res "llm" "Chat"` returns `Result ResolveError Handle`; `narrow` can only
+  shrink a resolver. The host re-checks every request against its bindings, so a
+  forged `Handle` gains nothing. (A program can still forge a `Resolver` until there
+  are modules with abstract types.) Interfaces so far: `console`, `llm`, `tui`.
+- **Bindings** (`host/bindings.mjs`) map names to real resources in a JSON file kept
+  outside the program: provider, base URL, model, and the *name of an environment
+  variable* holding the key (never the key). See `examples/bindings.json`.
+- **LLM adapters** (`host/llm/`): `ollama`, `openai` (any OpenAI-compatible base
+  URL), `anthropic`, and `fake` (scripted replies, for tests). Non-streaming for now.
+- **Terminals** (`host/tui/`): the program sends a widget tree (`Lines`, `Input`,
+  `Rule`, `Status`, `Column`) and reads events (`Key`, `Resize`, `Closed`).
+  `layout.mjs` is the device-independent part; `headless.mjs` records frames and plays
+  a script (tests, no terminal); `ansi.mjs` drives a real terminal directly with
+  escape sequences (raw mode, alternate screen, diffing renderer, `keys.mjs` input
+  decoder) with no TUI library.
+- **Concurrency is sequential for now:** while the program waits for the model it
+  does not read events (keys are queued by the terminal; Ctrl-C still exits). A
+  `race`/`fork` primitive is the planned way to interleave events with requests,
+  and will be needed for streaming and cancel.
+- `primordial run` unpacks the embedded host (`host/`) into a temp directory and
+  runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
+
+### Testing the host
+
+`stack test` also runs `node --test` over `host/test/` (layout, key decoding, the
+ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, wire
+round trips), and the Haskell specs run whole programs under the headless host with
+the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To see the real
+terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
+`pyte`) against a local fake Ollama server; this was done by hand, it is not in the
+suite.

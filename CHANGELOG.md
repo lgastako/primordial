@@ -27,3 +27,11 @@ and this project adheres to the
 - Exhaustiveness checking (`Primordial.Typecheck.Exhaustive`) for `case`,
   multi-clause functions, lambda patterns and guards; `primordial check` runs it
   on programs that type check.
+- Type checker and exhaustiveness pass (see `primordial check`).
+- Code generation to WasmGC (`primordial build`), with our own WASM encoder, run
+  under Node.
+- `do` notation, an `Eff` type with a host trampoline, named typed endpoints
+  resolved through a `Resolver`, a language prelude (`prelude/Prelude.prim`).
+- A JavaScript host (`primordial run`): bindings file, Ollama, OpenAI-compatible
+  and Anthropic adapters, a headless and an ANSI terminal.
+- `examples/chat.prim`: a split-window chat bot.

@@ -4,6 +4,7 @@
 -- | Compile a program and run it under Node, for tests of the generated code.
 module Primordial.Run
   ( runMain
+  , runProgram
   , runNode
   , withWasm
   ) where
@@ -51,3 +52,16 @@ runNode script args = do
 -- and @[tag, fields...]@ for constructors).
 runMain :: Text -> IO (Either Text Text)
 runMain src = join . first identity <$> withWasm src (\p -> runNode "host/show.mjs" [p])
+
+-- | Compile a program and run it under the host with the given bindings
+-- (JSON), returning what it printed.
+runProgram :: Text -> Text -> IO (Either Text Text)
+runProgram src bindings = do
+  dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
+  createDirectoryIfMissing True dir
+  name <- show <$> nextRandom
+  let bpath = dir </> (name <> ".json")
+  BS.writeFile bpath (encodeUtf8 bindings)
+  r <- withWasm src (\p -> runNode "host/main.mjs" [p, "--bindings", bpath])
+  removeFile bpath
+  pure (join (first identity r))

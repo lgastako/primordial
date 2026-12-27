@@ -29,6 +29,7 @@ library
       Primordial.Codegen.Desugar
       Primordial.Codegen.Wasm
       Primordial.Compile
+      Primordial.Host
       Primordial.Prelude
       Primordial.Syntax
       Primordial.Syntax.AST
@@ -100,6 +101,7 @@ test-suite primordial-test
   main-is: Driver.hs
   other-modules:
       Primordial.CodegenSpec
+      Primordial.EffSpec
       Primordial.Run
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
