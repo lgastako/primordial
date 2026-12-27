@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798414977,"nonce":"IGxtrfLSurnghVjBAIkKhQMaNPY=","message":"Not done, on purpose: the own low-level layer (ea64dea) was small enough to build first, so no library-backed implementation exists. Reopen if a library-backed terminal turns out to be useful.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798414977,"nonce":"qL8t2XzngbwRnKQggWQPU62+9aA=","status":2}]}
