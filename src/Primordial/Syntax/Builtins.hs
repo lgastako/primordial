@@ -64,9 +64,21 @@ builtinSigs = map (\(n, t) -> (Name n, t)) $
     , (var "b" --> var "c") --> (var "a" --> var "b") --> var "a" --> var "c"
     )
   , ("$", (var "a" --> var "b") --> var "a" --> var "b")
-  ]
+    -- Bit operations, characters and the primitive string operations. Strings
+    -- are UTF-8 bytes; the prelude builds everything else on these.
+  , ("ord", char --> int)
+  , ("chr", int --> char)
+  , ("primStrLen", str --> int)
+  , ("primStrAt", str --> int --> int)
+  , ("primStrFromList", tList int --> str)
+  , ("primStrSlice", str --> int --> int --> str)
+  , ("primStrAppend", str --> str --> str)
+  ] <>
+  [ (op, int --> int --> int) | op <- [ "bitAnd", "bitOr", "shiftL", "shiftR" ] ]
   where
     int   = TCon noSpan (Name "Int")
+    char  = TCon noSpan (Name "Char")
+    str   = TCon noSpan (Name "String")
     tBool = TCon noSpan (Name "Bool")
     tList = TList noSpan
 

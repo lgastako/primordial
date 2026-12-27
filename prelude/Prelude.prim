@@ -27,3 +27,350 @@ f . g = \x -> f (g x)
 
 ($) : (a -> b) -> a -> b
 f $ x = f x
+
+-- Maybe and Result (the language's replacement for Either)
+
+data Maybe a = Nothing | Just a
+
+data Result e a = Err e | Ok a
+
+fromMaybe : a -> Maybe a -> a
+fromMaybe d Nothing = d
+fromMaybe _ (Just x) = x
+
+mapMaybe : (a -> Maybe b) -> [a] -> [b]
+mapMaybe _ [] = []
+mapMaybe f (x :: xs) = case f x of
+  Nothing -> mapMaybe f xs
+  Just y -> y :: mapMaybe f xs
+
+-- Lists
+
+map : (a -> b) -> [a] -> [b]
+map _ [] = []
+map f (x :: xs) = f x :: map f xs
+
+filter : (a -> Bool) -> [a] -> [a]
+filter _ [] = []
+filter p (x :: xs) = if p x then x :: filter p xs else filter p xs
+
+foldr : (a -> b -> b) -> b -> [a] -> b
+foldr _ z [] = z
+foldr f z (x :: xs) = f x (foldr f z xs)
+
+foldl : (b -> a -> b) -> b -> [a] -> b
+foldl _ z [] = z
+foldl f z (x :: xs) = foldl f (f z x) xs
+
+(++) : [a] -> [a] -> [a]
+[] ++ ys = ys
+(x :: xs) ++ ys = x :: (xs ++ ys)
+
+concat : [[a]] -> [a]
+concat = foldr (++) []
+
+concatMap : (a -> [b]) -> [a] -> [b]
+concatMap f xs = concat (map f xs)
+
+length : [a] -> Int
+length xs = lengthAcc 0 xs
+
+lengthAcc : Int -> [a] -> Int
+lengthAcc n [] = n
+lengthAcc n (_ :: xs) = lengthAcc (n + 1) xs
+
+null : [a] -> Bool
+null [] = True
+null _ = False
+
+reverse : [a] -> [a]
+reverse xs = foldl (\acc x -> x :: acc) [] xs
+
+take : Int -> [a] -> [a]
+take _ [] = []
+take n (x :: xs) = if n <= 0 then [] else x :: take (n - 1) xs
+
+drop : Int -> [a] -> [a]
+drop _ [] = []
+drop n (x :: xs) = if n <= 0 then x :: xs else drop (n - 1) xs
+
+last : [a] -> Maybe a
+last [] = Nothing
+last [x] = Just x
+last (_ :: xs) = last xs
+
+zip : [a] -> [b] -> [(a, b)]
+zip (x :: xs) (y :: ys) = (x, y) :: zip xs ys
+zip _ _ = []
+
+replicate : Int -> a -> [a]
+replicate n x = if n <= 0 then [] else x :: replicate (n - 1) x
+
+any : (a -> Bool) -> [a] -> Bool
+any _ [] = False
+any p (x :: xs) = p x || any p xs
+
+all : (a -> Bool) -> [a] -> Bool
+all _ [] = True
+all p (x :: xs) = p x && all p xs
+
+elem : a -> [a] -> Bool
+elem x xs = any (\y -> y == x) xs
+
+lookup : a -> [(a, b)] -> Maybe b
+lookup _ [] = Nothing
+lookup k ((k2, v) :: rest) = if k == k2 then Just v else lookup k rest
+
+isPrefixOf : [a] -> [a] -> Bool
+isPrefixOf [] _ = True
+isPrefixOf (x :: xs) (y :: ys) = x == y && isPrefixOf xs ys
+isPrefixOf _ _ = False
+
+-- Strings: UTF-8 bytes underneath, with the primitive operations from the
+-- built-ins; everything else is written here.
+
+(<>) : String -> String -> String
+a <> b = primStrAppend a b
+
+-- The number of Unicode scalar values.
+stringLength : String -> Int
+stringLength s = length (unpack s)
+
+unpack : String -> [Char]
+unpack s = unpackFrom s 0
+
+-- Evaluation is strict for now, so the byte is only read once we know the
+-- index is in range.
+unpackFrom : String -> Int -> [Char]
+unpackFrom s i =
+  if i >= primStrLen s then [] else decodeAt s i (primStrAt s i)
+
+decodeAt : String -> Int -> Int -> [Char]
+decodeAt s i b
+  | b < 128 = chr b :: unpackFrom s (i + 1)
+  | b < 224 = chr (bitOr (shiftL (bitAnd b 31) 6) (cont 1)) :: unpackFrom s (i + 2)
+  | b < 240 = chr (bitOr (bitOr (shiftL (bitAnd b 15) 12) (shiftL (cont 1) 6)) (cont 2))
+                :: unpackFrom s (i + 3)
+  | otherwise = chr (bitOr (bitOr (shiftL (bitAnd b 7) 18) (shiftL (cont 1) 12))
+                           (bitOr (shiftL (cont 2) 6) (cont 3)))
+                :: unpackFrom s (i + 4)
+  where
+    cont k = bitAnd (primStrAt s (i + k)) 63
+
+pack : [Char] -> String
+pack cs = primStrFromList (concatMap encodeChar cs)
+
+encodeChar : Char -> [Int]
+encodeChar c
+  | n < 128 = [n]
+  | n < 2048 = [192 + shiftR n 6, 128 + bitAnd n 63]
+  | n < 65536 = [224 + shiftR n 12, 128 + bitAnd (shiftR n 6) 63, 128 + bitAnd n 63]
+  | otherwise = [ 240 + shiftR n 18, 128 + bitAnd (shiftR n 12) 63
+                , 128 + bitAnd (shiftR n 6) 63, 128 + bitAnd n 63 ]
+  where
+    n = ord c
+
+charToString : Char -> String
+charToString c = pack [c]
+
+concatStrings : [String] -> String
+concatStrings = foldr (<>) ""
+
+intercalate : String -> [String] -> String
+intercalate _ [] = ""
+intercalate sep (x :: xs) = foldl (\acc s -> acc <> sep <> s) x xs
+
+showInt : Int -> String
+showInt n
+  | n < 0 = "-" <> showInt (negate n)
+  | n < 10 = digit n
+  | otherwise = showInt (n `div` 10) <> digit (n `mod` 10)
+
+digit : Int -> String
+digit d = primStrFromList [48 + d]
+
+-- Splits at every newline; the pieces don't include the newline.
+splitLines : String -> [String]
+splitLines s = map pack (splitOn '\n' (unpack s))
+
+splitOn : Char -> [Char] -> [[Char]]
+splitOn sep cs = case cs of
+  [] -> [[]]
+  c :: rest ->
+    let tailParts = splitOn sep rest
+    in if c == sep
+         then [] :: tailParts
+         else case tailParts of
+           [] -> [[c]]
+           p :: ps -> (c :: p) :: ps
+
+-- Effects. A program is pure; an Eff value describes what it wants done. The
+-- host performs each request and resumes the program with the response.
+-- Requests and responses are Wire values, a JSON-like tree, so that the
+-- boundary needs no knowledge of the program's types.
+
+data Wire
+  = WNull
+  | WBool Bool
+  | WInt Int
+  | WStr String
+  | WList [Wire]
+  | WObj [(String, Wire)]
+
+data Eff a = Done a | Perform String Wire (Wire -> Eff a)
+
+pure : a -> Eff a
+pure x = Done x
+
+bindEff : Eff a -> (a -> Eff b) -> Eff b
+bindEff (Done a) f = f a
+bindEff (Perform op w k) f = Perform op w (\r -> bindEff (k r) f)
+
+perform : String -> Wire -> Eff Wire
+perform op w = Perform op w Done
+
+mapEff : (a -> b) -> Eff a -> Eff b
+mapEff f m = bindEff m (\a -> pure (f a))
+
+wireField : String -> Wire -> Maybe Wire
+wireField k (WObj kvs) = lookup k kvs
+wireField _ _ = Nothing
+
+wireString : Wire -> Maybe String
+wireString (WStr s) = Just s
+wireString _ = Nothing
+
+wireInt : Wire -> Maybe Int
+wireInt (WInt n) = Just n
+wireInt _ = Nothing
+
+-- Endpoints. A program reaches the world only through named, typed endpoints.
+-- The resolver is a capability: it says which names its holder may resolve,
+-- and can only be narrowed. (Nothing stops a program from building a Resolver
+-- itself until the language has modules and abstract types; the host checks
+-- every request against its bindings regardless.)
+
+data Resolver = Resolver String
+
+data Handle = Handle String String
+
+data ResolveError = ResolveError String
+
+-- The root resolver is handed to main by the platform.
+rootResolver : Resolver
+rootResolver = Resolver "*"
+
+-- A name pattern is "*", a prefix followed by "*", or an exact name.
+matchesName : String -> String -> Bool
+matchesName pat name = case unpack pat of
+  ['*'] -> True
+  cs -> case lastMay cs of
+    Just '*' -> isPrefixOf (take (length cs - 1) cs) (unpack name)
+    _ -> pat == name
+
+lastMay : [a] -> Maybe a
+lastMay = last
+
+-- Whether every name the inner pattern matches is matched by the outer one.
+patternWithin : String -> String -> Bool
+patternWithin outer inner = case unpack outer of
+  ['*'] -> True
+  oc -> case lastMay oc of
+    Just '*' -> isPrefixOf (take (length oc - 1) oc) (unpack inner)
+    _ -> outer == inner
+
+narrow : Resolver -> String -> Resolver
+narrow (Resolver outer) inner =
+  if patternWithin outer inner then Resolver inner else Resolver ""
+
+-- Ask for the endpoint of the given interface bound to a name.
+resolve : Resolver -> String -> String -> Eff (Result ResolveError Handle)
+resolve (Resolver pat) iface name =
+  if matchesName pat name
+    then do
+      r <- perform "resolve" (WObj [("interface", WStr iface), ("name", WStr name)])
+      pure (case wireField "error" r of
+        Just (WStr e) -> Err (ResolveError e)
+        _ -> Ok (Handle iface name))
+    else pure (Err (ResolveError ("access to " <> name <> " is not allowed here")))
+
+-- Console: text lines in and out.
+
+consolePrint : Handle -> String -> Eff ()
+consolePrint (Handle _ name) text = do
+  _ <- perform "console.print" (WObj [("endpoint", WStr name), ("text", WStr text)])
+  pure ()
+
+consoleReadLine : Handle -> Eff (Maybe String)
+consoleReadLine (Handle _ name) = do
+  r <- perform "console.readLine" (WObj [("endpoint", WStr name)])
+  pure (case wireField "line" r of
+    Just (WStr s) -> Just s
+    _ -> Nothing)
+
+-- Language models: text completion over a conversation.
+
+data Role = System | User | Assistant
+
+data Message = Message Role String
+
+data LlmError = LlmError String
+
+roleName : Role -> String
+roleName System = "system"
+roleName User = "user"
+roleName Assistant = "assistant"
+
+encodeMessage : Message -> Wire
+encodeMessage (Message role content) =
+  WObj [("role", WStr (roleName role)), ("content", WStr content)]
+
+llmComplete : Handle -> [Message] -> Eff (Result LlmError String)
+llmComplete (Handle _ name) messages = do
+  r <- perform "llm.complete"
+         (WObj [("endpoint", WStr name), ("messages", WList (map encodeMessage messages))])
+  pure (case wireField "error" r of
+    Just (WStr e) -> Err (LlmError e)
+    _ -> case wireField "text" r of
+      Just (WStr t) -> Ok t
+      _ -> Err (LlmError "malformed response from the host"))
+
+-- Terminals: a screen described as a tree of widgets, and a stream of events.
+
+data Widget
+  = Lines [String]
+  | Input String String
+  | Rule
+  | Status String
+  | Column [Widget]
+
+data Event
+  = Key String
+  | Resize Int Int
+  | Closed
+
+encodeWidget : Widget -> Wire
+encodeWidget (Lines ls) = WObj [("type", WStr "lines"), ("lines", WList (map WStr ls))]
+encodeWidget (Input prompt text) =
+  WObj [("type", WStr "input"), ("prompt", WStr prompt), ("text", WStr text)]
+encodeWidget Rule = WObj [("type", WStr "rule")]
+encodeWidget (Status text) = WObj [("type", WStr "status"), ("text", WStr text)]
+encodeWidget (Column ws) = WObj [("type", WStr "column"), ("children", WList (map encodeWidget ws))]
+
+tuiDraw : Handle -> Widget -> Eff ()
+tuiDraw (Handle _ name) widget = do
+  _ <- perform "tui.draw" (WObj [("endpoint", WStr name), ("widget", encodeWidget widget)])
+  pure ()
+
+tuiNextEvent : Handle -> Eff Event
+tuiNextEvent (Handle _ name) = do
+  r <- perform "tui.nextEvent" (WObj [("endpoint", WStr name)])
+  pure (case wireField "type" r of
+    Just (WStr "key") -> Key (fromMaybe "" (wireField "key" r `andThen` wireString))
+    Just (WStr "resize") -> Resize (fromMaybe 0 (wireField "width" r `andThen` wireInt))
+                                   (fromMaybe 0 (wireField "height" r `andThen` wireInt))
+    _ -> Closed)
+
+andThen : Maybe a -> (a -> Maybe b) -> Maybe b
+andThen Nothing _ = Nothing
+andThen (Just x) f = f x

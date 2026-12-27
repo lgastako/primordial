@@ -31,8 +31,12 @@ import System.FilePath ( dropExtension )
 
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
 
-import Primordial.Compile       ( compileProgram )
+import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
+                                , checkProgram
+                                , compileProgram
+                                )
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
@@ -40,16 +44,7 @@ import Primordial.Syntax.AST    ( Module
                                 , Name( Name )
                                 )
 import Primordial.Syntax.Pretty ( renderModule )
-import Primordial.Syntax.Scope  ( builtinScope
-                                , checkModule
-                                , renderScopeErrors
-                                )
-import Primordial.Typecheck      ( checkExhaustive
-                                , renderExhaustiveErrors
-                                , renderScheme
-                                , renderTypeErrors
-                                , typeCheck
-                                )
+import Primordial.Typecheck      ( renderScheme )
 
 data Cmd
   = Build FilePath (Maybe FilePath)
@@ -137,17 +132,12 @@ run = \case
     BS.writeFile target bytes
     putText ("wrote " <> cs target)
   Check file showTypes -> do
-    m <- loadModule file
-    case checkModule builtinScope m of
-      [] -> pass
-      errs -> die (renderScopeErrors file errs)
-    types <- either (die . renderTypeErrors file) pure (typeCheck m)
-    case checkExhaustive m of
-      []   -> pass
-      errs -> die (renderExhaustiveErrors file errs)
+    src     <- readSource file
+    checked <- either die pure (checkProgram file src)
     if showTypes
-      then for_ (Map.toList types) $ \(Name n, scheme) ->
-        putText (n <> " : " <> renderScheme scheme)
+      then for_ (Map.toList (checkedTypes checked)) $ \(n@(Name name), scheme) ->
+        when (n `Set.member` checkedUser checked) $
+          putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do

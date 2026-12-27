@@ -1,0 +1,66 @@
+-- A chat bot. The screen is a history pane over an input line. It talks to a
+-- language model only through the endpoint named "Chat", and draws only
+-- through the endpoint named "Terminal"; which model and which terminal
+-- those are is decided by the bindings file, not here.
+
+main : Resolver -> Eff ()
+main res = do
+  terminal <- resolve res "tui" "Terminal"
+  model <- resolve res "llm" "Chat"
+  case terminal of
+    Err _ -> pure ()
+    Ok tui -> case model of
+      Err (ResolveError e) -> showFatal tui ("cannot reach the model: " <> e)
+      Ok llm -> chat tui llm [] "" "Type a message and press Enter. Ctrl-C quits."
+
+-- With no model there is nothing to do but say so, until a key is pressed.
+showFatal : Handle -> String -> Eff ()
+showFatal tui message = do
+  tuiDraw tui (screen [] "" message)
+  _ <- tuiNextEvent tui
+  pure ()
+
+-- One turn of the event loop: draw, wait for an event, react.
+chat : Handle -> Handle -> [Message] -> String -> String -> Eff ()
+chat tui llm history input status = do
+  tuiDraw tui (screen history input status)
+  event <- tuiNextEvent tui
+  case event of
+    Closed -> pure ()
+    Resize _ _ -> chat tui llm history input status
+    Key key -> onKey tui llm history input status key
+
+onKey : Handle -> Handle -> [Message] -> String -> String -> String -> Eff ()
+onKey tui llm history input status key
+  | key == "Ctrl-C" = pure ()
+  | key == "Ctrl-D" = pure ()
+  | key == "Enter" = if input == "" then chat tui llm history input status else send tui llm history input
+  | key == "Backspace" = chat tui llm history (dropLast input) status
+  | stringLength key == 1 = chat tui llm history (input <> key) status
+  | otherwise = chat tui llm history input status
+
+-- Send the input to the model and wait for the reply. The screen shows that
+-- we are waiting; keys typed meanwhile are kept by the terminal.
+send : Handle -> Handle -> [Message] -> String -> Eff ()
+send tui llm history input = do
+  let asked = history ++ [Message User input]
+  tuiDraw tui (screen asked "" "thinking...")
+  reply <- llmComplete llm asked
+  case reply of
+    Ok text -> chat tui llm (asked ++ [Message Assistant text]) "" ""
+    Err (LlmError e) -> chat tui llm asked "" ("error: " <> e)
+
+screen : [Message] -> String -> String -> Widget
+screen history input status =
+  Column [Lines (concatMap showMessage history), Rule, Status status, Input "> " input]
+
+showMessage : Message -> [String]
+showMessage (Message role text) = [speaker role <> text, ""]
+
+speaker : Role -> String
+speaker System = "system: "
+speaker User = "you: "
+speaker Assistant = "bot: "
+
+dropLast : String -> String
+dropLast s = pack (reverse (drop 1 (reverse (unpack s))))
