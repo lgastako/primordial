@@ -253,8 +253,8 @@ spec_prelude = describe "the prelude" $ do
   it "converts strings to characters and back, through UTF-8" $
     shows' (T.unlines
       [ "main : (Int, (Int, String))"
-      , "main = (stringLength \"h\\u{e9}llo \\u{1F600}\", (primStrLen \"\\u{e9}\\u{1F600}\", pack (unpack \"caf\\u{e9}\")))" ])
-      "[0,7,[0,6,\"caf\233\"]]"
+      , "main = (stringLength \"h\\u{e9}llo \\u{1F600}\", (stringLength \"\\u{e9}\\u{1F600}\", pack (unpack \"caf\\u{e9}\")))" ])
+      "[0,7,[0,2,\"caf\233\"]]"
   it "splits lines" $
     shows' "main : [String]\nmain = splitLines \"a\\nbc\\n\\nd\"" "[1,\"a\",[1,\"bc\",[1,\"\",[1,\"d\",[0]]]]]"
   it "has the usual list functions" $

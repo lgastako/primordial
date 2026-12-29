@@ -27,10 +27,11 @@ import qualified Data.Text       as T
 import Primordial.Compile ( compileModule
                           , compileProgram
                           )
+import Primordial.Syntax.Files ( Files )
 
 -- | Compile a program, write the module to a temporary file, and pass its
 -- path to the action; the file is removed afterwards.
-withWasm :: (FilePath -> Text -> Either Text ByteString)
+withWasm :: (Files -> Text -> Either Text ByteString)
          -> Text -> (FilePath -> IO a) -> IO (Either Text a)
 withWasm compile src act = case compile "test.prim" src of
   Left err    -> pure (Left err)

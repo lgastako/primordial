@@ -27,7 +27,9 @@ import Primordial.Codegen.Core    ( CPat(..)
                                   , alt
                                   )
 import Primordial.Syntax.AST
-import Primordial.Syntax.Builtins ( builtinDataDecls )
+import Primordial.Syntax.Builtins ( builtinDataDecls
+                                  , builtinValue
+                                  )
 import Primordial.Syntax.Deps     ( components
                                   , declFreeVars
                                   )
@@ -39,8 +41,8 @@ newtype Program = Program { programGlobals :: [(Text, Core)] }
 -- | What a top-level definition is called in Core.
 globalText :: Name -> Text
 globalText = \case
-  Name t     -> t
   Global m t -> m <> "." <> t
+  n          -> writtenName n
 
 type M = StateT Int (Either Text)
 
@@ -71,7 +73,7 @@ failWith :: Text -> M a
 failWith = lift . Left
 
 primTable :: Map Name (Maybe Prim, Int)
-primTable = Map.fromList $
+primTable = Map.fromList . concatMap (\(n, p) -> [(n, p), (builtinValue n, p)]) $
   [ (Name "+", (Just PAdd, 2)), (Name "-", (Just PSub, 2)), (Name "*", (Just PMul, 2))
   , (Name "div", (Just PDiv, 2)), (Name "mod", (Just PMod, 2))
   , (Name "negate", (Just PNeg, 1))
@@ -92,7 +94,7 @@ primTable = Map.fromList $
 -- prelude that are translated directly: saturated @&&@ and @||@ become
 -- conditionals, and a guard that is @otherwise@ disappears.
 desugarModule :: Set Name -> Module -> Either Text Program
-desugarModule special (Module _ ds) = evalStateT go 0
+desugarModule special (Module _ _ ds) = evalStateT go 0
   where
     go = Program <$> for funs (\(n, clauses) -> (globalText n,) <$> funCore env n clauses)
     funs = [ (n, clauses) | DFun _ n clauses <- ds ]

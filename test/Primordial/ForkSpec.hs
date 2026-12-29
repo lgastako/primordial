@@ -78,12 +78,12 @@ spec_forks = describe "forks" $ do
       >>= (`shouldBe` Right "fast\nnothing\nslow")
   it "pass on their results exactly" $
     runs
-      [ "t <- forkTask wireCodec (pure (WObj [(\"k\", WInt 9007199254740993), (\"k\", WStr (primStrFromList [255]))]))"
+      [ "t <- forkTask wireCodec (pure (WObj [(\"k\", WInt 9007199254740993), (\"k\", WStr (pack [chr 55296]))]))"
       , "r <- collect t"
       , "say (case r of"
-      , "  Just (WObj [(\"k\", WInt n), (\"k\", WStr s)]) -> showInt n <> \" \" <> showInt (primStrAt s 0)"
+      , "  Just (WObj [(\"k\", WInt n), (\"k\", WStr s)]) -> showInt n <> \" \" <> (if s == pack [chr 55296] then \"same\" else \"different\")"
       , "  _ -> \"wrong\")" ]
-      >>= (`shouldBe` Right "9007199254740993 255")
+      >>= (`shouldBe` Right "9007199254740993 same")
   it "can start tasks and forks" $
     runs
       [ "t <- forkTask stringCodec (do"

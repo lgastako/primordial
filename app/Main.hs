@@ -2,6 +2,7 @@
 {-# LANGUAGE NoImplicitPrelude   #-}
 {-# LANGUAGE OverloadedStrings   #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections       #-}
 
 module Main ( main ) where
 
@@ -29,13 +30,16 @@ import Options.Applicative ( Parser
                            , value
                            )
 
-import System.Directory ( getTemporaryDirectory
+import System.Directory ( doesFileExist
+                        , getTemporaryDirectory
                         , removeFile
                         )
 import System.Environment ( getExecutablePath
                           , setEnv
                           )
 import System.FilePath  ( dropExtension
+                        , takeDirectory
+                        , takeFileName
                         , (</>)
                         )
 import System.Process   ( proc
@@ -56,8 +60,10 @@ import Primordial.Compile       ( checkProgram
                                 , compileProgram
                                 , parseWithPrelude
                                 )
-import Primordial.Host         ( withHostDir )
-import Primordial.Syntax.Pretty ( renderModule )
+import Primordial.Host          ( withHostDir )
+import Primordial.Join          ( joinProgram )
+import Primordial.Syntax.Files  ( Files )
+import Primordial.Syntax.Pretty ( renderModules )
 import Primordial.Typecheck      ( renderScheme )
 
 data Cmd
@@ -189,14 +195,14 @@ addressP = strOption . mconcat $
 run :: Cmd -> IO ()
 run = \case
   Build file out asProgram -> do
-    src <- readSource file
-    bytes <- either die pure ((if asProgram then compileProgram else compileModule) file src)
+    (files, src) <- readProgram file
+    bytes <- either die pure ((if asProgram then compileProgram else compileModule) files src)
     let target = fromMaybe (dropExtension file <> ".wasm") out
     BS.writeFile target bytes
     putText ("wrote " <> cs target)
   Check file showTypes -> do
-    src     <- readSource file
-    checked <- either die pure (checkProgram file src)
+    (files, src) <- readProgram file
+    checked      <- either die pure (checkProgram files src)
     if showTypes
       then for_ (checkedDefinitions checked) $ \(name, scheme) ->
         putText (name <> " : " <> renderScheme scheme)
@@ -204,10 +210,11 @@ run = \case
   Run file bindings start -> runHost "main.mjs" file bindings (startArgs start)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
-    m <- either die pure . parseWithPrelude file =<< readSource file
+    (files, src) <- readProgram file
+    ms           <- either die pure (parseWithPrelude files src)
     if dumpAst
-      then putText (show m)
-      else putStr (renderModule m)
+      then for_ ms (putText . show)
+      else putStr (renderModules ms)
   Serve file bindings port address start ->
     runHost "serve.mjs" file bindings (["--port", show port, "--listen", address] <> startArgs start)
   Show -> putText "Showing the application"
@@ -223,14 +230,18 @@ startArgs = \case
 -- bindings and more arguments. Exits when the script does.
 runHost :: FilePath -> FilePath -> FilePath -> [[Char]] -> IO ()
 runHost script file bindings args = do
-  src   <- readSource file
-  bytes <- either die pure (compileProgram file src)
-  tmp   <- getTemporaryDirectory
-  uuid  <- UUID.nextRandom
-  let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
-  BS.writeFile wasm bytes
-  code <- withHostDir (\dir -> runNode (dir </> script) ([wasm, "--bindings", bindings, "--source", file] <> args))
-            `finally` removeFile wasm
+  (files, src) <- readProgram file
+  bytes        <- either die pure (compileProgram files src)
+  tmp          <- getTemporaryDirectory
+  uuid         <- UUID.nextRandom
+  -- The source is what was compiled: the files of all modules, joined.
+  let wasm   = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
+      source = tmp </> ("primordial-" <> UUID.toString uuid <> ".prim")
+      given  = [wasm, "--bindings", bindings, "--source", source, "--name", takeFileName file]
+  code <- (do BS.writeFile wasm bytes
+              BS.writeFile source (encodeUtf8 src)
+              withHostDir (\dir -> runNode (dir </> script) (given <> args)))
+            `finally` for_ [wasm, source] (\f -> whenM (doesFileExist f) (removeFile f))
   exitWith code
 
 -- | Run a script under Node, with the terminal inherited. A missing node is
@@ -258,8 +269,18 @@ requireNode = do
       die ("node " <> version <> " is too old: primordial needs Node 22 or later (WasmGC)")
     _ -> pass
 
+-- | Read a program with the modules it imports, which are in files next to it.
+readProgram :: FilePath -> IO (Files, Text)
+readProgram file = readSource file >>= joinProgram locate file >>= either die pure
+  where
+    locate :: Text -> IO (Maybe (FilePath, Text))
+    locate name = do
+      let path = takeDirectory file </> cs name <> ".prim"
+      exists <- doesFileExist path
+      if exists then Just . (path,) <$> readSource path else pure Nothing
+
 -- | Source files are an untrusted boundary: decode strictly.
 readSource :: FilePath -> IO Text
 readSource file = do
   bytes <- BS.readFile file
-  either (die . (("not valid UTF-8: " <>) . show)) pure (decodeUtf8' bytes)
+  either (die . ((cs file <> ": not valid UTF-8: ") <>) . show) pure (decodeUtf8' bytes)

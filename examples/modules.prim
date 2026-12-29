@@ -1,0 +1,19 @@
+-- A program in two files: this one and Shapes.prim, which is next to it.
+--
+--   primordial run examples/modules.prim --bindings examples/bindings.swap.json
+
+-- Gives Shapes.area and all else that the module exports. The names in the list
+-- can be used without the "Shapes." as well.
+import Shapes (Shape, (<+>))
+
+-- "import Shapes as S" would give S.area instead.
+
+plan : Shape
+plan = Shapes.square 3 <+> Shapes.rectangle 2 5
+
+main : Resolver -> Eff {Console} ()
+main res = do
+  console <- resolve res console "Out"
+  case console of
+    Err _ -> pure ()
+    Ok out -> consolePrint out (Shapes.describe plan <> ": " <> showInt (Shapes.area plan))

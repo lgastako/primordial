@@ -35,6 +35,7 @@ import Primordial.Syntax.AST
 import Primordial.Syntax.Builtins ( builtinDataDecls
                                   , builtinPrimTypes
                                   , builtinSigs
+                                  , builtinValue
                                   )
 import Primordial.Syntax.Deps     ( BindGroup( BindGroup )
                                   , bindingGroups
@@ -46,7 +47,7 @@ import Primordial.Typecheck.Types
 -- are recorded in the monad ('report'); the types of the bindings that
 -- failed are not meaningful.
 inferModule :: Module -> Infer (Map Name Scheme)
-inferModule (Module _ ds) = do
+inferModule (Module _ _ ds) = do
   env0 <- builtinEnv
   env1 <- extendDecls env0 ds
   local (const env1) (inferBlock ds)
@@ -58,7 +59,8 @@ builtinEnv = do
   env <- extendDecls prims builtinDataDecls
   local (const env) $ do
     vals <- for builtinSigs $ \(n, t) -> (,) n <$> schemeOfType t
-    pure (env & #envValues %~ Map.union (Map.fromList vals))
+    let resolved = [ (builtinValue n, s) | (n, s) <- vals ]
+    pure (env & #envValues %~ Map.union (Map.fromList (vals <> resolved)))
 
 -- * Types and constructors
 

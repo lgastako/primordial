@@ -22,10 +22,10 @@ import qualified Data.Text as T
 
 import Primordial.Syntax.Gen     ( genModule )
 import Primordial.Syntax.Helpers ( programOf )
-import Primordial.Syntax.Scope   ( ScopeError( ScopeError )
-                                 , builtinScope
+import Primordial.Syntax.Scope   ( builtinScope
                                  , checkModule
                                  , renderScopeErrors
+                                 , scopeMessage
                                  )
 
 -- | The messages of the scope errors in a module; a parse error shows up as
@@ -33,7 +33,7 @@ import Primordial.Syntax.Scope   ( ScopeError( ScopeError )
 messagesOf :: Text -> [Text]
 messagesOf src = case programOf src of
   Left err -> ["PARSE ERROR: " <> err]
-  Right m  -> [ msg | ScopeError _ msg <- checkModule builtinScope m ]
+  Right m  -> map (scopeMessage "t") (checkModule builtinScope m)
 
 -- | The checker handles every form of syntax: it neither crashes nor loops.
 prop_totalOnGeneratedModules :: Property

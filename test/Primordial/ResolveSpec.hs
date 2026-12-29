@@ -24,7 +24,7 @@ import Primordial.Compile ( checkProgram
                           , parseWithPrelude
                           )
 import Primordial.Run     ( runMain )
-import Primordial.Syntax.Pretty ( renderModule )
+import Primordial.Syntax.Pretty ( renderModules )
 
 gives :: [Text] -> Text -> Expectation
 gives src expected = runMain (T.unlines src) >>= (`shouldBe` Right expected)
@@ -84,7 +84,7 @@ spec_resolve = do
       [ "f : Bool -> Int", "f otherwise", "  | otherwise = 1" ] `rejected` "non-exhaustive"
 
   describe "fixity" $ do
-    let shown src = renderModule <$> parseWithPrelude "t" (T.unlines src)
+    let shown src = renderModules <$> parseWithPrelude "t" (T.unlines src)
     it "comes with the prelude's operators" $
       shown [ "x = a <> b <> c $! d" ] `shouldBe` Right "x = ((a <> (b <> c)) $! d)\n"
     it "belongs to a definition, not to the operator's name" $ do
@@ -105,4 +105,4 @@ spec_resolve = do
   describe "the examples" $
     it "check" $ for_ [ "basics", "chat", "handlers", "swap" ] $ \name -> do
       src <- decodeUtf8 <$> BS.readFile ("examples/" <> name <> ".prim")
-      void (checkProgram name src) `shouldBe` Right ()
+      void (checkProgram "example" src) `shouldBe` Right ()

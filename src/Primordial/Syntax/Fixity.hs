@@ -71,9 +71,9 @@ withDecls ds env = (`Map.union` (env `Map.withoutKeys` defined)) <$> foldlM decl
 
 -- | Given the fixities of the operators that the module imports.
 resolveModule :: FixityEnv -> Module -> Either FixityError Module
-resolveModule imported (Module is ds) = do
+resolveModule imported (Module header is ds) = do
   env <- withDecls ds imported
-  Module is <$> traverse (resolveDecl env) ds
+  Module header is <$> traverse (resolveDecl env) ds
 
 resolveDecl :: FixityEnv -> Decl -> Either FixityError Decl
 resolveDecl env = \case
@@ -192,4 +192,4 @@ resolveOps env mkOp mkNeg spanOf items = do
     describe = \case
       AtStart                -> "the start of the expression"
       AfterNegate            -> "prefix '-'"
-      AfterOperator t -> "'" <> unName t <> "'"
+      AfterOperator t -> "'" <> writtenName t <> "'"

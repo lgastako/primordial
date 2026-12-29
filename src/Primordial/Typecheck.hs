@@ -22,8 +22,10 @@ import qualified Data.Text as T
 
 import Primordial.Syntax.AST       ( Module
                                    , Name
-                                   , Pos( Pos )
-                                   , Span( Span, spanStart )
+                                   , Span( spanStart )
+                                   )
+import Primordial.Syntax.Files     ( Files
+                                   , renderError
                                    )
 import Primordial.Typecheck.Exhaustive ( ExhaustiveError( ExhaustiveError )
                                        , checkExhaustive
@@ -49,9 +51,7 @@ typeCheck m = case runInfer (inferModule m) of
     sorted = sortOn (\(TypeError s _) -> spanStart s)
 
 -- | One error per entry, like a compiler: @file:line:col: error:@.
-renderTypeErrors :: FilePath -> [TypeError] -> Text
-renderTypeErrors file = T.concat . map render
+renderTypeErrors :: Files -> [TypeError] -> Text
+renderTypeErrors files = T.concat . map render
   where
-    render (TypeError (Span (Pos line col) _) msg) =
-      cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  "
-        <> T.replace "\n" "\n  " msg <> "\n"
+    render (TypeError s msg) = renderError files s (T.replace "\n" "\n  " msg)

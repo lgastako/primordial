@@ -7,6 +7,7 @@
 module Primordial.Syntax.Gen
   ( genExpr
   , genModule
+  , genModules
   , genPat
   , genType
   ) where
@@ -41,9 +42,13 @@ conOps = ["::", ":+", ":|"]
 name :: [Text] -> Gen Name
 name = map Name . elements
 
+-- | A name where one is used: now and then with a module.
+used :: [Text] -> Gen Name
+used ns = frequency [ (4, name ns), (1, Qualified <$> elements ["S", "Shapes", "T"] <*> elements ns) ]
+
 -- | Names usable in operator position: symbols, or identifiers in backticks.
-anyOp :: Gen Name
-anyOp = name (varOps <> conOps <> ["div", "elem", "Cons"])
+anyOp :: ([Text] -> Gen Name) -> Gen Name
+anyOp named = named (varOps <> conOps <> ["div", "elem", "Cons"])
 
 -- | Split the size budget among children.
 smaller :: Gen a -> Gen a
@@ -90,13 +95,13 @@ genType = sized go
       where
         sub = go (n `div` 3)
     genRow = do
-      ls   <- upTo 3 (TCon noSpan <$> name conIds)
+      ls   <- upTo 3 (TCon noSpan <$> used conIds)
       rest <- if null ls then pure Nothing else elements [False, True] >>= \open ->
         if open then Just . TVar noSpan <$> name varIds else pure Nothing
       pure (TRow noSpan ls rest)
     atom = oneof
       [ TVar noSpan <$> name varIds
-      , TCon noSpan <$> name conIds
+      , TCon noSpan <$> used conIds
       ]
 
 -- * Patterns
@@ -108,8 +113,8 @@ genPat = sized go
       | n <= 1    = atom
       | otherwise = frequency
           [ (3, atom)
-          , (2, PCon noSpan <$> name conIds <*> upTo 2 sub)
-          , (2, (\o l r -> PCon noSpan o [l, r]) <$> name conOps <*> sub <*> sub)
+          , (2, PCon noSpan <$> used conIds <*> upTo 2 sub)
+          , (2, (\o l r -> PCon noSpan o [l, r]) <$> used conOps <*> sub <*> sub)
           , (1, PTuple noSpan <$> tupleOf sub)
           , (1, PList noSpan <$> upTo 3 sub)
           ]
@@ -119,7 +124,7 @@ genPat = sized go
       [ PVar noSpan <$> name varIds
       , pure (PWild noSpan)
       , PLit noSpan <$> genLit
-      , (\c -> PCon noSpan c []) <$> name conIds
+      , (\c -> PCon noSpan c []) <$> used conIds
       ]
 
 -- * Expressions
@@ -132,7 +137,7 @@ genExpr = sized go
       | otherwise = frequency
           [ (3, atom)
           , (3, EApp noSpan <$> sub <*> sub)
-          , (3, EOp noSpan <$> anyOp <*> sub <*> sub)
+          , (3, EOp noSpan <$> anyOp used <*> sub <*> sub)
           , (1, ENeg noSpan <$> sub)
           , (1, ELam noSpan <$> pats1 <*> sub)
           , (1, ELet noSpan <$> smaller (genDecls localDecl) <*> sub)
@@ -148,8 +153,8 @@ genExpr = sized go
           k <- choose (1, 2)
           vectorOf k (smaller genPat)
     atom = oneof
-      [ EVar noSpan <$> name (varIds <> varOps)
-      , ECon noSpan <$> name (conIds <> conOps)
+      [ EVar noSpan <$> used (varIds <> varOps)
+      , ECon noSpan <$> used (conIds <> conOps)
       , ELit noSpan <$> genLit
       ]
 
@@ -213,7 +218,7 @@ genFixity :: Gen Decl
 genFixity = do
   assoc <- elements [AssocLeft, AssocRight, AssocNone]
   prec  <- choose (0, 9)
-  ops   <- choose (1, 2) >>= \k -> vectorOf k anyOp
+  ops   <- choose (1, 2) >>= \k -> vectorOf k (anyOp name)
   pure (DFixity noSpan (OpFixity assoc prec) ops)
 
 genData :: Gen Decl
@@ -226,12 +231,23 @@ genData = DData noSpan
     infixCon  = ConDecl noSpan <$> name conOps <*> vectorOf 2 (smaller genType)
 
 genModule :: Gen Module
-genModule = Module <$> upTo 2 genImport <*> genDecls topDecl
+genModule = Module <$> oneof [pure Nothing, Just <$> genHeader] <*> upTo 2 genImport <*> genDecls topDecl
+
+-- | Several modules, as one text can have them. The first is something that can be
+-- seen in it, so not empty and without a header.
+genModules :: Gen (NonEmpty Module)
+genModules = (:|) <$> smaller genModule `suchThat` (/= Module Nothing [] []) <*> upTo 2 (smaller (Module . Just <$> genHeader <*> upTo 2 genImport <*> genDecls topDecl))
+
+genHeader :: Gen Header
+genHeader = Header noSpan <$> elements conIds <*> upTo 3 genEntity
 
 genImport :: Gen Import
-genImport = Import noSpan <$> name conIds <*> upTo 3 item
+genImport = Import noSpan <$> elements conIds <*> oneof [pure Nothing, Just <$> elements conIds] <*> genList
   where
-    item = oneof
-      [ (\n -> ImportItem noSpan n False) <$> name (varIds <> varOps <> conOps)
-      , ImportItem noSpan <$> name conIds <*> arbitrary
-      ]
+    genList = elements [Openly, Hiding] <*> upTo 3 genEntity
+
+genEntity :: Gen Entity
+genEntity = oneof
+  [ (\n -> Entity noSpan n False) <$> name (varIds <> varOps <> conOps)
+  , Entity noSpan <$> name conIds <*> arbitrary
+  ]

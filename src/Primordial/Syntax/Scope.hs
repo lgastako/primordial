@@ -30,7 +30,9 @@ module Primordial.Syntax.Scope
   , ScopeError(..)
   , builtinScope
   , checkModule
+  , errorSpan
   , renderScopeErrors
+  , scopeMessage
   ) where
 
 import Primordial.Prelude
@@ -48,6 +50,10 @@ import Primordial.Syntax.Builtins ( builtinDataDecls
                                   , builtinPrimTypes
                                   , builtinSigs
                                   )
+import Primordial.Syntax.Files ( Files
+                              , renderError
+                              , showLine
+                              )
 import Primordial.Syntax.Deps ( components
                               , declBinders
                               , patBinders
@@ -72,13 +78,25 @@ builtinScope = Scope
       builtinPrimTypes <> [ n | DData _ n _ _ <- builtinDataDecls ]
   }
 
-data ScopeError = ScopeError Span Text
+data ScopeError
+  = ScopeError Span Text
+  | Repeated Span Text Pos  -- ^ and where it was the first time
   deriving (Eq, Show)
+
+errorSpan :: ScopeError -> Span
+errorSpan = \case
+  ScopeError s _ -> s
+  Repeated s _ _ -> s
+
+scopeMessage :: Files -> ScopeError -> Text
+scopeMessage files = \case
+  ScopeError _ msg     -> msg
+  Repeated _ msg first' -> msg <> " (first at " <> showLine files first' <> ")"
 
 -- | Check a module, given the scope of what it imports or of the built-ins.
 -- Errors come back in source order.
 checkModule :: Scope -> Module -> [ScopeError]
-checkModule builtin (Module _ ds) = sortOn errorStart . concat $
+checkModule builtin (Module _ _ ds) = sortOn (spanStart . errorSpan) . concat $
   [ dupErrors "multiple declarations of type" typeDecls
   , dupErrors "multiple declarations of data constructor"
       [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ <- condecls ]
@@ -94,14 +112,10 @@ checkModule builtin (Module _ ds) = sortOn errorStart . concat $
       & #conArities %~ Map.union (Map.fromList
           [ (n, length ts) | DData _ _ _ condecls <- ds, ConDecl _ n ts <- condecls ])
       & bindValues (map snd (declBinders ds))
-    errorStart (ScopeError s _) = spanStart s
 
 -- | One error per line of output, like a compiler: @file:line:col: error:@.
-renderScopeErrors :: FilePath -> [ScopeError] -> Text
-renderScopeErrors file = T.concat . map render
-  where
-    render (ScopeError (Span (Pos line col) _) msg) =
-      cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  " <> msg <> "\n"
+renderScopeErrors :: Files -> [ScopeError] -> Text
+renderScopeErrors files = T.concat . map (\e -> renderError files (errorSpan e) (scopeMessage files e))
 
 -- * Declarations
 
@@ -212,14 +226,14 @@ checkExpr scope = go
       | otherwise   = variable s n
     variable s n =
       [ ScopeError s (what <> " not in scope: '" <> unName n <> "'")
-      | n `Set.notMember` (scope ^. #valueNames)
+      | missing n (`Set.member` (scope ^. #valueNames))
       ]
       where
         what | isOperatorName n = "operator"
              | otherwise        = "variable"
     constructor s n =
       [ ScopeError s ("data constructor not in scope: '" <> unName n <> "'")
-      | n `Map.notMember` (scope ^. #conArities)
+      | missing n (`Map.member` (scope ^. #conArities))
       ]
 
 -- * Patterns
@@ -240,7 +254,7 @@ checkPats scope ps =
       PList _ qs   -> concatMap go qs
       POpSeq _ _   -> unresolved "pattern operator sequence"
     constructor s n k = case Map.lookup n (scope ^. #conArities) of
-      Nothing -> [ScopeError s ("data constructor not in scope: '" <> unName n <> "'")]
+      Nothing -> [ ScopeError s ("data constructor not in scope: '" <> unName n <> "'") | missing n (const False) ]
       Just a
         | a /= k    ->
             [ ScopeError s ("constructor '" <> unName n <> "' should have "
@@ -265,7 +279,7 @@ checkType scope tvars = go
         ]
       TCon s n ->
         [ ScopeError s ("type not in scope: '" <> unName n <> "'")
-        | n `Set.notMember` (scope ^. #typeNames)
+        | missing n (`Set.member` (scope ^. #typeNames))
         ]
       TApp _ f x  -> go f <> go x
       TFun _ a b  -> go a <> go b
@@ -285,6 +299,13 @@ typeCons = \case
 
 -- * Helpers
 
+-- | Whether a name has to be reported as not being in scope. Name resolution has
+-- reported the qualified names that it could not resolve, and knows why.
+missing :: Name -> (Name -> Bool) -> Bool
+missing n known = case n of
+  Qualified _ _ -> False
+  _             -> not (known n)
+
 bindValues :: [Name] -> Scope -> Scope
 bindValues ns scope = scope & #valueNames %~ Set.union (Set.fromList ns)
 
@@ -299,11 +320,9 @@ dupErrors what = go Map.empty
     go _ [] = []
     go seen ((s, n) : rest) = case Map.lookup n seen of
       Just earlier ->
-        ScopeError s (what <> " '" <> unName n <> "' (first at " <> showPos earlier <> ")")
+        Repeated s (what <> " '" <> unName n <> "'") earlier
           : go seen rest
       Nothing -> go (Map.insert n (spanStart s) seen) rest
-    showPos :: Pos -> Text
-    showPos (Pos line col) = show line <> ":" <> show col
 
 unresolved :: Text -> a
 unresolved what =

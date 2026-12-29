@@ -4,6 +4,7 @@
 
 module Primordial.Syntax.ParserSpec
   ( prop_roundTrip
+  , prop_roundTripModules
   , spec_parser
   ) where
 
@@ -26,17 +27,24 @@ import System.Timeout  ( timeout )
 
 import qualified Data.Text as T
 
-import Primordial.Syntax         ( parseProgram
+import Primordial.Syntax         ( fixProgram
+                                 , parseFlatModules
+                                 , parseProgram
                                  , renderSyntaxError
                                  )
 import Primordial.Syntax.AST
-import Primordial.Syntax.Gen     ( genModule )
+import Primordial.Syntax.Fixity  ( defaultFixities )
+import Primordial.Syntax.Gen     ( genModule
+                                 , genModules
+                                 )
 import Primordial.Syntax.Helpers ( exprAs
                                  , moduleAs
                                  , patAs
                                  , programOf
                                  )
-import Primordial.Syntax.Pretty  ( renderModule )
+import Primordial.Syntax.Pretty  ( renderModule
+                                 , renderModules
+                                 )
 
 -- | Printing any (resolved) syntax tree and parsing the result gives back
 -- the same tree.
@@ -48,9 +56,24 @@ prop_roundTrip = forAll genModule $ \m ->
          Left err -> counterexample (cs (renderSyntaxError "<generated>" err)) False
          Right m' -> stripSpans m' === m
 
+prop_roundTripModules :: Property
+prop_roundTripModules = forAll genModules $ \ms ->
+  let src = renderModules ms
+  in counterexample (cs ("--- rendered source ---\n" <> src)) $
+       case parseFlatModules "<generated>" src >>= traverse (fixProgram defaultFixities) of
+         Left err  -> counterexample (cs (renderSyntaxError "<generated>" err)) False
+         Right ms' -> map stripSpans ms' === ms
+
 -- | The declarations of a module, without spans.
 declsOf :: Text -> Either Text [Decl]
 declsOf = map (moduleDecls . stripSpans) . programOf
+
+-- | The modules of a text, rendered back.
+modulesAs :: Text -> Either Text Text
+modulesAs = bimap (renderSyntaxError "<test>") renderModules . parseFlatModules "<test>"
+
+failsWith :: Text -> Either Text a -> Bool
+failsWith why = either (T.isInfixOf why) (const False)
 
 isLeft' :: Either a b -> Bool
 isLeft' = either (const True) (const False)
@@ -104,6 +127,39 @@ spec_parser = do
         Right "data L a = (a -> a) :+ L a | Nil\n"
     it "rejects precedences above 9" $
       moduleAs "infixl 10 +" `shouldSatisfy` isLeft'
+
+  describe "modules" $ do
+    it "have a header that lists the exports" $ do
+      moduleAs "module Shapes\n  ( Shape(..)\n  , area, (<+>) ) where\nimport A\nf = 1\n" `shouldBe`
+        Right "module Shapes (Shape(..), area, (<+>)) where\n\nimport A\n\nf = 1\n"
+      moduleAs "module Shapes where\nf = 1\n" `shouldSatisfy` failsWith "a module has to say what it exports: module Shapes (...) where"
+      moduleAs "module Geometry.Shapes () where\n" `shouldSatisfy` failsWith "the name of a module is a single word"
+    it "have a header that starts at the left margin, with the rest of it to the right" $ do
+      moduleAs " module Shapes () where\n" `shouldSatisfy` isLeft'
+      moduleAs "module Shapes\n(f) where\n" `shouldSatisfy` isLeft'
+      modulesAs "f = 1\n module A () where\n" `shouldSatisfy` isLeft'
+      modulesAs "f = 1 module A () where\n" `shouldSatisfy` isLeft'
+    it "follow each other in one text" $
+      modulesAs "f = 1\nmodule A () where\nmodule B (g) where\nimport A as X (y)\ng = 2\n" `shouldBe`
+        Right "f = 1\n\nmodule A () where\n\n\n\nmodule B (g) where\n\nimport A as X (y)\n\ng = 2\n"
+
+  describe "names with a module" $ do
+    it "are written without spaces around the dot" $ do
+      exprAs "Shapes.area x" `shouldBe` Right "Shapes.area x"
+      exprAs "Shapes . area" `shouldBe` Right "(Shapes . area)"
+      exprAs "Shapes .area" `shouldBe` Right "(Shapes . area)"
+      exprAs "Shapes. area" `shouldBe` Right "(Shapes . area)"
+      exprAs "f.g . h" `shouldBe` Right "(f . (g . h))"
+      exprAs "Just.(f)" `shouldBe` Right "(Just . f)"
+    it "can be constructors, operators and types" $ do
+      exprAs "S.Square 1 S.:+ x S.<+> (S.+) `S.f` S.-1" `shouldSatisfy` isLeft'
+      exprAs "S.Square 1 S.<+> (S.+) `S.f` (S.:+)" `shouldBe` Right "((S.Square 1 S.<+> (S.+)) `S.f` (S.:+))"
+      exprAs "a S.. b" `shouldBe` Right "(a S.. b)"
+      patAs "S.Square (x S.:+ S.Nil)" `shouldBe` Right "S.Square (x S.:+ S.Nil)"
+      moduleAs "f : S.Shape -> Eff {S.Net | r} [S.Side]\n" `shouldBe` Right "f : S.Shape -> Eff {S.Net | r} [S.Side]\n"
+    it "can't be defined" $ do
+      moduleAs "S.f x = 1\n" `shouldSatisfy` isLeft'
+      moduleAs "f S.x = 1\n" `shouldSatisfy` isLeft'
 
   describe "expressions" $ do
     it "parses application left-associatively" $

@@ -17,6 +17,7 @@ module Primordial.Syntax.Pretty
   , prettyType
   , render
   , renderModule
+  , renderModules
   ) where
 
 import Primordial.Prelude
@@ -53,17 +54,29 @@ render = renderStrict . layoutPretty (LayoutOptions Unbounded)
 renderModule :: Module -> Text
 renderModule = render . prettyModule
 
+-- | Several modules, all but the first with headers.
+renderModules :: NonEmpty Module -> Text
+renderModules = T.intercalate "\n" . map renderModule . toList
+
 -- | Top-level declarations are separated by blank lines, except that a type
 -- signature stays attached to the declaration after it.
 prettyModule :: Module -> Doc ann
-prettyModule (Module is ds) = case is of
-  [] -> go ds <> hardline
-  _  -> vsep (map prettyImport is) <> hardline <> hardline <> go ds <> hardline
+prettyModule (Module header is ds) = headerDoc <> importDocs <> go ds <> hardline
   where
-    prettyImport (Import _ n items) = "import" <+> prettyName n <> case items of
+    headerDoc = case header of
+      Nothing               -> mempty
+      Just (Header _ n es) ->
+        "module" <+> pretty n <+> prettyEntities es <+> "where" <> hardline <> hardline
+    importDocs = case is of
       [] -> mempty
-      _  -> " hiding" <+> parens (hsep (punctuate comma (map prettyItem items)))
-    prettyItem (ImportItem _ n withCons) = prettyVarName n <> (if withCons then "(..)" else mempty)
+      _  -> vsep (map prettyImport is) <> hardline <> hardline
+    prettyImport (Import _ n alias items) =
+      "import" <+> pretty n <> foldMap ((" as" <+>) . pretty) alias <> case items of
+        Openly [] -> mempty
+        Openly es -> " " <> prettyEntities es
+        Hiding es -> " hiding" <+> prettyEntities es
+    prettyEntities = parens . hsep . punctuate comma . map prettyEntity
+    prettyEntity (Entity _ n withCons) = prettyVarName n <> (if withCons then "(..)" else mempty)
     go = \case
       []                          -> mempty
       [d]                         -> prettyDecl d
@@ -198,7 +211,7 @@ prettyTypeAt lvl = \case
 -- * Names and literals
 
 prettyName :: Name -> Doc ann
-prettyName = pretty . unName
+prettyName = pretty . writtenName
 
 -- | A name in a value position: operators get parentheses, @(+)@.
 prettyVarName :: Name -> Doc ann

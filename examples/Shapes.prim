@@ -1,0 +1,31 @@
+-- A module: what it exports is listed, and everything else is private to it.
+-- Shape is exported without its constructors, so nobody else can make a shape
+-- with negative sides, and how shapes are represented can change.
+module Shapes (Shape, square, rectangle, area, describe, (<+>)) where
+
+infixl 6 <+>
+
+data Shape = Rectangle Int Int | Both Shape Shape
+
+square : Int -> Shape
+square side = rectangle side side
+
+rectangle : Int -> Int -> Shape
+rectangle width height = Rectangle (atLeastZero width) (atLeastZero height)
+
+atLeastZero : Int -> Int
+atLeastZero n = if n < 0 then 0 else n
+
+-- Two shapes next to each other.
+(<+>) : Shape -> Shape -> Shape
+a <+> b = Both a b
+
+area : Shape -> Int
+area shape = case shape of
+  Rectangle width height -> width * height
+  Both a b -> area a + area b
+
+describe : Shape -> String
+describe shape = case shape of
+  Rectangle width height -> showInt width <> "x" <> showInt height
+  Both a b -> describe a <> " and " <> describe b

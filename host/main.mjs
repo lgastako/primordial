@@ -1,10 +1,11 @@
 // Run a compiled program:
 //   node host/main.mjs program.wasm --bindings bindings.json [--source program.prim]
-//     [--version N | --fresh]
+//     [--name NAME] [--version N | --fresh]
 //
 // The program's `main` takes the root resolver and returns an effect; the
 // host performs each request through the endpoints the bindings describe. The
-// source is only for programs that ask for their own. If versions of the program
+// source, all of it in one text, is only for programs that ask for their own, and the
+// name is what the list of versions calls it. If versions of the program
 // have been kept, the latest is run in place of program.wasm (versions.mjs), or
 // the one asked for with --version; --fresh runs program.wasm regardless.
 
@@ -43,7 +44,7 @@ if (isMain) {
   const bindings = option('--bindings');
   const sourcePath = option('--source');
   if (!wasm || !bindings) {
-    console.error('usage: main.mjs PROGRAM.wasm --bindings BINDINGS.json [--source PROGRAM.prim] [--version N | --fresh]');
+    console.error('usage: main.mjs PROGRAM.wasm --bindings BINDINGS.json [--source PROGRAM.prim] [--name NAME] [--version N | --fresh]');
     process.exit(2);
   }
   try {
@@ -53,7 +54,7 @@ if (isMain) {
         start: {
           version: args.includes('--version') ? Number(option('--version')) : null,
           fresh: args.includes('--fresh'),
-          name: sourcePath ? basename(sourcePath) : undefined,
+          name: option('--name') ?? (sourcePath ? basename(sourcePath) : undefined),
         },
       });
   } catch (e) {

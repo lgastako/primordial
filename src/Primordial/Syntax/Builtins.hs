@@ -3,8 +3,8 @@
 
 -- | The names every program can use without defining them, with their types.
 --
--- A placeholder until the language has a prelude and modules. Everything
--- here should be something that can't be written in the language itself.
+-- Everything here should be something that can't be written in the language
+-- itself. The names count as the prelude's (see "Primordial.Syntax.Resolve").
 -- The table is written in surface syntax so that "Primordial.Syntax.Scope"
 -- (which only needs the names) and the type checker (which needs the types)
 -- both read the same source of truth and cannot drift apart.
@@ -20,15 +20,21 @@ module Primordial.Syntax.Builtins
   ( builtinDataDecls
   , builtinPrimTypes
   , builtinSigs
+  , builtinValue
+  , onlyForPrelude
   ) where
 
 import Primordial.Prelude
 
+import qualified Data.Text as T
+
 import Primordial.Syntax.AST ( ConDecl( ConDecl )
                              , Decl( DData )
-                             , Name( Name )
+                             , Name( Global, Name )
                              , Type( TCon, TFun, TList, TVar )
                              , noSpan
+                             , preludeModule
+                             , unName
                              )
 
 -- | Types with no definition in the language: @Int@ is i64.
@@ -84,6 +90,16 @@ builtinSigs = map (\(n, t) -> (Name n, t)) $
     str   = TCon noSpan (Name "String")
     tBool = TCon noSpan (Name "Bool")
     tList = TList noSpan
+
+-- | What "Primordial.Syntax.Resolve" makes of a built-in value: a name of the prelude.
+-- With the plain name, @Prelude.ord@ would mean a local variable @ord@. Without
+-- name resolution, as in many tests, the plain names have to work as well.
+builtinValue :: Name -> Name
+builtinValue = Global preludeModule . unName
+
+-- | Whether a built-in value is only there to define the prelude with.
+onlyForPrelude :: Name -> Bool
+onlyForPrelude = T.isPrefixOf "prim" . unName
 
 infixr 0 -->
 

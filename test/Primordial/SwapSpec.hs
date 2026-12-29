@@ -90,15 +90,15 @@ spec_swap = describe "hot swapping" $ do
   it "runs the example, which rewrites its own source and keeps its total" $ do
     src <- decodeUtf8 <$> BS.readFile "examples/swap.prim"
     runs src >>= (`shouldBe` Right "counting by 1: 1 2 3\ncounting by 10: 13 23 33\ndone")
-  it "hands the state over exactly" $
-    runs (swapTo "WObj [(\"k\", WInt 9007199254740993), (\"k\", WList [WNull, WBool True]), (\"\\u{e9}\", WStr (primStrFromList [255, 65]))]"
+  it "hands the state over exactly, also a string that isn't valid UTF-8" $
+    runs (swapTo "WObj [(\"k\", WInt 9007199254740993), (\"k\", WList [WNull, WBool True]), (\"\\u{e9}\", WStr (pack [chr 55296, 'A']))]"
       (version
         [ "selfConfirm self"
         , "consolePrint out (case state of"
         , "  WObj [(\"k\", WInt n), (\"k\", WList [WNull, WBool True]), (k, WStr s)] ->"
-        , "    showInt n <> \" \" <> k <> \" \" <> showInt (primStrAt s 0) <> \" \" <> showInt (primStrLen s)"
+        , "    showInt n <> \" \" <> k <> \" \" <> (if s == pack [chr 55296, 'A'] then \"same\" else \"different\")"
         , "  _ -> \"wrong\")" ]))
-      >>= (`shouldBe` Right "9007199254740993 \233 255 2")
+      >>= (`shouldBe` Right "9007199254740993 \233 same")
   describe "goes back to the old version when the new one" $ do
     let fails what body expected = it what $
           runs (swapTo "WInt 1" (version body)) >>= (`shouldBe` Right expected)

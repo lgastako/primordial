@@ -21,6 +21,7 @@ module Primordial.Syntax.Lexer
   , runParser
     -- * Layout
   , block
+  , unindented
     -- * Positions
   , currentPos
   , withSpan
@@ -33,6 +34,7 @@ module Primordial.Syntax.Lexer
   , keyword
   , lexeme
   , punct
+  , qualified
   , reservedOp
   , sc
   , stringLiteral
@@ -74,7 +76,8 @@ import qualified Data.Vector.Unboxed        as VU
 import qualified Text.Megaparsec            as MP
 import qualified Text.Megaparsec.Char.Lexer as L
 
-import Primordial.Syntax.AST ( Pos( Pos, posColumn )
+import Primordial.Syntax.AST ( Name( Name, Qualified )
+                             , Pos( Pos, posColumn )
                              , Span( Span )
                              )
 
@@ -147,6 +150,15 @@ block item = do
       off <- getOffset
       local (\(Env src _ _) -> Env src col off) item
 
+-- | Parse something that has to start at the left margin, with all of its other
+-- tokens to the right of that.
+unindented :: Parser a -> Parser a
+unindented p = do
+  col <- posColumn <$> currentPos
+  guard (col == 1)
+  off <- getOffset
+  local (\(Env src _ _) -> Env src col off) p
+
 -- | Fail (without consuming) if the next token can't continue the current
 -- layout item.
 checkIndent :: Parser ()
@@ -212,14 +224,15 @@ punct :: Char -> Parser ()
 punct c = lexeme (void (char c)) <?> ['\'', c, '\'']
 
 -- | An infix use of an identifier: @`div`@, @`Cons`@.
-backtick :: Parser Text -> Parser Text
+backtick :: Parser a -> Parser a
 backtick p = punct '`' *> p <* punct '`'
 
 varId :: Parser Text
 varId = lexeme (try (ident (\c -> C.isLower c || c == '_'))) <?> "identifier"
 
+-- | Not the @S@ of the operator @S.<+>@: in @x S.<+> y@ that isn't an operand.
 conId :: Parser Text
-conId = lexeme (try (ident C.isUpper)) <?> "constructor"
+conId = lexeme (try (ident C.isUpper <* notFollowedBy (char '.' *> operator (const True)))) <?> "constructor"
 
 ident :: (Char -> Bool) -> Parser Text
 ident firstOk = do
@@ -229,6 +242,22 @@ ident firstOk = do
   when (t `Set.member` reservedWords) $
     fail ("'" <> cs t <> "' is a reserved word")
   pure t
+
+-- | A name, also with a module before it: @area@ or @Shapes.area@, @<+>@ or
+-- @Shapes.<+>@. There are no spaces around that dot, so @Just . f@ is a
+-- composition. The argument is one of the parsers for names around here.
+qualified :: Parser Text -> Parser Name
+qualified p = do
+  -- Most operands have no module, so look before trying: this keeps parsing fast.
+  input <- MP.getInput
+  if startsWithModule input
+    then try (Qualified <$> prefix <*> p) <|> Name <$> p
+    else Name <$> p
+  where
+    prefix = checkIndent *> ident C.isUpper <* char '.'
+    startsWithModule t = case T.uncons t of
+      Just (c, rest) -> C.isUpper c && "." `T.isPrefixOf` T.dropWhile isIdChar rest
+      Nothing        -> False
 
 -- | A variable operator: symbol characters, not starting with @:@.
 varSym :: Parser Text

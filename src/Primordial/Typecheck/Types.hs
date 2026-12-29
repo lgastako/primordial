@@ -129,7 +129,7 @@ typeNames :: [Ty] -> Name -> Text
 typeNames ts n
   | Set.size (Set.filter ((== unName n) . unName) cons) > 1 = case n of
       Global m t -> m <> "." <> t
-      Name t     -> preludeModule <> "." <> t
+      _          -> preludeModule <> "." <> unName n
   | otherwise = unName n
   where
     cons = foldMap go ts

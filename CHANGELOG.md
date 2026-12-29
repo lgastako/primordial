@@ -8,6 +8,15 @@ and this project adheres to the
 
 ## Unreleased
 
+- Modules: `module Shapes (Shape(..), area) where` in a file `Shapes.prim` next to the program, with an
+  export list that can keep the constructors of a type private. `import Shapes`, `import Shapes as S` and
+  `import Shapes (area)`. The files are joined into one text, which is what a program sees as its
+  source, what versions are made of and what the approval screen shows, with the module that each
+  change is in. An edit to an imported file counts as an edit to the program.
+- The prelude's names can always be written as `Prelude.map`, also if they are hidden.
+- **Changed:** `Just.f` is now a name in a module, so composition needs spaces there: `Just . f`.
+- **Changed:** the `prim` functions (`primStrLen` and the like) can only be used by the prelude.
+- The chat bot's `/change` can add modules and change definitions in them.
 - A program can't change the prelude any more by defining one of its names, or break it. To use its own
   definition it has to hide the prelude's: `import Prelude hiding (map)`. Types of the same name in
   the program and the prelude are different types.

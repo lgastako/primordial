@@ -145,7 +145,7 @@ spec_laziness_stack = describe "the stack" $ do
         , "main : Int", "main = total (replicate 100000 1)" ])
         >>= (`shouldSatisfy` either (T.isInfixOf "stack overflow") (const False))
     for_ [ ("unpack and stringLength", "stringLength long", "100000")
-         , ("pack", "primStrLen (pack (replicate 100000 '\\u{1F600}'))", "400000")
+         , ("pack", "stringLength (pack (replicate 100000 '\\u{1F600}'))", "100000")
          , ("splitLines, one long line", "map stringLength (splitLines (long <> \"\\n\" <> long))", "[1,100000,[1,100000,[0]]]")
          , ("splitLines, many lines", "length (splitLines (pack (replicate 100000 '\\n')))", "100001")
          , ("concatStrings", "stringLength (concatStrings (replicate 20000 \"a\"))", "20000")

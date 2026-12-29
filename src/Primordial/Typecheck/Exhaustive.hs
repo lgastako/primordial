@@ -37,21 +37,21 @@ import qualified Data.Text       as T
 
 import Primordial.Syntax.AST
 import Primordial.Syntax.Builtins ( builtinDataDecls )
+import Primordial.Syntax.Files    ( Files
+                                  , renderError
+                                  )
 
 data ExhaustiveError = ExhaustiveError Span Text
   deriving (Eq, Show)
 
 -- | One error per entry, like a compiler: @file:line:col: error:@.
-renderExhaustiveErrors :: FilePath -> [ExhaustiveError] -> Text
-renderExhaustiveErrors file = T.concat . map render
-  where
-    render (ExhaustiveError (Span (Pos line col) _) msg) =
-      cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  " <> msg <> "\n"
+renderExhaustiveErrors :: Files -> [ExhaustiveError] -> Text
+renderExhaustiveErrors files = T.concat . map (\(ExhaustiveError s msg) -> renderError files s msg)
 
 -- | The matches in a module that don't cover every case, in source order, given
 -- the name that @otherwise@ has in it.
 checkExhaustive :: Name -> Module -> [ExhaustiveError]
-checkExhaustive otherwiseName (Module _ ds) =
+checkExhaustive otherwiseName (Module _ _ ds) =
   sortOn (\(ExhaustiveError s _) -> spanStart s) (concatMap (checkDecl env) ds)
   where
     env = Env otherwiseName (Map.union (conEnvOf ds) (conEnvOf builtinDataDecls))

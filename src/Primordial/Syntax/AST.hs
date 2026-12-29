@@ -27,6 +27,7 @@ module Primordial.Syntax.AST
   , mainModule
   , preludeModule
   , unName
+  , writtenName
     -- * Syntax
   , Assoc(..)
   , Body(..)
@@ -34,10 +35,12 @@ module Primordial.Syntax.AST
   , Clause(..)
   , ConDecl(..)
   , Decl(..)
+  , Entity(..)
   , Expr(..)
   , Guard(..)
+  , Header(..)
   , Import(..)
-  , ImportItem(..)
+  , ImportList(..)
   , Literal(..)
   , Module(..)
   , OpFixity(..)
@@ -45,6 +48,7 @@ module Primordial.Syntax.AST
   , Pat(..)
   , Rhs(..)
   , Type(..)
+  , nameOfModule
     -- * Spans of nodes
   , declSpan
   , exprSpan
@@ -92,19 +96,27 @@ stripSpans = over (types @Span) (const noSpan)
 
 -- * Names
 
--- | The parser makes plain names. "Primordial.Syntax.Resolve" turns those that
--- stand for a top-level definition into global ones; what is left as it was is
--- local or built in.
+-- | The parser makes plain and qualified names. "Primordial.Syntax.Resolve" turns
+-- those that stand for a top-level definition into global ones; what is left as it
+-- was is local or built in.
 data Name
   = Name Text
-  | Global Text Text  -- ^ the module that defines it, and its name there
+  | Qualified Text Text -- ^ @Shapes.area@: what an import calls the module, and the name in it
+  | Global Text Text    -- ^ the module that defines it, and its name there
   deriving (Eq, Generic, Ord, Show)
 
 -- | A name without its module.
 unName :: Name -> Text
 unName = \case
-  Name t     -> t
-  Global _ t -> t
+  Name t        -> t
+  Qualified _ t -> t
+  Global _ t    -> t
+
+-- | A name as it was written.
+writtenName :: Name -> Text
+writtenName = \case
+  Qualified q t -> q <> "." <> t
+  n             -> unName n
 
 -- | The module of a program that doesn't say otherwise, and the prelude.
 mainModule, preludeModule :: Text
@@ -221,17 +233,35 @@ data Decl
   deriving (Eq, Generic, Show)
 
 data Module = Module
-  { moduleImports :: [Import]
+  { moduleHeader  :: Maybe Header
+  , moduleImports :: [Import]
   , moduleDecls   :: [Decl]
   } deriving (Eq, Generic, Show)
 
--- | @import Prelude hiding (f, T(..))@: the module and what is hidden.
-data Import = Import Span Name [ImportItem]
+-- | @module Shapes (Shape, area) where@: the name of a module and what it exports.
+data Header = Header Span Text [Entity]
   deriving (Eq, Generic, Show)
 
--- | A name in an import, and whether it comes with a type's constructors: @T(..)@.
-data ImportItem = ImportItem Span Name Bool
+-- | @import Shapes as S (area)@: the module, what it is called here if that
+-- is something else, and the list.
+data Import = Import Span Text (Maybe Text) ImportList
   deriving (Eq, Generic, Show)
+
+data ImportList
+  = Openly [Entity]  -- ^ what can also be written without the module, if anything
+  | Hiding [Entity]
+  deriving (Eq, Generic, Show)
+
+-- | A name in the list of an import or a header, and whether it comes with a type's
+-- constructors: @T(..)@.
+data Entity = Entity Span Name Bool
+  deriving (Eq, Generic, Show)
+
+-- | A module without a header is the program itself.
+nameOfModule :: Module -> Text
+nameOfModule m = case moduleHeader m of
+  Just (Header _ n _) -> n
+  Nothing             -> mainModule
 
 -- * Spans of nodes
 

@@ -2,12 +2,13 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The front end's public face: source text in, a fixity-resolved 'Module'
+-- | The front end's public face: source text in, fixity-resolved 'Module's
 -- out.
 module Primordial.Syntax
   ( SyntaxError(..)
   , fixProgram
   , parseFlat
+  , parseFlatModules
   , parseProgram
   , renderSyntaxError
   ) where
@@ -17,8 +18,9 @@ import Primordial.Prelude
 import Text.Megaparsec ( errorBundlePretty )
 
 import Primordial.Syntax.AST    ( Module
-                                , Pos( Pos )
-                                , Span( Span )
+                                )
+import Primordial.Syntax.Files  ( Files
+                                , renderError
                                 )
 import Primordial.Syntax.Fixity ( FixityEnv
                                 , FixityError( FixityError )
@@ -26,7 +28,9 @@ import Primordial.Syntax.Fixity ( FixityEnv
                                 , resolveModule
                                 )
 import Primordial.Syntax.Lexer  ( ParseError )
-import Primordial.Syntax.Parser ( parseModule )
+import Primordial.Syntax.Parser ( parseModule
+                                , parseModules
+                                )
 
 data SyntaxError
   = ParseFailure ParseError
@@ -42,12 +46,16 @@ parseProgram file src = parseFlat file src >>= fixProgram defaultFixities
 parseFlat :: FilePath -> Text -> Either SyntaxError Module
 parseFlat file src = first ParseFailure (parseModule file src)
 
+-- | The same for a text with any number of modules.
+parseFlatModules :: FilePath -> Text -> Either SyntaxError (NonEmpty Module)
+parseFlatModules file src = first ParseFailure (parseModules file src)
+
 fixProgram :: FixityEnv -> Module -> Either SyntaxError Module
 fixProgram env = first FixityFailure . resolveModule env
 
-renderSyntaxError :: FilePath -> SyntaxError -> Text
-renderSyntaxError file = \case
+-- | A parse error has the name of the file that was given for parsing.
+renderSyntaxError :: Files -> SyntaxError -> Text
+renderSyntaxError files = \case
   ParseFailure bundle ->
     cs (errorBundlePretty bundle)
-  FixityFailure (FixityError (Span (Pos line col) _) msg) ->
-    cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  " <> msg <> "\n"
+  FixityFailure (FixityError s msg) -> renderError files s msg

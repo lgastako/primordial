@@ -6,7 +6,8 @@
 - All case statements much be complete, it's an error, not a warning to mis a case.
 - `Result` instead of `Either`
 - A program that defines a name the prelude has too must hide the prelude's to use its own:
-  `import Prelude hiding (map)`. There are no other imports yet.
+  `import Prelude hiding (map)`. The prelude's is still there as `Prelude.map`.
+- Modules must list what they export, and imports are qualified. See below.
 
 ## Try it
 
@@ -32,6 +33,31 @@ primordial run examples/swap.prim --bindings examples/bindings.swap.json
 
 runs a program that edits its own source, compiles it and replaces itself with the
 result, carrying its state over.
+
+### Modules
+
+```
+primordial run examples/modules.prim --bindings examples/bindings.swap.json
+```
+
+runs a program in two files. `examples/Shapes.prim` begins with what it exports:
+
+```haskell
+module Shapes (Shape, square, rectangle, area, describe, (<+>)) where
+```
+
+`Shape(..)` would export the constructors of the type, too. Without the `(..)` only this module
+can make or take apart a `Shape`.
+
+| Import                           | What it gives                                   |
+|----------------------------------|-------------------------------------------------|
+| `import Shapes`                  | `Shapes.area` and all the rest it exports       |
+| `import Shapes as S`             | `S.area` and all the rest                       |
+| `import Shapes (Shape, area)`    | `Shape` and `area`, and also `Shapes.` for all  |
+| `import Prelude hiding (map)`    | the prelude without `map`                       |
+
+A module `Shapes` is the file `Shapes.prim` next to the program. Because `Shapes.area` is a name,
+composing a constructor with a function needs spaces: `Just . f`.
 
 ### In a browser
 

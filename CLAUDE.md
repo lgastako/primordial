@@ -113,9 +113,10 @@ with hosts, ports, URLs, credentials or file paths.
    "Threads" below.
 10. **Programs run in a web page** (done, v0), served by `primordial serve`. See "In a
    browser" below.
+11. **Modules** (done): export lists, qualified imports and several files. See "Modules" below.
+   Next is making the platform's types abstract (git-bug a5e1735).
 
-What comes next is not decided. Keeping versions in IndexedDB waits until the page has to work
-without a server.
+Keeping versions in IndexedDB waits until the page has to work without a server.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -419,8 +420,9 @@ Until then, follow `app/Main.hs`:
 The pipeline is: source text → `Parser` → AST with flat operator sequences →
 `Fixity` → `Resolve` (which definition each name stands for) → `Scope` check → type checker
 (which infers `Deps.bindingGroups` in order) → exhaustiveness → code generation.
-`Primordial.Compile` runs all of it: up to the scope check for the prelude and the program
-separately, and then for both together.
+`Primordial.Compile` runs all of it: up to the scope check for the prelude and each module of the
+program separately, and then for all together. `Primordial.Join` has made one text of the program's
+files before that.
 
 | Module                         | Role                                                                 |
 |--------------------------------|----------------------------------------------------------------------|
@@ -434,6 +436,7 @@ separately, and then for both together.
 | `Primordial.Syntax.Deps`       | Free variables and binding groups (SCCs) for inference               |
 | `Primordial.Syntax.Builtins`   | The built-in types, constructors and values, with their types, in surface syntax |
 | `Primordial.Syntax.Pretty`     | Rendering back to source                                             |
+| `Primordial.Syntax.Files`      | Which file and line an error is in, for a program of several files   |
 
 `primordial parse FILE` prints a file back fully parenthesised; add `--ast` for the
 raw tree. `primordial check FILE` also runs the scope check, the type checker and
@@ -442,7 +445,8 @@ the errors; `--types` prints the inferred type of every top-level definition of 
 file instead of `ok`. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
 `primordial run FILE --bindings B.json` compiles and runs it under the embedded
 JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a browser.
-`examples/basics.prim` is a tour of the current syntax and `examples/chat.prim` is the chat bot.
+`examples/basics.prim` is a tour of the current syntax, `examples/modules.prim` has two
+files, and `examples/chat.prim` is the chat bot.
 
 ### Design decisions
 
@@ -481,21 +485,27 @@ JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a br
   `y | p : Bool -> z` works and a function type there needs parentheses. The
   round-trip property doesn't exercise this (the printer parenthesises
   annotations), so it has its own tests.
-- **Names say which module they come from.** The parser makes a plain `Name`; `Resolve` turns those
-  that stand for a top-level definition into `Global module name`. What stays plain is local, a type
-  variable, or built in. So later passes can use names as keys of maps without mixing up
-  definitions that are called the same. Show them with `unName`, never as an identity.
-  - Programs are the module `Main`, the prelude is `Prelude`. There are no other modules yet; the
-    design for them is in git-bug afb0c17.
+- **Names say which module they come from.** The parser makes a plain `Name` or a `Qualified` one
+  (`Shapes.area`); `Resolve` turns those that stand for a top-level definition into `Global module
+  name`. What stays plain is local, a type variable, or a built-in type or constructor. (Built-in
+  values are `Global "Prelude"` after `Resolve`, or `Prelude.ord` could mean a local variable.)
+  So later passes can use names as keys of maps without mixing up definitions that are called the
+  same. Show them with `unName`, or `writtenName` for those that aren't resolved yet, never as an
+  identity.
+  - A program without a header is the module `Main`, the prelude is `Prelude`.
   - **A name that both the program and the prelude define is ambiguous**, which is an error where
     it is used, unless the program begins with `import Prelude hiding (f, (<>), T(..))`. `T` hides a
-    type and a constructor of that name, `T(..)` the type and all its constructors.
+    type and a constructor of that name, `T(..)` the type and all its constructors. `Prelude.f` always
+    works, also for what is hidden.
   - Syntax always means the prelude's or the built-in definitions, also if they are hidden: `do`
     is parsed to `Global "Prelude" "bindEff"`. Only the prelude's `otherwise` is a catch-all.
+  - `Resolve` keys what is in scope by the way it is written (`Name "area"`, `Qualified "S" "area"`), and
+    so do fixities, so qualified operators need nothing special.
   - `parseProgram` does no resolving, because most tests of the front end use undefined names or no
     prelude. `Scope` only validates (all errors at once, in source order).
-- **Built-ins are a placeholder** (`Primordial.Syntax.Builtins`) until there are
-  modules. Programs get them as if the prelude defined them. The table is written
+- **Built-ins** (`Primordial.Syntax.Builtins`) are what can't be written in the language.
+  Programs get them as if the prelude defined them, except for those that start with `prim`,
+  which only the prelude can use. The table is written
   once, in surface syntax, and both `Scope.builtinScope` and the type checker are
   derived from it, so they cannot drift apart. `Int`, `Char` and `String` are
   primitive types (`String` is not `[Char]`); `Bool` and the list type (type
@@ -519,9 +529,40 @@ JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a br
   target `>>=` (and become a real node). A refutable pattern in a bind is a
   non-exhaustive lambda, so the exhaustiveness check rejects it.
 
+### Modules
+
+`module Shapes (Shape(..), Secret, area, (<+>)) where`. The design is in git-bug afb0c17.
+
+- **The export list is required** (only the program itself needs no header). `Shape(..)` exports the
+  constructors, too; `Secret` makes the type abstract. Constructors can't be listed by themselves, and
+  a module can't export what it imports.
+- **Imports are qualified:** `import Shapes` gives `Shapes.area`, `import Shapes as S` gives `S.area`. A
+  list only adds plain names: `import Shapes (area)` gives `area` and still all of `Shapes.`. Only the
+  prelude is imported openly, and only it can be imported with `hiding`.
+- An alias can stand for one module only, and modules can't import each other in a circle.
+- **`Shapes.area` has no spaces around the dot**; with a space on either side it is composition. So
+  `Just.f` is a qualified name. The error says what to do.
+- **A module is a file**: `Shapes.prim`, in the directory of the program's file. Names are a single
+  word for now. The file holds that module and nothing else.
+- **The files are joined into one text** (`Primordial.Join`): the program's own file first, so that its
+  lines keep their numbers, then the modules by name. That text is the program for everything else:
+  the hash of a version, `selfSource`, the approval screen, `/change`. A program of one file is that file,
+  unchanged.
+  - The joined text compiles by itself, because a module in the text is never looked for in a file. The
+    compiler endpoint depends on that. Any file may have several modules like that, if it is the
+    program's.
+  - `Span`s are positions in the joined text. Only `Files.renderError` turns them into a file and a line
+    in it, so all errors have to be rendered with that, and positions inside of messages with
+    `showLine`.
+  - Headers have to start at the left margin, with the rest of the header indented. The approval screen
+    and `merge` in the chat bot find modules by that, without parsing.
+- **The program is the first module of the text**, whatever it is called. Its `main` and `resume` count.
+- Every program is parsed twice, once to find its imports. This is some tens of milliseconds for the
+  chat bot.
+
 ### Not supported yet
 
-Operator sections, records, `newtype`, type classes, modules (and imports of anything but the prelude),
+Operator sections, records, `newtype`, type classes, exporting what is imported,
 as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
@@ -832,7 +873,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   can take the question away. A `self` binding must state `approve`: the name of a
   terminal endpoint to ask on, or `false` for nobody. The kernel takes the terminal
   over (`takeOver`), shows a diff of the source, and accepts Ctrl-Y only once all of it
-  has been on the screen. Invisible and text-reordering characters are spelled out. Keep
+  has been on the screen. Invisible and text-reordering characters are spelled out. Each change is
+  shown with the header of the module it is in. Keep
   those properties; the screen is only worth something if it can't be fooled. The new
   version runs nothing before the answer.
 - **`self` is the most powerful endpoint**: whoever holds it can install code that gets
@@ -881,7 +923,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 - The model gets a short guide to the language (`guide`) and the whole source, and replies
   with only the top-level definitions it changes; `merge` puts them in by name (an import goes to
-  the top, or replaces the one that is there). It
+  the top, or replaces the one of the same module). Those after a line `module Shapes` go into that module,
+  which is new if there is none. Those without such a line go to the program itself, or to the only
+  module that defines them already. It
   can't delete a definition. `Powers` is the row of everything the bot may use, so a change that
   needs a new effect has to change it, which shows on the approval screen.
   Compile errors go back to the model, four attempts in all. **When the language changes, update `guide`.**

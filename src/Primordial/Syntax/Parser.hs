@@ -8,9 +8,12 @@
 -- Grammar sketch (layout blocks marked @{ }@; @::=@ here is grammar notation,
 -- not the cons operator):
 --
--- > module  ::= { import } { topdecl }
--- > import  ::= 'import' Con ['hiding' '(' item (',' item)* ')']
--- > item    ::= var | '(' op ')' | Con ['(' '..' ')']
+-- > program ::= [header] body (header body)*
+-- > header  ::= 'module' Con list 'where'
+-- > body    ::= { import } { topdecl }
+-- > import  ::= 'import' Con ['as' Con] [['hiding'] list]
+-- > list    ::= '(' [entity (',' entity)*] ')'
+-- > entity  ::= var | '(' op ')' | Con ['(' '..' ')']
 -- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
 -- >           | 'type' Con var* '=' type
 -- >           | decl
@@ -29,6 +32,9 @@
 -- > alt     ::= pat rhs('->')
 -- > stmt    ::= pat '<-' exp | 'let' { decl } | exp
 --
+-- Where a name is used rather than defined, it can have a module before it:
+-- @Shapes.area@, @Shapes.Shape@, @x Shapes.<+> y@.
+--
 -- A @do@ block is desugared as it is parsed, into applications of the
 -- prelude's @bindEff@ (see "Primordial.Syntax.Parser.desugarDo"); there is no
 -- @do@ node in the tree. Statements are sequenced with @bindEff@ and a lambda,
@@ -40,6 +46,7 @@
 module Primordial.Syntax.Parser
   ( parseExpr
   , parseModule
+  , parseModules
   , parsePat
   , parseType
   ) where
@@ -62,8 +69,14 @@ import Primordial.Syntax.Lexer
 
 -- * Entry points
 
+-- | A text that is one module.
 parseModule :: FilePath -> Text -> Either ParseError Module
 parseModule = runParser (moduleP <* eof)
+
+-- | A text with any number of modules, of which only the first can be without a
+-- header. There is always a first one, although it may be empty.
+parseModules :: FilePath -> Text -> Either ParseError (NonEmpty Module)
+parseModules = runParser ((:|) <$> moduleP <*> many (headerP >>= bodyP . Just) <* eof)
 
 parseExpr :: FilePath -> Text -> Either ParseError Expr
 parseExpr = runParser (expr <* eof)
@@ -77,23 +90,42 @@ parseType = runParser (typeP <* eof)
 -- * Declarations
 
 moduleP :: Parser Module
-moduleP = Module <$> block importDecl <*> (groupClauses <$> block topDecl)
+moduleP = optional headerP >>= bodyP
+
+bodyP :: Maybe Header -> Parser Module
+bodyP header = Module header <$> block importDecl <*> (groupClauses <$> block topDecl)
+
+-- | Headers start at the left margin and nothing else of them does, so that programs
+-- that edit source can find modules by looking at lines.
+headerP :: Parser Header
+headerP = unindented . withSpan $ do
+  keyword "module"
+  n     <- moduleId
+  items <- entities <|> fail ("a module has to say what it exports: module " <> cs n <> " (...) where")
+  keyword "where"
+  pure (\s -> Header s n items)
 
 importDecl :: Parser Import
 importDecl = withSpan $ do
   keyword "import"
-  n     <- Name <$> conId
-  items <- option [] (keyword "hiding" *> punct '(' *> sepBy item (punct ',') <* punct ')')
-  pure (\s -> Import s n items)
+  n     <- moduleId
+  alias <- optional (keyword "as" *> conId)
+  items <- Hiding <$> (keyword "hiding" *> entities) <|> Openly <$> option [] entities
+  pure (\s -> Import s n alias items)
+
+moduleId :: Parser Text
+moduleId = conId <* (void (lexeme (MP.single '.')) *> fail "the name of a module is a single word" <|> pass)
+
+entities :: Parser [Entity]
+entities = punct '(' *> sepBy (withSpan (valueE <|> conE)) (punct ',') <* punct ')'
   where
-    item = withSpan (valueItem <|> conItem)
-    valueItem = do
-      n <- varName <|> Name <$> (punct '(' *> conSym <* punct ')')
-      pure (\s -> ImportItem s n False)
-    conItem = do
+    valueE = do
+      n <- varName <|> Name <$> try (punct '(' *> conSym <* punct ')')
+      pure (\s -> Entity s n False)
+    conE = do
       n        <- Name <$> conId
       withCons <- option False (True <$ (punct '(' *> reservedOp ".." <* punct ')'))
-      pure (\s -> ImportItem s n withCons)
+      pure (\s -> Entity s n withCons)
 
 topDecl :: Parser Decl
 topDecl = dataDecl <|> typeDecl <|> localDecl
@@ -219,7 +251,7 @@ atype :: Parser Type
 atype = withSpan (MP.choice [var, con, parens, listT, row]) <?> "type"
   where
     var    = flip TVar . Name <$> varId
-    con    = flip TCon . Name <$> conId
+    con    = flip TCon <$> qualified conId
     listT  = flip TList <$> (punct '[' *> typeP <* punct ']')
     row    = punct '{' *> (closed <|> labels)
     closed = (\s -> TRow s [] Nothing) <$ punct '}'
@@ -246,7 +278,7 @@ pat = withSpan $ do
     _  -> \s -> POpSeq s (OpOperand p0 : concatMap (\(o, p) -> [o, OpOperand p]) rest)
   where
     conOp = withSpan $ do
-      n <- Name <$> (conSym <|> backtick conId)
+      n <- qualified conSym <|> backtick (qualified conId)
       pure (\s -> OpOperator s n)
 
 -- | A constructor applied to arguments, or an atomic pattern.
@@ -254,7 +286,7 @@ conAppPat :: Parser Pat
 conAppPat = conApp <|> apat
   where
     conApp = withSpan $ do
-      n    <- Name <$> conId
+      n    <- qualified conId
       args <- many apat
       pure (\s -> PCon s n args)
 
@@ -264,7 +296,7 @@ apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
   where
     wild   = PWild <$ keyword "_"
     var    = flip PVar . Name <$> varId
-    con    = (\n s -> PCon s (Name n) []) <$> conId
+    con    = (\n s -> PCon s n []) <$> qualified conId
     lit    = flip PLit <$> literal
     listP  = flip PList <$> (punct '[' *> sepBy pat (punct ',') <* punct ']')
     parens = do
@@ -303,7 +335,7 @@ opExpr ann = withSpan $ do
       pure (maybe [] pure neg <> [OpOperand e])
     minus = lexeme (try (MP.single '-' <* MP.notFollowedBy (MP.satisfy isSymbolChar)))
     operatorItem = withSpan $ do
-      n <- Name <$> (varSym <|> conSym <|> backtick (varId <|> conId))
+      n <- qualified varSym <|> qualified conSym <|> backtick (qualified varId <|> qualified conId)
       pure (\s -> OpOperator s n)
 
 lexp :: Parser Type -> Parser Expr
@@ -394,8 +426,8 @@ fexp = do
 aexp :: Parser Expr
 aexp = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
   where
-    var  = flip EVar . Name <$> varId
-    con  = flip ECon . Name <$> conId
+    var  = flip EVar <$> qualified varId
+    con  = flip ECon <$> qualified conId
     lit  = flip ELit <$> literal
     listE = flip EList <$> (punct '[' *> sepBy expr (punct ',') <* punct ']')
     parens = do
@@ -403,7 +435,7 @@ aexp = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
       opRef <|> tupleOrParens
     -- (+), (::), (-): an operator used as a value
     opRef = try $ do
-      n <- Name <$> (varSym <|> conSym)
+      n <- qualified varSym <|> qualified conSym
       punct ')'
       pure (\s -> if isConName n then ECon s n else EVar s n)
     tupleOrParens = do

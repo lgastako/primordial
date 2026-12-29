@@ -31,11 +31,13 @@ library
       Primordial.Codegen.Wasm
       Primordial.Compile
       Primordial.Host
+      Primordial.Join
       Primordial.Prelude
       Primordial.Syntax
       Primordial.Syntax.AST
       Primordial.Syntax.Builtins
       Primordial.Syntax.Deps
+      Primordial.Syntax.Files
       Primordial.Syntax.Fixity
       Primordial.Syntax.Lexer
       Primordial.Syntax.Parser
@@ -110,6 +112,7 @@ test-suite primordial-test
       Primordial.ForkSpec
       Primordial.HandlerSpec
       Primordial.LazinessSpec
+      Primordial.ModulesSpec
       Primordial.ResolveSpec
       Primordial.Run
       Primordial.SwapSpec

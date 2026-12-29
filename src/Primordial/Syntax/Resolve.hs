@@ -4,36 +4,52 @@
 
 -- | Name resolution: which definition each name of a module stands for.
 --
--- A module's own top-level definitions and those it imports become 'Global'
+-- A module's own top-level definitions and those of other modules become 'Global'
 -- names, which say what module they come from, so definitions with the same
 -- name in different modules can't be confused by anything after this pass.
 -- These stay a plain 'Name':
 --
 -- * local variables and type variables, which shadow everything else;
--- * what is built in ("Primordial.Syntax.Builtins");
--- * names that aren't in scope. The scope check reports them, given the scope
---   of what was imported ('scopeOf').
+-- * built-in types and constructors ("Primordial.Syntax.Builtins"), while the
+--   built-in values count as the prelude's.
 --
--- A name that a module both defines and imports is ambiguous, which is an
--- error where it is used. The module can hide the imported one.
+-- A name that isn't in scope becomes one of a definition that this module doesn't
+-- have, which the scope check reports, given the scope of what was imported ('scopeOf').
+--
+-- What is in scope is kept by the way it is written: an import of @Shapes@ gives
+-- the names @Shapes.area@ and, if its list says so, @area@. If the latter can stand
+-- for several definitions it is ambiguous, which is an error where it is used.
 module Primordial.Syntax.Resolve
   ( Exports(..)
-  , applyImports
+  , InScope(..)
   , builtinExports
+  , called
+  , definitionsOf
   , exportsOf
+  , importCycles
+  , imported
+  , onlyPrelude
+  , openly
   , overriding
   , resolveNames
   , scopeOf
-  , without
+  , withoutPrims
   ) where
 
 import Primordial.Prelude
 
+import Data.List ( partition )
+
 import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
+import qualified Data.Text       as T
 
 import Primordial.Syntax.AST
-import Primordial.Syntax.Deps   ( declBinders
+import Primordial.Syntax.Builtins ( builtinValue
+                                  , onlyForPrelude
+                                  )
+import Primordial.Syntax.Deps   ( components
+                                , declBinders
                                 , patBinders
                                 )
 import Primordial.Syntax.Fixity ( FixityEnv
@@ -42,28 +58,35 @@ import Primordial.Syntax.Fixity ( FixityEnv
 import Primordial.Syntax.Scope  ( Scope(..)
                                 , ScopeError( ScopeError )
                                 , builtinScope
+                                , errorSpan
                                 )
+
+-- * Exports
 
 -- | What a module offers to others, by the names it is written with.
 data Exports = Exports
   { exValues   :: Map Name Name
   , exCons     :: Map Name (Name, Int)    -- ^ with the number of fields
-  , exTypes    :: Map Name (Name, [Name]) -- ^ with the constructors
+  , exTypes    :: Map Name (Name, [Name]) -- ^ with the constructors, if they are offered too
   , exFixities :: FixityEnv
   } deriving (Eq, Show)
 
 builtinExports :: Exports
 builtinExports = Exports
-  { exValues   = Map.fromSet identity (valueNames builtinScope)
+  { exValues   = Map.fromSet builtinValue (valueNames builtinScope)
   , exCons     = Map.mapWithKey (,) (conArities builtinScope)
   , exTypes    = Map.fromSet (\n -> (n, [ c | n == Name "Bool", c <- [Name "False", Name "True"] ]))
                    (typeNames builtinScope)
   , exFixities = defaultFixities
   }
 
+-- | What programs get of the prelude's names: not what is only for the prelude.
+withoutPrims :: Exports -> Exports
+withoutPrims ex = ex { exValues = Map.filterWithKey (\n _ -> not (onlyForPrelude n)) (exValues ex) }
+
 -- | Everything a module defines at top level.
-exportsOf :: Text -> Module -> Exports
-exportsOf self (Module _ ds) = Exports
+definitionsOf :: Module -> Exports
+definitionsOf m = Exports
   { exValues   = Map.fromList [ (n, global n) | DFun _ n _ <- ds ]
   , exCons     = Map.fromList
       [ (c, (global c, length ts)) | DData _ _ _ cons <- ds, ConDecl _ c ts <- cons ]
@@ -73,50 +96,152 @@ exportsOf self (Module _ ds) = Exports
   , exFixities = Map.fromList [ (n, f) | DFixity _ f ns <- ds, n <- ns ]
   }
   where
-    global = Global self . unName
+    ds     = moduleDecls m
+    global = Global (nameOfModule m) . unName
+
+-- | What a module exports: what its header lists, or everything if it has none.
+exportsOf :: Module -> ([ScopeError], Exports)
+exportsOf m = case moduleHeader m of
+  Nothing              -> ([], own)
+  Just (Header _ _ es) -> (concatMap unknown es, foldr (overriding . select own) nothing es)
+  where
+    own = definitionsOf m
+    unknown (Entity s n withCons)
+      | known own n withCons   = []
+      | Map.member n (exCons own) =
+          [ScopeError s ("'" <> unName n <> "' is a constructor; list its type, with all constructors: T(..)")]
+      | otherwise = [ScopeError s ("this module doesn't define '" <> unName n <> "', so it can't export it")]
+
+nothing :: Exports
+nothing = Exports Map.empty Map.empty Map.empty Map.empty
+
+-- | Whether an entry of a list stands for something. Constructors only come with
+-- their types.
+known :: Exports -> Name -> Bool -> Bool
+known ex n withCons = Map.member n (exTypes ex) || (not withCons && Map.member n (exValues ex))
+
+-- | The part of some exports that an entry of a list stands for: @T@ is just the type.
+select :: Exports -> Entity -> Exports
+select ex (Entity _ n withCons) = Exports
+  { exValues   = only (exValues ex)
+  , exCons     = exCons ex `Map.restrictKeys` cons
+  , exTypes    = (if withCons then identity else (<&> \(t, _) -> (t, []))) (only (exTypes ex))
+  , exFixities = exFixities ex `Map.restrictKeys` (if Map.member n (exValues ex) then Set.insert n cons else cons)
+  }
+  where
+    cons = if withCons then Set.fromList (foldMap snd (Map.lookup n (exTypes ex))) else Set.empty
+    only :: Map Name a -> Map Name a
+    only names = names `Map.restrictKeys` Set.singleton n
 
 -- | The first exports, and those of the second with other names.
 overriding :: Exports -> Exports -> Exports
 overriding a b = Exports
-  { exValues   = Map.union (exValues a) (exValues b')
-  , exCons     = Map.union (exCons a) (exCons b')
-  , exTypes    = Map.union (exTypes a) (exTypes b')
-  , exFixities = Map.union (exFixities a) (exFixities b')
+  { exValues   = Map.union (exValues a) (exValues b)
+  , exCons     = Map.union (exCons a) (exCons b)
+  , exTypes    = Map.unionWith (\(t, cs1) (_, cs2) -> (t, if null cs1 then cs2 else cs1)) (exTypes a) (exTypes b)
+  , exFixities = Map.union (exFixities a) (exFixities b `Map.withoutKeys` defined)
   }
   where
-    b' = b `without` a
+    defined = Set.union (Map.keysSet (exValues a)) (Map.keysSet (exCons a))
 
--- | The first exports, except for names that the second have too.
-without :: Exports -> Exports -> Exports
-without b a = Exports
-  { exValues   = exValues b `Map.difference` exValues a
-  , exCons     = exCons b `Map.difference` exCons a
-  , exTypes    = exTypes b `Map.difference` exTypes a
-  , exFixities = exFixities b `Map.difference` exValues a `Map.difference` exCons a
+-- * Imports
+
+-- | What can be written in a module without defining it there. The keys are the
+-- names as they are written, and each has everything it could stand for.
+data InScope = InScope
+  { inValues   :: Map Name (Set Name)
+  , inCons     :: Map Name (Map Name Int)  -- ^ with the numbers of fields
+  , inTypes    :: Map Name (Set Name)
+  , inFixities :: FixityEnv
+  , inModules  :: Map Text Text            -- ^ what modules are called here, and which they are
+  } deriving (Eq, Show)
+
+instance Semigroup InScope where
+  a <> b = InScope
+    { inValues   = Map.unionWith Set.union (inValues a) (inValues b)
+    , inCons     = Map.unionWith Map.union (inCons a) (inCons b)
+    , inTypes    = Map.unionWith Set.union (inTypes a) (inTypes b)
+    , inFixities = Map.union (inFixities a) (inFixities b)
+    , inModules  = Map.union (inModules a) (inModules b)
+    }
+
+instance Monoid InScope where
+  mempty = InScope Map.empty Map.empty Map.empty Map.empty Map.empty
+
+-- | Exports under their own names.
+openly :: Exports -> InScope
+openly = writtenAs identity
+
+writtenAs :: (Name -> Name) -> Exports -> InScope
+writtenAs f ex = InScope
+  { inValues   = Set.singleton <$> Map.mapKeys f (exValues ex)
+  , inCons     = uncurry Map.singleton <$> Map.mapKeys f (exCons ex)
+  , inTypes    = Set.singleton . fst <$> Map.mapKeys f (exTypes ex)
+  , inFixities = Map.mapKeys f (exFixities ex)
+  , inModules  = Map.empty
   }
 
--- | The scope that imports give a module.
-scopeOf :: Exports -> Scope
-scopeOf ex = Scope
-  { valueNames = Set.fromList (Map.elems (exValues ex))
-  , conArities = Map.fromList (Map.elems (exCons ex))
-  , typeNames  = Set.fromList (map fst (Map.elems (exTypes ex)))
-  }
+-- | A module as something that names can be qualified with.
+called :: Text -> Text -> Exports -> InScope
+called alias m ex = (writtenAs (Qualified alias . unName) ex) { inModules = Map.singleton alias m }
 
--- | What is left of the prelude's exports after a module's imports. The
--- prelude is always imported; an import can only hide some of it.
-applyImports :: Exports -> [Import] -> ([ScopeError], Exports)
-applyImports prelude = foldl' apply ([], prelude)
+-- | What every module has without an import: all of the prelude, given its exports.
+onlyPrelude :: Exports -> InScope
+onlyPrelude prelude = openly prelude <> called preludeModule preludeModule prelude
+
+-- | What a module's imports give it, given the exports of the prelude and of the
+-- other modules. The prelude is always imported openly, and an import can only hide
+-- some of that; its names with @Prelude@ in front are never hidden.
+imported :: Exports -> Map Text Exports -> [Import] -> ([ScopeError], InScope)
+imported prelude modules is = (errors, openly visible <> called preludeModule preludeModule prelude <> others)
   where
-    apply (errs, ex) (Import s n items)
-      | n /= Name preludeModule =
-          (errs <> [ScopeError s ("there is no module '" <> unName n <> "'")], ex)
-      | otherwise = (errs <> concatMap missing items, foldl' hide ex items)
-    known n = Map.member n (exValues prelude) || Map.member n (exCons prelude)
-      || Map.member n (exTypes prelude)
-    missing (ImportItem s n _) =
-      [ ScopeError s ("the prelude has no '" <> unName n <> "' to hide") | not (known n) ]
-    hide ex (ImportItem _ n withCons) =
+    (preludes, rest) = partition (\(Import _ n _ _) -> n == preludeModule) is
+
+    visible = foldl' hide prelude [ e | Import _ _ _ (Hiding es) <- preludes, e <- es ]
+    others  = fold $
+      [ called alias preludeModule prelude | Import _ _ (Just alias) _ <- preludes ] <>
+      [ called (fromMaybe n alias) n ex <> foldMap (openly . select ex) (listed items)
+      | Import _ n alias items <- rest
+      , Just ex <- [Map.lookup n modules]
+      ]
+    listed = \case
+      Openly es -> es
+      Hiding _  -> []
+
+    errors = concatMap problems is <> aliasErrors (Map.singleton preludeModule preludeModule) is
+
+    problems (Import s n _ items)
+      | n == preludeModule = case items of
+          Openly []      -> []
+          Openly _       -> [ScopeError s "all of the prelude is always imported; to leave something out, write: import Prelude hiding (...)"]
+          Hiding es      ->
+            [ ScopeError s' ("the prelude has no '" <> unName e <> "' to hide")
+            | Entity s' e _ <- es
+            , Map.notMember e (exValues prelude) && Map.notMember e (exCons prelude) && Map.notMember e (exTypes prelude)
+            ]
+      | otherwise = case (Map.lookup n modules, items) of
+          (Nothing, _)            ->
+            [ScopeError s ("there is no module '" <> n <> "' (it would be in the file " <> n <> ".prim, next to the program)")]
+          (Just _, Hiding _)      ->
+            [ScopeError s ("only the prelude's names can be hidden; an import of '" <> n <> "' lists the names to use without '" <> n <> ".'")]
+          (Just ex, Openly es)    -> concatMap (notExported n ex) es
+
+    notExported m ex (Entity s n withCons)
+      | not (known ex n withCons) = [ ScopeError s $ case [ t | (t, (_, cons)) <- Map.toList (exTypes ex), n `elem` cons ] of
+          t : _ -> "'" <> unName n <> "' is a constructor; import it with its type: " <> unName t <> "(..)"
+          []    -> "the module '" <> m <> "' exports no '" <> unName n <> "'" ]
+      | withCons, Just (_, []) <- Map.lookup n (exTypes ex) =
+          [ScopeError s ("the module '" <> m <> "' exports no constructors of '" <> unName n <> "'")]
+      | otherwise = []
+
+    aliasErrors _ [] = []
+    aliasErrors seen (Import s n alias _ : later) = case Map.lookup short seen of
+      Just n' | n' /= n -> ScopeError s ("'" <> short <> "' already stands for the module '" <> n' <> "'") : aliasErrors seen later
+      _                 -> aliasErrors (Map.insert short n seen) later
+      where
+        short = fromMaybe n alias
+
+    hide ex (Entity _ n withCons) =
       let cons = if withCons then foldMap snd (Map.lookup n (exTypes prelude)) else []
           gone = Set.fromList (n : cons)
       in Exports
@@ -126,37 +251,94 @@ applyImports prelude = foldl' apply ([], prelude)
         , exFixities = exFixities ex `Map.withoutKeys` gone
         }
 
+-- | Modules can't import each other in a circle. One error for each circle, where
+-- the first import in it is.
+importCycles :: [Module] -> [ScopeError]
+importCycles ms = concat [ cycleError grp | (grp, True) <- components nodes ]
+  where
+    nodes = [ (m, nameOfModule m, [ n | Import _ n _ _ <- moduleImports m ]) | m <- ms ]
+    cycleError grp =
+      let names = map nameOfModule grp
+      in take 1 . sortOn (spanStart . errorSpan) $
+        [ ScopeError s $ case names of
+            [self] -> "the module '" <> self <> "' imports itself"
+            _      -> "modules can't import each other in a circle: " <> T.intercalate ", " (sort names)
+        | m <- grp
+        , Import s n _ _ <- moduleImports m
+        , n `elem` names
+        ]
+
+-- | The scope that imports give a module.
+scopeOf :: InScope -> Scope
+scopeOf names = Scope
+  { valueNames = fold (inValues names)
+  , conArities = fold (inCons names)
+  , typeNames  = fold (inTypes names)
+  }
+
 -- * The pass
 
 -- | A result, and the errors on the way to it.
 type Resolved a = ([ScopeError], a)
 
 -- | Resolve the names of a module (after fixity resolution), given what it
--- imports. An ambiguous name is reported where it is first used.
-resolveNames :: Text -> Exports -> Module -> Resolved Module
-resolveNames self imported m@(Module is ds) = first firstOfEach (Module is <$> traverse top ds)
+-- imports. An ambiguous name is reported where it is first used, and so is a
+-- qualified one that stands for nothing.
+resolveNames :: InScope -> Module -> Resolved Module
+resolveNames others m@(Module header is ds) = first firstOfEach (Module header is <$> traverse top ds)
   where
-    own = exportsOf self m
+    self  = nameOfModule m
+    names = openly (definitionsOf m) <> others
 
-    firstOfEach = Map.elems . Map.fromListWith (\_ e -> e) . map (\e@(ScopeError _ msg) -> (msg, e))
-      . sortOn (\(ScopeError s _) -> spanStart s)
+    firstOfEach = Map.elems . Map.fromListWith (\_ e -> e) . map (\e -> (messageOf e, e))
+      . sortOn (spanStart . errorSpan)
+    messageOf = \case
+      ScopeError _ msg -> msg
+      e                -> show e
 
-    choose :: (Exports -> Map Name Name) -> Span -> Name -> Resolved Name
-    choose names s n = case (Map.lookup n (names own), Map.lookup n (names imported)) of
-      (Just a, Nothing)  -> pure a
-      (Nothing, Just b)  -> pure b
-      (Nothing, Nothing) -> pure n
-      (Just a, Just _)   -> ([ambiguous s n], a)
+    choose :: (InScope -> Map Name (Set Name)) -> Span -> Name -> Resolved Name
+    choose part s n = case (foldMap Set.toList (Map.lookup n (part names)), n) of
+      ([a], _)              -> pure a
+      (a : more, _)         -> ([ScopeError s (ambiguous n (a : more))], a)
+      ([], Qualified q t)   -> ([ScopeError s (notThere q t)], n)
+      ([], Name t)          -> pure (Global self t)
+      ([], _)               -> pure n
 
-    ambiguous s n = ScopeError s $
-      "'" <> unName n <> "' is ambiguous: both this program and the prelude define it"
-        <> "\n  to use this program's, begin it with: import Prelude hiding (" <> written <> ")"
+    notThere q t = case Map.lookup q (inModules names) of
+      Just m' | m' == preludeModule -> "the prelude has no '" <> t <> "'"
+              | otherwise           -> "the module '" <> m' <> "' exports no '" <> t <> "'"
+      Nothing -> "no module is imported as '" <> q <> "'"
+        <> (if Map.member (Name q) (inCons names) then "\n  to compose functions, put spaces around the dot" else "")
+
+    ambiguous n candidates =
+      "'" <> writtenName n <> "' is ambiguous: both " <> T.intercalate " and " (map definer modules) <> " define it" <> advice
       where
-        written = if isOperatorName n then "(" <> unName n <> ")" else unName n
+        -- This module first, the prelude last.
+        modules = sortOn (\d -> (d /= self, d == preludeModule, d)) (map definedIn candidates)
+        advice
+          | preludeModule `notElem` modules =
+              "\n  leave it out of the import lists and write "
+                <> T.intercalate " or " [ q <> "." <> unName n | (q, d) <- Map.toList (inModules names), d `elem` modules ]
+          | otherwise =
+              "\n  to use " <> maybe "" owner (head modules) <> ", begin " <> (if self == mainModule then "it" else "the module")
+                <> " with: import Prelude hiding (" <> inList <> ")\n  to use the prelude's, write "
+                <> (if isOperatorName n then "(Prelude." <> unName n <> ")" else "Prelude." <> unName n)
+        inList = if isOperatorName n then "(" <> unName n <> ")" else unName n
+        definer d
+          | d == self          = here
+          | d == preludeModule = "the prelude"
+          | otherwise          = "'" <> d <> "'"
+        owner d
+          | d == self = here <> "'s"
+          | otherwise = "that of '" <> d <> "'"
+        here = if self == mainModule then "this program" else "this module"
+    definedIn = \case
+      Global d _ -> d
+      _          -> preludeModule  -- a built-in type or constructor
 
-    value    = choose exValues
-    con      = choose (map fst . exCons)
-    typeName = choose (map fst . exTypes)
+    value    = choose inValues
+    con      = choose (map Map.keysSet . inCons)
+    typeName = choose inTypes
 
     global :: Name -> Name
     global = Global self . unName
