@@ -35,7 +35,8 @@ export class Runtime {
       } catch (_) { /* no message recorded */ }
       return new Error(msg ? `runtime error: ${msg}` : `runtime error: ${e.message}`);
     }
-    if (e instanceof RangeError && /call stack/.test(e.message)) {
+    // The second is what Firefox says, in an error of a type of its own.
+    if (/call stack|too much recursion/.test(e?.message)) {
       return new Error('runtime error: stack overflow (recursion too deep)');
     }
     return e;
