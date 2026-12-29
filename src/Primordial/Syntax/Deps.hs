@@ -23,6 +23,7 @@ module Primordial.Syntax.Deps
   , freeVars
   , patBinders
   , signatures
+  , typeCons
   ) where
 
 import Primordial.Prelude
@@ -93,6 +94,19 @@ patBinders = \case
   PTuple _ ps    -> concatMap patBinders ps
   PList _ ps     -> concatMap patBinders ps
   POpSeq _ _     -> unresolved "pattern operator sequence"
+
+-- * Types
+
+-- | The type constructors in a type, those of effects included.
+typeCons :: Type -> [Name]
+typeCons = \case
+  TVar _ _    -> []
+  TCon _ n    -> [n]
+  TApp _ f x  -> typeCons f <> typeCons x
+  TFun _ a b  -> typeCons a <> typeCons b
+  TTuple _ ts -> concatMap typeCons ts
+  TList _ t   -> typeCons t
+  TRow _ ls _ -> concatMap typeCons ls
 
 -- * Free variables
 

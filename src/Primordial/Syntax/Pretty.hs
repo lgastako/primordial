@@ -92,14 +92,17 @@ prettyDecl = \case
   DFun _ n clauses ->
     vsep (map (prettyClause n) clauses)
   DData _ n vs cons ->
-    hsep ("data" : prettyName n : map prettyName vs) <> case cons of
+    hsep ("data" : prettyName n : map prettyParam vs) <> case cons of
       [] -> mempty
       _  -> " =" <+> concatWith (\a b -> a <+> "|" <+> b) (map prettyCon cons)
   DType _ n vs t ->
-    hsep ("type" : prettyName n : map prettyName vs) <+> "=" <+> prettyType t
+    hsep ("type" : prettyName n : map prettyParam vs) <+> "=" <+> prettyType t
   DFixity _ (OpFixity assoc prec) ns ->
     assocKeyword assoc <+> pretty prec <+> hsep (punctuate comma (map prettyOpName ns))
   where
+    prettyParam = \case
+      AnyParam v -> prettyName v
+      RowParam v -> braces (prettyName v)
     prettyCon (ConDecl _ n [l, r])
       | isOperatorName n = prettyTypeAt 1 l <+> prettyName n <+> prettyTypeAt 1 r
     prettyCon (ConDecl _ n ts) = hsep (prettyName n : map (prettyTypeAt 2) ts)

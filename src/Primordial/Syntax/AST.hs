@@ -50,7 +50,9 @@ module Primordial.Syntax.AST
   , Pat(..)
   , Rhs(..)
   , Type(..)
+  , TypeParam(..)
   , nameOfModule
+  , paramName
     -- * Spans of nodes
   , declSpan
   , exprSpan
@@ -229,14 +231,25 @@ data Assoc
 data OpFixity = OpFixity Assoc Int
   deriving (Eq, Generic, Show)
 
+-- | A parameter of a data type or synonym.
+data TypeParam
+  = AnyParam Name   -- ^ @a@: a type or a row of effects, depending on how it is used
+  | RowParam Name   -- ^ @{r}@: a row of effects
+  deriving (Eq, Generic, Show)
+
+paramName :: TypeParam -> Name
+paramName = \case
+  AnyParam n -> n
+  RowParam n -> n
+
 data ConDecl = ConDecl Span Name [Type]
   deriving (Eq, Generic, Show)
 
 data Decl
   = DSig Span [Name] Type                 -- ^ @f, g : t@
   | DFun Span Name [Clause]               -- ^ all adjacent equations for one name
-  | DData Span Name [Name] [ConDecl]      -- ^ @data T a = C a | D@
-  | DType Span Name [Name] Type           -- ^ @type T a = t@
+  | DData Span Name [TypeParam] [ConDecl] -- ^ @data T a = C a | D@
+  | DType Span Name [TypeParam] Type      -- ^ @type T a = t@
   | DFixity Span OpFixity [Name]          -- ^ @infixl 6 +, -@
   deriving (Eq, Generic, Show)
 

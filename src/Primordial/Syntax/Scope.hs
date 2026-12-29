@@ -57,6 +57,7 @@ import Primordial.Syntax.Files ( Files
 import Primordial.Syntax.Deps ( components
                               , declBinders
                               , patBinders
+                             , typeCons
                               )
 
 -- | What is in scope: value names (variables and operators), data
@@ -123,10 +124,10 @@ renderScopeErrors files = T.concat . map (\e -> renderError files (errorSpan e) 
 -- scope and the declaration's own type variables.
 checkTypeDecl :: Scope -> Decl -> [ScopeError]
 checkTypeDecl scope = \case
-  DData s _ vs condecls ->
+  DData s _ ps condecls -> let vs = map paramName ps in
     distinctVars s vs
       <> concat [ checkType scope (Just (Set.fromList vs)) t | ConDecl _ _ ts <- condecls, t <- ts ]
-  DType s _ vs t ->
+  DType s _ ps t -> let vs = map paramName ps in
     distinctVars s vs <> checkType scope (Just (Set.fromList vs)) t
   _ -> []
 
@@ -286,16 +287,6 @@ checkType scope tvars = go
       TTuple _ ts -> concatMap go ts
       TList _ t   -> go t
       TRow _ ls r -> concatMap go (ls <> toList r)
-
-typeCons :: Type -> [Name]
-typeCons = \case
-  TVar _ _    -> []
-  TCon _ n    -> [n]
-  TApp _ f x  -> typeCons f <> typeCons x
-  TFun _ a b  -> typeCons a <> typeCons b
-  TTuple _ ts -> concatMap typeCons ts
-  TList _ t   -> typeCons t
-  TRow _ ls _ -> concatMap typeCons ls
 
 -- * Helpers
 

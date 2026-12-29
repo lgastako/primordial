@@ -203,7 +203,7 @@ topDecl :: Gen Decl
 topDecl = frequency
   [ (4, localDecl)
   , (1, genData)
-  , (1, DType noSpan <$> name conIds <*> upTo 2 (name varIds) <*> smaller genType)
+  , (1, DType noSpan <$> name conIds <*> upTo 2 genParam <*> smaller genType)
   ]
 
 genFun :: Gen Decl
@@ -221,10 +221,13 @@ genFixity = do
   ops   <- choose (1, 2) >>= \k -> vectorOf k (anyOp name)
   pure (DFixity noSpan (OpFixity assoc prec) ops)
 
+genParam :: Gen TypeParam
+genParam = frequency [(3, pure AnyParam), (1, pure RowParam)] <*> name varIds
+
 genData :: Gen Decl
 genData = DData noSpan
   <$> name conIds
-  <*> upTo 2 (name varIds)
+  <*> upTo 2 genParam
   <*> upTo 3 (oneof [prefixCon, infixCon])
   where
     prefixCon = ConDecl noSpan <$> name conIds <*> upTo 2 (smaller genType)

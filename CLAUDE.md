@@ -589,6 +589,7 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 | `Primordial.Typecheck`         | `typeCheck`, `renderTypeErrors`                               |
 | `Primordial.Typecheck.Types`   | `Ty`, `Scheme`, and rendering                                 |
 | `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
+| `Primordial.Typecheck.Kinds`   | Which parameters and variables of types are rows of effects   |
 | `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
 | `Primordial.Typecheck.Exhaustive` | The exhaustiveness pass, separate from inference            |
 
@@ -625,8 +626,12 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
     signature or from the function that a lambda is passed to (`expectParams`).
   - If the effects of a value get mixed up with its user's anyway, a signature with closed rows
     on the function that takes the value fixes it.
-- **No kinds yet.** A row can only be written as an argument of a type, but nothing checks that the
-  parameter is meant for one (`Maybe {Llm}` is accepted). Type constructors must be applied to exactly as many arguments
+- **Two kinds, types and rows** (`Kinds`). The kinds of a declaration's parameters are inferred from it and
+  those it refers to, never from how it is used elsewhere: a parameter is a row if it is the rest of a row, or is
+  passed on as one. If nothing says so it is a type, so a row that is phantom has to be marked, in braces:
+  `data Eff {r} a = ...`. `Eff` and `Op` are the only ones in the prelude that need it. The kind of a variable in a
+  signature follows from its places in it. Unification knows nothing of kinds.
+- **No kinds of functions.** Type constructors must be applied to exactly as many arguments
   as they declare (so `Maybe` unapplied is an error, and so is passing `Maybe` to
   a higher-kinded parameter). Type synonyms must be fully applied and are expanded
   during conversion.

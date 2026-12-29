@@ -47,6 +47,7 @@ library
       Primordial.Typecheck
       Primordial.Typecheck.Exhaustive
       Primordial.Typecheck.Infer
+      Primordial.Typecheck.Kinds
       Primordial.Typecheck.Monad
       Primordial.Typecheck.Types
       Primordial.Wasm.Encode

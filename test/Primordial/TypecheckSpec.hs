@@ -260,6 +260,50 @@ spec_typecheck = do
       failsWith "SCOPE ERROR: type not in scope: 'C'" (rows "f : Eff {C} ()\nf = f\n") `shouldBe` True
       failsWith "PARSE ERROR" (rows "f : Eff {a} ()\nf = f\n") `shouldBe` True
 
+  describe "kinds" $ do
+    let accepts src = typeIn "main" (rows (src <> "main = 1\n")) `shouldBe` Right "Int"
+        rejects why src = (why, failsWith why (rows src)) `shouldBe` (why, True)
+    it "rejects a row where a type belongs" $ do
+      rejects "'Maybe' takes a type here, not a row of effects" "data Maybe a = No | Yes a\nf : Maybe {A} -> Int\nf _ = 1\n"
+      rejects "'Eff' takes a type here" "f : Eff {A} {B}\nf = f\n"
+      rejects "'Both' is a row of effects, which can only be the argument" "type Both = {A, B}\nf : Both\nf = f\n"
+      rejects "'Both' is a row of effects" "type Both = {A, B}\nf : [Both] -> Int\nf _ = 1\n"
+      rejects "'Both' is a row of effects" "type Both = {A, B}\ndata T = T Both\n"
+      rejects "a row of effects can only be the argument" "f = (1 : {A})\n"
+    it "rejects a type where a row belongs, and says what may have been meant" $ do
+      rejects "'Eff' takes a row of effects here, not a type; did you mean {A}?" "f : Eff A ()\nf = f\n"
+      rejects "'Eff' takes a row of effects here, not a type, as in {Console}" "f : Eff Int ()\nf = f\n"
+      rejects "'Eff' takes a row of effects here" "f : Eff (A, B) ()\nf = f\n"
+    it "rejects a variable that is used as both" $ do
+      rejects "'a' can't be a type here, because it is a row" "f : Eff a a\nf = f\n"
+      rejects "'r' can't be a type here" "f : r -> Eff {A | r} ()\nf = f\n"
+      rejects "'r' can't be a type here" "data T r = T r (Eff r ())\n"
+      rejects "'r' can't be a type here" "data T {r} = T r\n"
+      rejects "'r' can't be a type here" "type T {r} = [r]\n"
+    it "infers which parameters are rows" $ do
+      let isRowIn d t = accepts (d <> "f : " <> t <> " -> Int\nf _ = 1\n")
+          isTypeIn d t = rejects "'T' takes a type here" (d <> "f : " <> t <> " -> Int\nf _ = 1\n")
+      isRowIn "data T r a = T (Eff r a)\n" "T {A} Int"
+      isRowIn "data T r = T (Eff {A | r} ())\n" "T {B}"
+      isRowIn "type T r = Int -> Eff r ()\n" "T {A}"
+      isRowIn "type T r = U r\ndata U r = U (S r)\ntype S r = Eff r Int\n" "T {A}"
+      isRowIn "type Same {r} = r\n" "Eff (Same {A}) ()"
+      -- Declarations that refer to each other, whichever comes first.
+      isRowIn "data T r = T (U r) | End\ndata U r = U (T r) (Eff r ())\n" "(T {A}, U {A})"
+      isRowIn "data T r = T (T {A}) | End\n" "T {B}"
+      isRowIn "data T r = T (U r)\ndata U r = U (T {A}) | End\n" "(T {B}, U {B})"
+      -- Nothing says so, and uses elsewhere don't count.
+      isTypeIn "data T r = T\n" "T {A}"
+      isRowIn "data T {r} = T\n" "T {A}"
+      rejects "'T' takes a type here, not a row of effects\n(if this parameter is meant for a row, mark it where the type is declared: data T {r} = ...)"
+        "data T r = T\ndata U = U (T {A})\n"
+    it "reports a mistake in a synonym once, however often it is used" $
+      length (typeCheckMessages (rows "type T = Eff A ()\nf : T -> T\nf x = x\ng : T\ng = g\n")) `shouldBe` 1
+    it "still allows a variable for a type constructor" $
+      typeIn "g" "f : m a -> Int\nf _ = 1\ng = f [1]\n" `shouldBe` Right "Int"
+    it "rejects arguments of a synonym that takes none" $
+      rejects "type 'T' takes 0 arguments, but is given 1" "type T = Int\nf : T Int\nf = f\n"
+
   describe "type errors" $ do
     it "reports a mismatched argument at the argument" $
       case typeCheckMessages "f = 1 + 'c'\n" of
@@ -309,7 +353,7 @@ rows :: Text -> Text
 rows src = T.unlines
   [ "data A"
   , "data B"
-  , "data Eff r a = Done a | Perform Int (Int -> Eff r a)"
+  , "data Eff {r} a = Done a | Perform Int (Int -> Eff r a)"
   , "done : a -> Eff r a"
   , "done x = Done x"
   , "bind : Eff r a -> (a -> Eff r b) -> Eff r b"

@@ -353,7 +353,8 @@ data Wire
 
 -- The type of an Eff also says which effects it may have, as a row of the interfaces
 -- whose endpoints it may use: Eff {Llm, Console} a. A function that allows any effects
--- has a variable for them: Eff r a, or Eff {Llm | r} a for a model and any others. Using an
+-- has a variable for them: Eff r a, or Eff {Llm | r} a for a model and any others. ({r} in the
+-- declaration says that r is a row, because nothing else in it does.) Using an
 -- endpoint is an effect; asking for one (resolve) or waiting for a task is not. A
 -- computation can be used wherever at least its effects are allowed.
 --
@@ -367,7 +368,7 @@ data Wire
 -- What follows comes first in both, because comparing functions stops the program. If == or <
 -- could look at the request, code that is given an Eff could find out the tokens in it by
 -- comparing it with others, although the constructors are private.
-data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
+data Eff {r} a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
 
 pure : a -> Eff r a
 pure x = Done x
@@ -473,7 +474,7 @@ objectCodec (ObjectFields encode decode) = Codec (\x -> WObj (encode x)) decode
 -- host, nor take one apart, because the codecs would show them the tokens in a request; for
 -- operations of their own they have ownOp (in Handlers).
 
-data Op r req res = Op String (Codec req) (Codec res)
+data Op {r} req res = Op String (Codec req) (Codec res)
 
 -- Why there is no response: the host refused the request, or carrying it out failed.
 data OpError = OpError String

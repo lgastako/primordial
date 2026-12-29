@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## Unreleased
 
+- **Changed:** a row of effects is only accepted where one belongs, and a type only where a type does. So
+  `Maybe {Llm}`, `Eff Int ()`, `Eff Llm ()` and `f : Powers` are errors. Whether a parameter of a type is a
+  row is inferred from its declaration; if nothing in it says so, it has to be marked: `data Tag {r} = Tag`.
+- **Fixed:** a mistake in a type synonym was reported again for every use of it.
 - **Fixed:** a handler for `tuiDrawOp` saw `StyledLines` as `Lines` if none of the lines was dim.
 - Stored versions of a program that were compiled for another version of the host are noticed, and compiled
   again from their source before they run. **Changed:** if the source no longer compiles, the version is

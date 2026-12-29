@@ -61,18 +61,20 @@ import Primordial.Syntax.AST   ( Name( Name )
                                , Type
                                , unName
                                )
+import Primordial.Typecheck.Kinds ( KindSig )
 import Primordial.Typecheck.Types
 
 -- | A problem found by the type checker, where it was found.
 data TypeError = TypeError Span Text
-  deriving (Eq, Show)
+  deriving (Eq, Ord, Show)
 
 -- | What a type name stands for.
 data TypeInfo
-  = DataType [Bool]
+  = DataType KindSig [Bool]
     -- ^ an algebraic or primitive type; for each parameter, whether the type is
     -- covariant in it (see 'openFor')
-  | Synonym [Name] Type    -- ^ @type T a b = ...@, expanded wherever it is used
+  | Synonym KindSig [Name] Type
+    -- ^ @type T a b = ...@, expanded wherever it is used
   deriving (Eq, Show)
 
 -- | What the checker knows about a data constructor.
@@ -295,8 +297,8 @@ covariance = \case
   TyCon (Name "->") -> pure [False, True]
   TyCon (Name n) | "(" `T.isPrefixOf` n -> pure (repeat True)
   TyCon n -> asks (Map.lookup n . (^. #envTypes)) <&> \case
-    Just (DataType flags) -> flags
-    _                     -> []
+    Just (DataType _ flags) -> flags
+    _                       -> []
   _ -> pure []
 
 -- * Unification

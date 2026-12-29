@@ -48,7 +48,8 @@ typeCheck m = case runInfer (inferModule m) of
   (Right _, errs)       -> Left (sorted errs)
   (Left e, errs)        -> Left (sorted (errs <> [e]))
   where
-    sorted = sortOn (\(TypeError s _) -> spanStart s)
+    -- A mistake in a type synonym is found again wherever the synonym is used.
+    sorted = sortOn (\(TypeError s _) -> spanStart s) . ordNub
 
 -- | One error per entry, like a compiler: @file:line:col: error:@.
 renderTypeErrors :: Files -> [TypeError] -> Text

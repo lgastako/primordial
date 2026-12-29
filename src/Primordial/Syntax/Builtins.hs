@@ -32,6 +32,7 @@ import Primordial.Syntax.AST ( ConDecl( ConDecl )
                              , Decl( DData )
                              , Name( Global, Name )
                              , Type( TCon, TFun, TList, TVar )
+                             , TypeParam( AnyParam )
                              , noSpan
                              , preludeModule
                              , unName
@@ -50,7 +51,7 @@ builtinDataDecls =
       [ ConDecl noSpan (Name "False") []
       , ConDecl noSpan (Name "True") []
       ]
-  , DData noSpan (Name "[]") [Name "a"]
+  , DData noSpan (Name "[]") [AnyParam (Name "a")]
       [ ConDecl noSpan (Name "[]") []
       , ConDecl noSpan (Name "::") [var "a", TList noSpan (var "a")]
       ]

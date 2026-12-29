@@ -40,6 +40,12 @@ import Primordial.Syntax.Builtins ( builtinDataDecls
 import Primordial.Syntax.Deps     ( BindGroup( BindGroup )
                                   , bindingGroups
                                   )
+import Primordial.Typecheck.Kinds ( Kind( KRow, KType )
+                                  , KindSig( KindSig )
+                                  , inferKinds
+                                  , rowVars
+                                  , spine
+                                  )
 import Primordial.Typecheck.Monad
 import Primordial.Typecheck.Types
 
@@ -55,7 +61,7 @@ inferModule (Module _ _ ds) = do
 -- | The environment of the built-in types, constructors and values.
 builtinEnv :: Infer Env
 builtinEnv = do
-  let prims = Env Map.empty (Map.fromList [ (n, DataType []) | n <- builtinPrimTypes ]) Map.empty
+  let prims = Env Map.empty (Map.fromList [ (n, DataType (KindSig [] KType) []) | n <- builtinPrimTypes ]) Map.empty
   env <- extendDecls prims builtinDataDecls
   local (const env) $ do
     vals <- for builtinSigs $ \(n, t) -> (,) n <$> schemeOfType t
@@ -70,17 +76,21 @@ builtinEnv = do
 extendDecls :: Env -> [Decl] -> Infer Env
 extendDecls env ds = do
   let env1 = env & #envTypes %~ Map.union (Map.fromList
-        [ (n, DataType (covariant n vs)) | DData _ n vs _ <- ds ]
-        <> Map.fromList [ (n, Synonym vs t) | DType _ n vs t <- ds ])
+        [ (n, DataType (kindSig n ps) (covariant n ps)) | DData _ n ps _ <- ds ]
+        <> Map.fromList [ (n, Synonym (kindSig n ps) (map paramName ps) t) | DType _ n ps t <- ds ])
   cons <- local (const env1) $ do
     traverse_ checkSynonym ds
     concat <$> traverse dataCons ds
   pure (env1 & #envCons %~ Map.union (Map.fromList cons))
   where
     variances = covariance (env ^. #envTypes) ds
-    covariant n vs = Map.findWithDefault (map (const False) vs) n variances
+    covariant n ps = Map.findWithDefault (map (const False) ps) n variances
+    kinds = inferKinds (Map.map kindsOf (env ^. #envTypes)) ds
+    kindSig n ps = Map.findWithDefault (KindSig (map (const KType) ps) KType) n kinds
     checkSynonym = \case
-      DType _ _ vs t -> void . recording $ toTyOrRow (boundVars vs) t
+      DType _ n ps t -> void . recording $ do
+        vars <- declVars n ps
+        toTyOrRow vars t
       _              -> pass
 
 -- | For the types that are declared, whether each is covariant in each of its
@@ -89,8 +99,8 @@ extendDecls env ds = do
 covariance :: Map Name TypeInfo -> [Decl] -> Map Name [Bool]
 covariance known ds = go (Map.fromList [ (n, map (const True) vs) | (n, vs, _) <- types' ])
   where
-    types' = [ (n, vs, concat [ ts | ConDecl _ _ ts <- cons ]) | DData _ n vs cons <- ds ]
-          <> [ (n, vs, [t]) | DType _ n vs t <- ds ]
+    types' = [ (n, map paramName vs, concat [ ts | ConDecl _ _ ts <- cons ]) | DData _ n vs cons <- ds ]
+          <> [ (n, map paramName vs, [t]) | DType _ n vs t <- ds ]
     go acc
       | acc' == acc = acc
       | otherwise   = go acc'
@@ -114,99 +124,133 @@ covariance known ds = go (Map.fromList [ (n, map (const True) vs) | (n, vs, _) <
             [ if c then negative neg a else typeVars a | (a, c) <- zip args (params h <> repeat False) ]
         params = \case
           TCon _ n -> case (Map.lookup n acc, Map.lookup n known) of
-            (Just flags, _)                  -> flags
-            (Nothing, Just (DataType flags)) -> flags
-            _                                -> []
+            (Just flags, _)                    -> flags
+            (Nothing, Just (DataType _ flags)) -> flags
+            _                                  -> []
           _ -> []
-
--- | A type and what it is applied to.
-spine :: Type -> (Type, [Type])
-spine = go []
-  where
-    go acc = \case
-      TApp _ f x -> go (x : acc) f
-      t          -> (t, acc)
 
 dataCons :: Decl -> Infer [(Name, ConInfo)]
 dataCons = \case
-  DData _ owner vs cds -> for cds $ \(ConDecl _ c fields) -> do
-    let siblings = [ n | ConDecl _ n _ <- cds ]
+  DData _ owner ps cds -> declVars owner ps >>= \vars -> for cds $ \(ConDecl _ c fields) -> do
+    let vs       = map paramName ps
+        siblings = [ n | ConDecl _ n _ <- cds ]
         result   = foldl' TyApp (TyCon owner) (map TyBound vs)
-    scheme <- recording (traverse (toTy (boundVars vs)) fields) <&> \case
+    scheme <- recording (traverse (toTy vars) fields) <&> \case
       Just tys -> Forall vs (foldr tyFun result tys)
       Nothing  -> poison
     pure (c, ConInfo scheme (length fields) owner siblings)
   _ -> pure []
 
-boundVars :: [Name] -> Map Name Ty
-boundVars vs = Map.fromList [ (v, TyBound v) | v <- vs ]
+-- | The type variables in scope, with their kinds.
+type TypeVars = Map Name (Kind, Ty)
 
--- | Convert a surface type to a 'Ty'. The map gives the type variables in
--- scope. Type constructors must be applied to as many arguments as they
--- take (there are no kinds yet), and synonyms are expanded. A row of effects
--- can only be an argument, or what a synonym stands for.
-toTy :: Map Name Ty -> Type -> Infer Ty
-toTy vars = \case
-  TRow sp _ _ -> throwError (TypeError sp "a row of effects can only be the argument of a type, as in Eff {Console} ()")
-  t           -> toTyOrRow vars t
+boundVars :: [(Name, Kind)] -> TypeVars
+boundVars vs = Map.fromList [ (v, (k, TyBound v)) | (v, k) <- vs ]
 
-toTyOrRow :: Map Name Ty -> Type -> Infer Ty
-toTyOrRow = arg 64
+-- | The parameters of a type that is declared.
+declVars :: Name -> [TypeParam] -> Infer TypeVars
+declVars n ps = asks (Map.lookup n . (^. #envTypes)) <&> \info ->
+  boundVars (zip (map paramName ps) (foldMap ((^. #params) . kindsOf) info <> repeat KType))
+
+kindsOf :: TypeInfo -> KindSig
+kindsOf = \case
+  DataType sig _  -> sig
+  Synonym sig _ _ -> sig
+
+-- | Convert a surface type to a 'Ty'. Type constructors must be applied to as many
+-- arguments as they take, each of the right kind, and synonyms are expanded. A row
+-- of effects can only be an argument, or what a synonym stands for.
+toTy :: TypeVars -> Type -> Infer Ty
+toTy vars t = convert 64 vars t >>= typeOr (misplacedRow t)
+
+toTyOrRow :: TypeVars -> Type -> Infer Ty
+toTyOrRow vars t = snd <$> convert 64 vars t
+
+-- | Convert a type or a row, and say which it is. The number limits how deep synonyms
+-- are expanded.
+convert :: Int -> TypeVars -> Type -> Infer (Kind, Ty)
+convert fuel vars = \case
+  TVar sp n -> case Map.lookup n vars of
+    Just t  -> pure t
+    Nothing -> throwError (TypeError sp ("type variable not in scope: '" <> unName n <> "'"))
+  TFun _ a b      -> (,) KType <$> (tyFun <$> type' a <*> type' b)
+  TList _ a       -> (,) KType . tyList <$> type' a
+  TTuple _ ts     -> (,) KType . tyTuple <$> traverse type' ts
+  TRow _ ls rest  -> do
+    traverse_ checkLabel ls
+    -- Being the rest of a row makes a variable a row, so its kind is right.
+    (,) KRow . tyRow (Set.fromList [ n | TCon _ n <- ls ]) <$> traverse (map snd . convert fuel vars) rest
+  t               -> case spine t of
+    (TCon sp n, args) -> asks (Map.lookup n . (^. #envTypes)) >>= \case
+      Nothing   -> throwError (TypeError sp ("type not in scope: '" <> unName n <> "'"))
+      Just info -> do
+        let KindSig ks kind = kindsOf info
+        when (length ks /= length args) $ arityError sp n (length ks) (length args)
+        args' <- for (zip ks args) $ \(k, a) -> argument n k a
+        case info of
+          DataType _ _ -> pure (kind, foldl' TyApp (TyCon n) args')
+          Synonym _ ps body
+            | fuel <= 0 -> throwError (TypeError sp ("type synonym '" <> unName n <> "' expands forever"))
+            | otherwise -> convert (fuel - 1) (Map.fromList (zip ps (zip ks args'))) body
+    -- A variable can stand for a type constructor, but not for one that takes a row.
+    (h, args)         -> do
+      h'    <- type' h
+      args' <- traverse type' args
+      pure (KType, foldl' TyApp h' args')
   where
-    arg :: Int -> Map Name Ty -> Type -> Infer Ty
-    arg fuel vars = \case
-      TRow _ ls rest -> do
-        traverse_ checkLabel ls
-        tyRow (Set.fromList [ n | TCon _ n <- ls ]) <$> traverse (go fuel vars) rest
-      t -> go fuel vars t
+    type' :: Type -> Infer Ty
+    type' t = convert fuel vars t >>= typeOr (misplacedRow t)
+
+    argument :: Name -> Kind -> Type -> Infer Ty
+    argument n want a = convert fuel vars a >>= \(k, t) -> case (want, k) of
+      (KType, KRow)
+        | TVar _ _ <- a -> throwError (misplacedRow a)
+        | otherwise     -> throwError . TypeError (typeSpan a) $
+            "'" <> unName n <> "' takes a type here, not a row of effects" <> marking n
+      (KRow, KType)     -> throwError . TypeError (typeSpan a) $
+        "'" <> unName n <> "' takes a row of effects here, not a type" <> asRow a
+      _                 -> pure t
+
+    -- The program's own types may only need a mark.
+    marking n = case n of
+      Global m _ | m `elem` compilerModules -> ""
+      _ -> "\n(if this parameter is meant for a row, mark it where the type is declared: data " <> unName n <> " {r} = ...)"
+    asRow = \case
+      TCon _ n | n `notElem` builtinPrimTypes -> "; did you mean {" <> unName n <> "}?"
+      _                                       -> ", as in {Console}"
+
     checkLabel = \case
       TCon sp n -> asks (Map.lookup n . (^. #envTypes)) >>= \case
-        Just (DataType []) -> pass
+        Just (DataType (KindSig [] _) _) -> pass
         _ -> throwError (TypeError sp ("'" <> unName n <> "' can't be an effect: that has to be a data type without parameters"))
       t -> throwError (TypeError (typeSpan t) "an effect has to be a type's name")
-    go :: Int -> Map Name Ty -> Type -> Infer Ty
-    go fuel vars = \case
-      TVar sp n -> case Map.lookup n vars of
-        Just t  -> pure t
-        Nothing -> throwError (TypeError sp ("type variable not in scope: '" <> unName n <> "'"))
-      TFun _ a b  -> tyFun <$> go fuel vars a <*> go fuel vars b
-      TList _ a   -> tyList <$> go fuel vars a
-      TTuple _ ts -> tyTuple <$> traverse (go fuel vars) ts
-      TRow sp _ _ -> throwError (TypeError sp "a row of effects can only be the argument of a type, as in Eff {Console} ()")
-      t           -> do
-        let (h, args) = spine t
-        args' <- traverse (arg fuel vars) args
-        case h of
-          TCon sp n -> do
-            info <- asks (Map.lookup n . (^. #envTypes))
-            case info of
-              Nothing -> throwError (TypeError sp ("type not in scope: '" <> unName n <> "'"))
-              Just (DataType ps)
-                | k == length args -> pure (foldl' TyApp (TyCon n) args')
-                | otherwise        -> arityError sp n k (length args)
-                where k = length ps
-              Just (Synonym ps body)
-                | length args < length ps -> arityError sp n (length ps) (length args)
-                | fuel <= 0 -> throwError (TypeError sp ("type synonym '" <> unName n <> "' expands forever"))
-                | otherwise -> do
-                    let (now, later) = splitAt (length ps) args'
-                    expanded <- arg (fuel - 1) (Map.fromList (zip ps now)) body
-                    pure (foldl' TyApp expanded later)
-          _ -> do
-            h' <- go fuel vars h
-            pure (foldl' TyApp h' args')
     arityError :: Span -> Name -> Int -> Int -> Infer a
     arityError sp n want have = throwError . TypeError sp $
       "type '" <> unName n <> "' takes " <> count want <> ", but is given " <> show have
     count :: Int -> Text
     count k = show k <> (if k == 1 then " argument" else " arguments")
 
+typeOr :: TypeError -> (Kind, Ty) -> Infer Ty
+typeOr e = \case
+  (KType, t) -> pure t
+  (KRow, _)  -> throwError e
+
+-- | A row where there has to be a type.
+misplacedRow :: Type -> TypeError
+misplacedRow t = TypeError (typeSpan t) $ case spine t of
+  (TVar _ v, _) -> "'" <> unName v <> "' can't be a type here, because it is a row of effects elsewhere"
+  (TCon _ n, _) -> "'" <> unName n <> "' is a row of effects, which can only be the argument of a type, as in Eff "
+    <> unName n <> " ()"
+  _             -> "a row of effects can only be the argument of a type, as in Eff {Console} ()"
+
 -- | The scheme of a type written in a signature or annotation: its type
--- variables are all quantified.
+-- variables are all quantified. Where they are says what kind they have.
 schemeOfType :: Type -> Infer Scheme
 schemeOfType t = do
-  let vs = ordNub (typeVars t)
-  body <- toTy (boundVars vs) t
+  sigs <- asks (Map.map kindsOf . (^. #envTypes))
+  let vs   = ordNub (typeVars t)
+      rows = rowVars sigs t
+  body <- toTy (boundVars [ (v, if v `Set.member` rows then KRow else KType) | v <- vs ]) t
   pure (Forall vs body)
 
 typeVars :: Type -> [Name]

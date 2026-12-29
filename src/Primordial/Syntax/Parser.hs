@@ -14,9 +14,10 @@
 -- > import  ::= 'import' Con ['as' Con] [['hiding'] list]
 -- > list    ::= '(' [entity (',' entity)*] ')'
 -- > entity  ::= var | '(' op ')' | Con ['(' '..' ')']
--- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
--- >           | 'type' Con var* '=' type
+-- > topdecl ::= 'data' Con param* ['=' condecl ('|' condecl)*]
+-- >           | 'type' Con param* '=' type
 -- >           | decl
+-- > param   ::= var | '{' var '}'
 -- > condecl ::= btype conop btype | Con atype*
 -- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
 -- > atype   ::= var | Con | '(' [type (',' type)*] ')' | '[' type ']'
@@ -146,7 +147,7 @@ dataDecl :: Parser Decl
 dataDecl = withSpan $ do
   keyword "data"
   n    <- Name <$> conId
-  vs   <- many (Name <$> varId)
+  vs   <- many typeParam
   cons <- option [] (reservedOp "=" *> sepBy1 conDecl (reservedOp "|"))
   pure (\s -> DData s n vs cons)
   where
@@ -165,10 +166,15 @@ typeDecl :: Parser Decl
 typeDecl = withSpan $ do
   keyword "type"
   n  <- Name <$> conId
-  vs <- many (Name <$> varId)
+  vs <- many typeParam
   reservedOp "="
   t <- typeP
   pure (\s -> DType s n vs t)
+
+typeParam :: Parser TypeParam
+typeParam = AnyParam <$> var <|> RowParam <$> (punct '{' *> var <* punct '}')
+  where
+    var = Name <$> varId
 
 fixityDecl :: Parser Decl
 fixityDecl = withSpan $ do

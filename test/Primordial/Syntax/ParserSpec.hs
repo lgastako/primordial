@@ -86,7 +86,7 @@ spec_parser = do
   describe "declarations" $ do
     it "parses data declarations" $
       declsOf "data Maybe a = Nothing | Just a\ndata Void\n" `shouldBe` Right
-        [ DData noSpan (n "Maybe") [n "a"]
+        [ DData noSpan (n "Maybe") [AnyParam (n "a")]
             [ ConDecl noSpan (n "Nothing") []
             , ConDecl noSpan (n "Just") [TVar noSpan (n "a")]
             ]
@@ -94,6 +94,10 @@ spec_parser = do
         ]
     it "parses type synonyms" $
       moduleAs "type Pair a b = (a, b)" `shouldBe` Right "type Pair a b = (a, b)\n"
+    it "parses parameters that are rows of effects" $ do
+      moduleAs "data Eff {r} a = Done a\ntype T { r } = Int" `shouldBe`
+        Right "data Eff {r} a = Done a\n\ntype T {r} = Int\n"
+      moduleAs "data Eff {A} a\n" `shouldSatisfy` isLeft
     it "parses signatures for several names, including operators" $
       declsOf "f, (+++) : Int" `shouldBe` Right
         [ DSig noSpan [n "f", n "+++"] (TCon noSpan (n "Int")) ]
@@ -111,7 +115,7 @@ spec_parser = do
         Right "abs n\n  | (n < 0) = negate n\n  | otherwise = n\n  where\n    unused = 1\n"
     it "parses infix constructor declarations" $
       declsOf "data L a = Nil | a :+ L a" `shouldBe` Right
-        [ DData noSpan (n "L") [n "a"]
+        [ DData noSpan (n "L") [AnyParam (n "a")]
             [ ConDecl noSpan (n "Nil") []
             , ConDecl noSpan (n ":+")
                 [ TVar noSpan (n "a")
