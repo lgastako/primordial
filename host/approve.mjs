@@ -57,7 +57,8 @@ export async function approve(tui, before, after) {
 }
 
 // The change as text: a line diff with some context, and anything invisible or
-// able to reorder text spelled out.
+// able to reorder text spelled out. So are accents after the third on one character,
+// because they take no room and a terminal may not show them.
 export function describeChange(before, after) {
   const lines = diffLines((before ?? '').split('\n'), after.split('\n'));
   const near = lines.map(() => false);
@@ -73,7 +74,8 @@ export function describeChange(before, after) {
 }
 
 export function visible(text) {
-  return text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+  return text.replace(/[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?<=\p{M}{3})\p{M}/gu,
+    (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 
 // A longest-common-subsequence diff: [' ' | '-' | '+', line] in order.

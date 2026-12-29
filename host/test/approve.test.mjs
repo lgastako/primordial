@@ -30,6 +30,8 @@ test('cannot be approved before all of the change has been shown', async () => {
 
 test('makes invisible and reordering characters visible', () => {
   assert.equal(visible('a\x1b[2Jb\u202ec\u200bd'), 'a\\u{1b}[2Jb\\u{202e}c\\u{200b}d');
+  assert.equal(visible('\u2764\ufe0f\u3164'), '\u2764\\u{fe0f}\\u{3164}');
+  assert.equal(visible('e' + '\u0301'.repeat(5)), 'e' + '\u0301'.repeat(3) + '\\u{301}'.repeat(2));
   assert.deepEqual(describeChange('a', 'a\n\x1b[2K'), ['  a', '+ \\u{1b}[2K']);
   assert.deepEqual(describeChange('a', 'a'), ['(no difference in the source)']);
 });

@@ -35,7 +35,7 @@ test('text and the shortcuts of the browser are left alone', () => {
   assert.equal(keyName(ctrl('v'), true), 'Ctrl-V');
 });
 
-test('every character that is not ASCII gets a column of its own', () => {
+test('every character that is not ASCII gets a cell of its own', () => {
   assert.deepEqual(pieces('ab \u4f60\u00e9c'), [
     { text: 'ab ', style: '' },
     { text: '\u4f60', style: 'cell wide' },
@@ -46,14 +46,17 @@ test('every character that is not ASCII gets a column of its own', () => {
   // Nothing is lost, whatever it is: line separators, lone surrogates, joiners.
   const odd = 'a\u2028\ud800\u200d\u0301\u{1f600}\u05d0z';
   assert.equal(pieces(odd).map((p) => p.text).join(''), odd);
-  assert.equal(pieces(odd).length, 8);
+  assert.deepEqual(pieces(odd).map((p) => p.text), ['a', '\u2028', '\ud800\u200d\u0301', '\u{1f600}', '\u05d0', 'z']);
 });
 
-test('the cursor is a column of its own as well', () => {
+test('the cursor is a cell of its own as well', () => {
   assert.deepEqual(piecesAround('> ab', 3), [
     { text: '> a', style: '' }, { text: 'b', style: 'cell cursor' },
   ]);
   assert.deepEqual(piecesAround('>', 1), [
     { text: '>', style: '' }, { text: ' ', style: 'cell cursor' },
+  ]);
+  assert.deepEqual(piecesAround('\u4f60\u4f60a', 2), [
+    { text: '\u4f60', style: 'cell wide' }, { text: '\u4f60', style: 'cell wide cursor' }, { text: 'a', style: '' },
   ]);
 });

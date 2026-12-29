@@ -13,6 +13,8 @@
 // The result is `rows` rows of exactly `width` columns, each with a style
 // ('' | 'inverse' | 'dim'), and the cursor position if there is one.
 
+import { clusters, columns } from './width.mjs';
+
 export function codePoints(s) {
   return Array.from(s);
 }
@@ -23,18 +25,44 @@ export function printable(s) {
   return s.replace(/\t/g, ' ').replace(/\p{Cc}/gu, '\ufffd');
 }
 
-// Break a logical line into pieces of at most `width` code points.
+// Break a logical line into pieces of at most `width` columns.
 export function wrap(line, width) {
-  const cps = codePoints(line);
-  if (cps.length === 0) return [''];
   const out = [];
-  for (let i = 0; i < cps.length; i += width) out.push(cps.slice(i, i + width).join(''));
-  return out;
+  let piece = '';
+  let used = 0;
+  for (const c of clusters(line)) {
+    // In a terminal one column wide, a wide character can only be hinted at.
+    const { text, width: w } = c.width > width ? { text: '\ufffd', width: 1 } : c;
+    if (used + w > width) {
+      out.push(piece);
+      piece = '';
+      used = 0;
+    }
+    piece += text;
+    used += w;
+  }
+  return [...out, piece];
 }
 
+// Cut or fill a line to exactly `width` columns.
 function pad(s, width) {
-  const n = codePoints(s).length;
-  return n >= width ? codePoints(s).slice(0, width).join('') : s + ' '.repeat(width - n);
+  let out = '';
+  let used = 0;
+  for (const c of clusters(s)) {
+    if (used + c.width > width) break;
+    out += c.text;
+    used += c.width;
+  }
+  return out + ' '.repeat(width - used);
+}
+
+// As much of the end of a line as fits in `width` columns.
+function tail(s, width) {
+  const cs = clusters(s);
+  let start = cs.length;
+  let used = 0;
+  while (start > 0 && used + cs[start - 1].width <= width) used += cs[--start].width;
+  return cs.slice(start).map((c) => c.text).join('');
 }
 
 // How many rows a widget needs regardless of the space available, and
@@ -74,12 +102,10 @@ export function layout(widget, width, height) {
         break;
       }
       case 'input': {
-        const prompt = codePoints(w.prompt ?? '');
-        const text = codePoints(w.text ?? '');
-        const room = Math.max(1, width - prompt.length - 1);
-        const shown = text.length > room ? text.slice(text.length - room) : text;
-        const line = prompt.join('') + shown.join('');
-        cursor = { row: rows.length, col: Math.min(width - 1, prompt.length + shown.length) };
+        const prompt = printable(w.prompt ?? '');
+        const shown = tail(printable(w.text ?? ''), Math.max(1, width - columns(prompt) - 1));
+        const line = prompt + shown;
+        cursor = { row: rows.length, col: Math.min(width - 1, columns(line)) };
         emit(line);
         break;
       }

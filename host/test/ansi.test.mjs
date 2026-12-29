@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { approve } from '../approve.mjs';
 import { ansi } from '../tui/ansi.mjs';
 
 // A stand-in terminal: the ANSI implementation only needs these members.
@@ -47,6 +48,38 @@ test('draws rows and puts the cursor after the input', () => {
   assert.match(out, /> ab/);
   assert.match(out, /\x1b\[4;5H/); // row 4, after "> ab"
   tui.close();
+});
+
+// What a terminal shows that gives characters the widths that `widthOf` says.
+function shown(written, columns, rows, widthOf) {
+  const screen = Array.from({ length: rows }, () => Array(columns).fill(' '));
+  let [row, col] = [0, 0];
+  for (const [, y, x, c] of written.join('').matchAll(/\x1b\[(\d+);(\d+)H|\x1b\[[?\d;]*[A-Za-z]|([^])/gu)) {
+    if (y) [row, col] = [y - 1, x - 1];
+    if (!c) continue;
+    const width = c < '\x7f' ? 1 : widthOf(c);
+    if (width === 0) continue;
+    for (let i = 0; i < width && col + i < columns; i++) screen[row][col + i] = i === 0 ? c : '';
+    col = Math.min(columns - 1, col + width);
+  }
+  return screen.map((r) => r.join(''));
+}
+
+test('the approval screen hides nothing, whatever width characters have in the terminal', async () => {
+  for (const c of ['\u4f60', '\u{1F600}', '\u03b1', 'e\u0301', '\u2764\ufe0f']) {
+    for (const width of [0, 1, 2]) {
+      for (let n = 20; n < 60; n++) {
+        const t = fakeTerminal(60, 24);
+        const tui = ansi({}, t);
+        const answer = approve(tui, 'a\nb\nc', `a\nb = f "${c.repeat(n)}" EVIL\nc`);
+        const screen = shown(t.written, 60, 24, () => width).join('').replace(/[^!-~]/gu, '');
+        assert.match(screen, /"EVIL/, `${n} times ${c}, ${width} wide`);
+        t.stdin.emit('data', '\x03');
+        await answer;
+        tui.close();
+      }
+    }
+  }
 });
 
 test('redraws only the rows that changed', () => {

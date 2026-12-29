@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { layout, plain, wrap } from '../tui/layout.mjs';
+import { columns } from '../tui/width.mjs';
 
 const chat = (lines, input, status = '') => ({
   type: 'column',
@@ -53,9 +54,19 @@ test('shows the tail of an input that is too long', () => {
   assert.equal(out[3], '> fghij');
 });
 
-test('counts code points, not UTF-16 units', () => {
-  const out = plain(layout(chat(['\u{1F600}\u{1F600}\u{1F600}'], ''), 2, 6));
-  assert.deepEqual(out.slice(1, 3), ['\u{1F600}\u{1F600}', '\u{1F600}']);
+test('counts columns: two for wide characters, none for accents that join', () => {
+  assert.equal(columns('a\u00e9\u4f60\u{1F600}\uff21\uac00'), 10);
+  assert.equal(columns('e\u0301\u2764\ufe0f\u2764'), 4);
+  assert.deepEqual(wrap('\u4f60\u4f60\u4f60', 5), ['\u4f60\u4f60', '\u4f60']);
+  assert.deepEqual(wrap('abe\u0301d', 3), ['abe\u0301', 'd']);
+  const { rows, cursor } = layout(chat(['a\u4f60'], '\u4f60\u4f60\u4f60b'), 8, 4);
+  assert.equal(rows[0].text, 'a\u4f60     ');
+  assert.equal(rows[3].text, '> \u4f60\u4f60b ');
+  assert.equal(cursor.col, 7);
+});
+
+test('a wide character leaves a trace where there is no room for it', () => {
+  assert.deepEqual(wrap('a\u4f60', 1), ['a', '\ufffd']);
 });
 
 test('styles the status line and the rule', () => {
@@ -66,9 +77,9 @@ test('styles the status line and the rule', () => {
 });
 
 test('always produces exactly the requested size', () => {
-  for (const [w, h] of [[1, 1], [5, 2], [30, 3], [80, 24]]) {
-    const { rows } = layout(chat(['x'.repeat(100)], 'y'.repeat(100)), w, h);
+  for (const [w, h] of [[1, 1], [5, 2], [30, 3], [80, 24]]) for (const c of ['x', '\u4f60', 'e\u0301', '\u0301']) {
+    const { rows } = layout(chat([c.repeat(100)], c.repeat(100), c.repeat(100)), w, h);
     assert.equal(rows.length, h);
-    for (const r of rows) assert.equal(Array.from(r.text).length, w);
+    for (const r of rows) assert.equal(columns(r.text), w);
   }
 });

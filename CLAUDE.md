@@ -887,6 +887,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   itself without end (it does for `/change call me john`).
 - Every string on the screen goes through `printable` in `layout.mjs`: program and model
   text must never reach the terminal as control characters.
+- **Columns, not characters** (`host/tui/width.mjs`): CJK and most emoji take two, accents none.
+  Terminals disagree about some, so the ANSI terminal puts the cursor in the right column again
+  after every character that isn't ASCII, and has automatic line breaks off. So no text can push
+  code out of sight on the approval screen, even if the table of widths is wrong.
 
 ### In a browser (`host/server.mjs`, `host/browser/`)
 
@@ -903,8 +907,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - `--listen 0.0.0.0` is for a container with a published port. The page still has to be opened as
   localhost, whatever the port: browsers only give it `crypto.subtle` there.
 - **The terminal** (`browser/terminal.mjs`) turns the rows of `layout.mjs` into text nodes. Every
-  character that isn't ASCII gets a cell of exactly one column, because fonts disagree about
-  widths; so nothing can be pushed out of sight, which the approval screen depends on.
+  character that isn't ASCII gets a cell of exactly the columns `width.mjs` counts, because fonts
+  disagree about widths; so nothing can be pushed out of sight, which the approval screen depends on.
 - Events of both terminals go through `tui/events.mjs`, so Ctrl-C and `takeOver` work the same.
   Text arrives from a hidden textarea (for input methods); `browser/keys.mjs` names other keys.
 - A `tui` binding is the page's terminal, whatever its `implementation`. There is one per page.

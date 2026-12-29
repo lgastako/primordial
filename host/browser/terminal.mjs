@@ -4,28 +4,42 @@
 import { terminalEvents } from '../tui/events.mjs';
 import { plainKey } from '../tui/keys.mjs';
 import { codePoints, layout } from '../tui/layout.mjs';
+import { clusters } from '../tui/width.mjs';
 import { keyName } from './keys.mjs';
 
-const WIDE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{Emoji_Presentation}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]/u;
-
-// Split a row into runs of plain ASCII and single other characters. Those get a
-// cell of exactly one column each, because fonts disagree about their widths.
-// So a row is always as wide as it says and nothing in it can be pushed out of
-// sight or change places, which the approval screen depends on.
+// Split a row into runs of plain ASCII and single other characters. Those get a cell of
+// exactly the columns that the layout counts for them, because fonts disagree about
+// their widths. So a row is always as wide as it says and nothing in it can be pushed out
+// of sight or change places, which the approval screen depends on.
 export function pieces(text) {
-  return (text.match(/[ -~]+|[^ -~]/gu) ?? []).map((piece) => {
-    if (/^[ -~]/.test(piece)) return { text: piece, style: '' };
-    return { text: piece, style: WIDE.test(piece) ? 'cell wide' : 'cell' };
-  });
+  return cells(clusters(text));
 }
 
-// The same for a row with the cursor in it.
+function cells(cs) {
+  const out = [];
+  for (const c of cs) {
+    if (!/^[ -~]$/.test(c.text)) out.push({ text: c.text, style: cellStyle(c) });
+    else if (out.length && out.at(-1).style === '') out.at(-1).text += c.text;
+    else out.push({ text: c.text, style: '' });
+  }
+  return out;
+}
+
+const cellStyle = ({ width }) => (width === 2 ? 'cell wide' : 'cell');
+
+// The same for a row with the cursor in it, at a column.
 export function piecesAround(text, col) {
-  const cps = codePoints(text);
+  const cs = clusters(text);
+  let i = 0;
+  for (let end = 0; i < cs.length; i++) {
+    end += cs[i].width;
+    if (end > col) break;
+  }
+  const under = cs[i] ?? { text: ' ', width: 1 };
   return [
-    ...pieces(cps.slice(0, col).join('')),
-    { text: cps[col] ?? ' ', style: 'cell cursor' },
-    ...pieces(cps.slice(col + 1).join('')),
+    ...cells(cs.slice(0, i)),
+    { text: under.text, style: `${cellStyle(under)} cursor` },
+    ...cells(cs.slice(i + 1)),
   ];
 }
 

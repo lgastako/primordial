@@ -30,7 +30,7 @@ body {
   vertical-align: top;
   text-align: center;
 }
-.terminal .wide { font-size: 8px; }
+.terminal .wide { width: calc(2 * var(--cell)); }
 .terminal .cursor { background: CanvasText; color: Canvas; }
 .terminal:not(:focus-within) .cursor { background: none; color: inherit; outline: 1px solid; outline-offset: -1px; }
 .terminal .probe { position: absolute; visibility: hidden; white-space: pre; }
