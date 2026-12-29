@@ -97,7 +97,7 @@ spec_laziness = describe "laziness" $ do
 spec_laziness_effects :: Spec
 spec_laziness_effects = describe "effects in a lazy language" $ do
   let out body = T.unlines $
-        [ "main : Resolver -> Eff ()", "main res = do", "  r <- resolve res \"console\" \"Out\""
+        [ "main : Resolver -> Eff ()", "main res = do", "  r <- resolve res console \"Out\""
         , "  case r of", "    Err _ -> pure ()", "    Ok out -> do" ] <> map ("      " <>) body
       printed body = runProgram (out body) "{\"Out\": {\"interface\": \"console\"}}"
   it "performs effects in order, whatever order values are evaluated in" $

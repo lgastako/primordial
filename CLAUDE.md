@@ -677,9 +677,13 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
   it in the prelude without changing the host.
 - **Endpoints.** `main : Resolver -> Eff ()`; the host passes a resolver for every bound
-  name. `resolve res "llm" "Chat"` returns `Result ResolveError Handle`, and
+  name. `resolve res llm "Chat"` returns `Result ResolveError (Handle Llm)`, and
   `narrow res "Chat*"` returns a weaker resolver. Interfaces so far: `console`, `llm`,
   `tui`, `compiler`, `self`.
+- **Handles are typed by phantom types.** `Handle i` and `Iface i` say which interface they are
+  for (`Console`, `Llm`, `Tui`, `Compiler`, `Self`: types without values), and `llm : Iface Llm`
+  and the like are the interfaces as values. The types catch mistakes; the tokens are what
+  enforces authority, so the host still checks every handle.
 - **Capabilities are tokens** (`host/grants.mjs`). A `Resolver`, `Handle` or `Task` holds a
   random token; only the host knows what it stands for, and it checks every request.
   So code can use only what it was given, even though the constructors and `perform`

@@ -25,7 +25,7 @@ data Job
   = Idle
   | Replying Purpose (Fold Piece Draft) (Task Msg)
   | Building Change (Task Msg)
-  | Choosing Handle [Version]
+  | Choosing (Handle Self) [Version]
 
 -- What the model has been asked for: an answer, or a change to the bot.
 data Purpose = AnAnswer | AChange Change
@@ -37,14 +37,14 @@ data Draft = Draft (String, Int) (String, Int)
 -- A change to the bot in the making: the endpoints for it (the bot itself and
 -- the compiler), what was asked for, the source it starts from, the
 -- conversation with the model about it, and how many attempts are left.
-data Change = Change Handle Handle String String [Message] Int
+data Change = Change (Handle Self) (Handle Compiler) String String [Message] Int
 
 -- The way to other endpoints, the terminal and the model.
-data Ends = Ends Resolver Handle Handle
+data Ends = Ends Resolver (Handle Tui) (Handle Llm)
 
 -- Whether this version has yet to prove itself. While it is on trial, the old
 -- one takes over again if this one fails.
-data Stage = Settled | OnTrial Handle
+data Stage = Settled | OnTrial (Handle Self)
 
 -- A message of the conversation, and what the model thought before it wrote it.
 -- That is only for the screen: the model doesn't get it back.
@@ -83,7 +83,7 @@ main res = do
 resume : Resolver -> Wire -> Eff ()
 resume res state = do
   opened <- openEnds res
-  self <- resolve res "self" "Self"
+  self <- resolve res self "Self"
   case self of
     Err _ -> pure ()
     Ok me -> case (opened, readState state) of
@@ -93,8 +93,8 @@ resume res state = do
 
 openEnds : Resolver -> Eff (Maybe Ends)
 openEnds res = do
-  terminal <- resolve res "tui" "Terminal"
-  model <- resolve res "llm" "Chat"
+  terminal <- resolve res tui "Terminal"
+  model <- resolve res llm "Chat"
   case terminal of
     Err _ -> pure Nothing
     Ok tui -> case model of
@@ -104,7 +104,7 @@ openEnds res = do
         pure Nothing
 
 -- With no model there is nothing to do but say so, until a key is pressed.
-showFatal : Handle -> String -> Eff ()
+showFatal : Handle Tui -> String -> Eff ()
 showFatal tui message = do
   tuiDraw tui (Column [Lines [], Status message])
   _ <- tuiNextEvent tui
@@ -252,14 +252,14 @@ cancelJob chat = case chat of
 chooseVersion : Chat -> Eff ()
 chooseVersion chat = case chat of
   Chat (Ends res _ _) _ _ _ _ _ _ -> do
-    self <- resolve res "self" "Self"
+    self <- resolve res self "Self"
     case self of
       Err _ -> loop (withStatus "I am not set up to change myself" chat)
       Ok me -> do
         versions <- selfVersions me
         loop (withStatus "Which version? Type its number (Esc cancels)" (withJob (Choosing me versions) chat))
 
-goBack : Chat -> Handle -> [Version] -> String -> Eff ()
+goBack : Chat -> Handle Self -> [Version] -> String -> Eff ()
 goBack chat me versions wanted =
   case filter (\v -> versionNumber v == wanted) versions of
     [] -> loop (withStatus ("There is no version " <> wanted <> ". Type a number (Esc cancels)") chat)
@@ -340,8 +340,8 @@ lastQuestion ms = case reverse ms of
 startChange : Chat -> String -> Eff ()
 startChange chat wanted = case chat of
   Chat (Ends res _ _) _ _ _ _ _ _ -> do
-    self <- resolve res "self" "Self"
-    compiler <- resolve res "compiler" "Compiler"
+    self <- resolve res self "Self"
+    compiler <- resolve res compiler "Compiler"
     case (self, compiler) of
       (Ok me, Ok c) -> do
         source <- selfSource me
@@ -420,6 +420,9 @@ guide = intercalate "\n"
   , "  `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))`."
   , "- A `Fold a b` takes in values of type a one at a time (`stepFold : Fold a b -> a -> Fold a b`) and has a result"
   , "  (`foldResult : Fold a b -> b`)."
+  , "- A handle to an endpoint has the type of its interface: `Handle Tui`, `Handle Llm`, `Handle Self`, `Handle Compiler`."
+  , "  `resolve : Resolver -> Iface i -> String -> Eff (Result ResolveError (Handle i))`, as in `resolve res llm \"Chat\"`;"
+  , "  the interfaces are the values `tui`, `llm`, `self`, `compiler` and `console`."
   , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
 
 -- The lines of every code block in a reply.

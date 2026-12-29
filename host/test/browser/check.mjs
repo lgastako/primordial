@@ -159,8 +159,8 @@ test('typing, pasting, input methods and a new window size', async (t) => {
 test('Ctrl-C ends a program that computes for ever, and one with a stuck request', async (t) => {
   const waitFor = (act) => `main : Resolver -> Eff ()
 main res = do
-  terminal <- resolve res "tui" "Terminal"
-  model <- resolve res "llm" "Chat"
+  terminal <- resolve res tui "Terminal"
+  model <- resolve res llm "Chat"
   case (terminal, model) of
     (Ok tui, Ok llm) -> do
       tuiDraw tui (Status "ready")
@@ -185,7 +185,7 @@ forever n = if n < 0 then pure () else forever (n + 1)
 test('a console program swaps itself, and one reads lines', async (t) => {
   const reader = `main : Resolver -> Eff ()
 main res = do
-  console <- resolve res "console" "Out"
+  console <- resolve res console "Out"
   case console of
     Err _ -> pure ()
     Ok out -> do

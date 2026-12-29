@@ -43,12 +43,12 @@ withOut :: [Text] -> Text
 withOut body = T.unlines $
   [ "main : Resolver -> Eff ()"
   , "main res = do"
-  , "  r <- resolve res \"console\" \"Out\""
+  , "  r <- resolve res console \"Out\""
   , "  case r of"
   , "    Err _ -> pure ()"
   , "    Ok out -> do"
   ] <> map ("      " <>) body <>
-  [ "outcome : Result ResolveError Handle -> String"
+  [ "outcome : Result ResolveError (Handle i) -> String"
   , "outcome (Ok _) = \"resolved\""
   , "outcome (Err (ResolveError e)) = e"
   ]
@@ -78,13 +78,13 @@ spec_do = describe "do notation" $ do
       ] console >>= (`shouldBe` Right "3")
   it "loops without growing the stack" $
     runProgram (T.unlines
-      [ "count : Handle -> Int -> Eff ()"
+      [ "count : Handle Console -> Int -> Eff ()"
       , "count out n = if n == 0 then consolePrint out \"done\" else do"
       , "  _ <- perform \"nothing\" WNull"
       , "  count out (n - 1)"
       , "main : Resolver -> Eff ()"
       , "main res = do"
-      , "  r <- resolve res \"console\" \"Out\""
+      , "  r <- resolve res console \"Out\""
       , "  case r of"
       , "    Err _ -> pure ()"
       , "    Ok out -> count out 20000" ]) console
@@ -110,8 +110,8 @@ spec_endpoints = describe "endpoints" $ do
     runProgram (T.unlines
       [ "main : Resolver -> Eff ()"
       , "main res = do"
-      , "  bad <- resolve res \"console\" \"Missing\""
-      , "  r <- resolve res \"console\" \"Out\""
+      , "  bad <- resolve res console \"Missing\""
+      , "  r <- resolve res console \"Out\""
       , "  case r of"
       , "    Err _ -> pure ()"
       , "    Ok out -> case bad of"
@@ -122,8 +122,8 @@ spec_endpoints = describe "endpoints" $ do
     runProgram (T.unlines
       [ "main : Resolver -> Eff ()"
       , "main res = do"
-      , "  bad <- resolve res \"llm\" \"Out\""
-      , "  r <- resolve res \"console\" \"Out\""
+      , "  bad <- resolve res llm \"Out\""
+      , "  r <- resolve res console \"Out\""
       , "  case r of"
       , "    Err _ -> pure ()"
       , "    Ok out -> case bad of"
@@ -133,23 +133,42 @@ spec_endpoints = describe "endpoints" $ do
   it "only lets a narrowed resolver resolve what it was narrowed to" $
     printed
       [ "small <- narrow res \"Other\""
-      , "denied <- resolve small \"console\" \"Out\""
+      , "denied <- resolve small console \"Out\""
       , "consolePrint out (outcome denied)"
       , "prefix <- narrow res \"A*\""
       , "outer <- narrow prefix \"Out\""
-      , "cannotWiden <- resolve outer \"console\" \"Out\""
+      , "cannotWiden <- resolve outer console \"Out\""
       , "consolePrint out (outcome cannotWiden)"
       , "just <- narrow res \"O*\""
-      , "allowed <- resolve just \"console\" \"Out\""
+      , "allowed <- resolve just console \"Out\""
       , "consolePrint out (outcome allowed)"
       ] console >>= (`shouldBe` Right "access to Out is not allowed here\naccess to Out is not allowed here\nresolved")
   it "gives nothing to code that makes up its own handles and resolvers" $
     printed
       [ "consolePrint (Handle \"Out\") \"forged\""
       , "_ <- perform \"console.print\" (WObj [(\"endpoint\", WStr \"Out\"), (\"text\", WStr \"forged\")])"
-      , "forged <- resolve (Resolver \"*\") \"console\" \"Out\""
+      , "forged <- resolve (Resolver \"*\") console \"Out\""
       , "consolePrint out (outcome forged)"
       ] console >>= (`shouldBe` Right "not a valid resolver")
+
+  it "rejects a handle for another interface when compiling" $ do
+    let program iface = compileProgram "t" (withOut
+          [ "other <- resolve res " <> iface <> " \"Out\""
+          , "case other of"
+          , "  Err _ -> pure ()"
+          , "  Ok h -> consolePrint h \"hi\"" ])
+    program "console" `shouldSatisfy` isRight
+    program "llm" `shouldSatisfy` either (T.isInfixOf "type mismatch") (const False)
+  it "still checks a handle whose type was made up" $
+    printed
+      [ "model <- resolve res llm \"Chat\""
+      , "case model of"
+      , "  Err _ -> consolePrint out \"no model\""
+      , "  Ok (Handle token) -> do"
+      , "    consolePrint (Handle token) \"forged\""
+      , "    consolePrint out \"done\"" ]
+      "{\"Out\": {\"interface\": \"console\"}, \"Chat\": {\"interface\": \"llm\", \"provider\": \"fake\", \"replies\": []}}"
+      >>= (`shouldBe` Right "done")
 
 spec_prelude :: Spec
 spec_prelude = describe "the prelude" $ do
@@ -298,7 +317,7 @@ spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
 -- | A program that prints a model's reply piece by piece.
 readsReply :: [Text]
 readsReply =
-  [ "readOn : Handle -> Stream LlmError String -> Eff ()"
+  [ "readOn : Handle Console -> Stream LlmError String -> Eff ()"
   , "readOn out End = consolePrint out \"end\""
   , "readOn out (Failed (LlmError e)) = consolePrint out (\"failed: \" <> e)"
   , "readOn out (Next s rest) = do"
@@ -318,7 +337,7 @@ readsReply =
 spec_streams :: Spec
 spec_streams = describe "streams" $ do
   let reads' stream = T.unlines (T.lines (withOut
-        [ "l <- resolve res \"llm\" \"Chat\""
+        [ "l <- resolve res llm \"Chat\""
         , "case l of"
         , "  Err _ -> pure ()"
         , "  Ok llm -> do"
@@ -332,7 +351,7 @@ spec_streams = describe "streams" $ do
     runProgram (reads' "llmStream llm []") (model "[\"b\", {\"error\": \"cut off\"}]")
       >>= (`shouldBe` Right "writing b\nfailed: cut off")
   it "fail when the endpoint is not one for language models" $
-    runProgram (reads' "llmStream out []") (model "\"a\"")
+    runProgram (reads' "llmStream ((\\(Handle token) -> Handle token) out) []") (model "\"a\"")
       >>= (`shouldBe` Right "failed: a handle for console, not llm")
   it "can be folded, up to the end or a failure" $ do
     let folded = T.replace "readOn out (mapStream label s)" "bindEff (foldStream (mapFoldInput label (bothFolds (\\t n -> t <> showInt n) foldText foldCount)) s) (\\r -> consolePrint out (told r))" (reads' "llmStream llm []")

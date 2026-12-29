@@ -40,7 +40,7 @@ runs src = bindings >>= runProgram src
 -- | Resolves an endpoint or ends the program quietly.
 need :: [Text]
 need =
-  [ "need : Resolver -> String -> String -> (Handle -> Eff ()) -> Eff ()"
+  [ "need : Resolver -> Iface i -> String -> (Handle i -> Eff ()) -> Eff ()"
   , "need res iface name k = do"
   , "  r <- resolve res iface name"
   , "  case r of"
@@ -56,8 +56,8 @@ swapTo handed = swapWith [] handed []
 swapWith :: [Text] -> Text -> [Text] -> Text -> Text
 swapWith before handed after new = T.unlines $ need <>
   [ "main : Resolver -> Eff ()"
-  , "main res = need res \"console\" \"Out\" (\\out -> need res \"self\" \"Self\" (\\self -> need res \"compiler\" \"Compiler\" (\\c -> go res out self c)))"
-  , "go : Resolver -> Handle -> Handle -> Handle -> Eff ()"
+  , "main res = need res console \"Out\" (\\out -> need res self \"Self\" (\\self -> need res compiler \"Compiler\" (\\c -> go res out self c)))"
+  , "go : Resolver -> Handle Console -> Handle Self -> Handle Compiler -> Eff ()"
   , "go res out self c = do" ] <> map ("  " <>) before <>
   [ "  r <- compileSource c new"
   , "  case r of"
@@ -81,8 +81,8 @@ version body = T.unlines $ need <>
   [ "main : Resolver -> Eff ()"
   , "main _ = pure ()"
   , "resume : Resolver -> Wire -> Eff ()"
-  , "resume res state = need res \"console\" \"Out\" (\\out -> need res \"self\" \"Self\" (\\self -> go res out self state))"
-  , "go : Resolver -> Handle -> Handle -> Wire -> Eff ()"
+  , "resume res state = need res console \"Out\" (\\out -> need res self \"Self\" (\\self -> go res out self state))"
+  , "go : Resolver -> Handle Console -> Handle Self -> Wire -> Eff ()"
   , "go res out self state = do" ] <> map ("  " <>) body
 
 spec_swap :: Spec
@@ -153,7 +153,7 @@ spec_swap = describe "hot swapping" $ do
   where
     withReply reply = T.replace "\"the reply\"" reply . T.replace "\"delayMs\": 100, " "" <$> bindings
     openStream =
-      [ "slow <- resolve res \"llm\" \"Slow\""
+      [ "slow <- resolve res llm \"Slow\""
       , "stream <- case slow of"
       , "  Ok llm -> llmStream llm []"
       , "  Err _ -> pure End"
@@ -179,7 +179,7 @@ spec_swap = describe "hot swapping" $ do
       , "      Just more -> textOf more"
       , "      Nothing -> pure \"no task\"" ]
     askFirst =
-      [ "slow <- resolve res \"llm\" \"Slow\""
+      [ "slow <- resolve res llm \"Slow\""
       , "task <- case slow of"
       , "  Ok llm -> llmCompleteTask llm [Message User \"hi\"]"
       , "  Err _ -> pure (Task \"\" decodeCompletion)" ]
