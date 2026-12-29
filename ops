@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798559523,"nonce":"1ji9KOFvB5IVmBE4xQ+KrLK3ENQ=","message":"Fixed in cb953b7: the layout counts columns (host/tui/width.mjs), and the ANSI terminal positions the cursor after every character that isn't ASCII, so a wrong width can't hide what follows it.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798559523,"nonce":"j/CcMDEjwTynFq+s7D/z8gv+K10=","status":2}]}
