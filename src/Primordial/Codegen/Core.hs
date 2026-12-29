@@ -2,9 +2,13 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The core language the code generator works on: a small, untyped,
--- strict lambda calculus with constructors, primitive operations and an
--- explicit pattern-matching construct.
+-- | The core language the code generator works on: a small, untyped, lazy
+-- lambda calculus with constructors, primitive operations and an explicit
+-- pattern-matching construct.
+--
+-- Arguments, constructor fields and @let@ bindings are evaluated when they are
+-- needed, and at most once. Primitive operations evaluate all their operands,
+-- and matching evaluates as much of a value as the pattern looks at.
 --
 -- Pattern matching uses /failure continuations/ in the style of "fatbar":
 -- 'CMatch' and 'CGuard' jump to the second operand of the nearest enclosing
@@ -13,8 +17,11 @@ module Primordial.Codegen.Core
   ( Core(..)
   , CPat(..)
   , Prim(..)
+  , alt
+  , forcesPat
   , freeLocals
-  , globalRefs
+  , patBinds
+  , refutable
   ) where
 
 import Primordial.Prelude
@@ -25,6 +32,7 @@ data Prim
   = PAdd | PSub | PMul | PDiv | PMod | PNeg
   | PEq | PNe | PLt | PLe | PGt | PGe
   | PBitAnd | PBitOr | PShl | PShr
+  | PSeq                     -- ^ evaluate the first, return the second
   | PStrLen | PStrAt | PStrFromList | PStrSlice | PStrAppend
   deriving (Eq, Show)
 
@@ -55,6 +63,7 @@ data Core
   | CError !Text
   deriving (Eq, Show)
 
+-- | The variables a pattern binds.
 patBinds :: CPat -> Set Int
 patBinds = \case
   CPBind i    -> Set.singleton i
@@ -82,18 +91,36 @@ freeLocals = \case
   CFail          -> mempty
   CError _       -> mempty
 
--- | The globals an expression refers to.
-globalRefs :: Core -> Set Text
-globalRefs = \case
-  CGlobal n      -> Set.singleton n
-  CApp f as      -> foldMap globalRefs (f : as)
-  CLam _ b       -> globalRefs b
-  CLet _ r b     -> globalRefs r <> globalRefs b
-  CLetRec bs b   -> foldMap (globalRefs . snd) bs <> globalRefs b
-  CCon _ as      -> foldMap globalRefs as
-  CPrim _ as     -> foldMap globalRefs as
-  CIf c t e      -> foldMap globalRefs [c, t, e]
-  CMatch _ _ b   -> globalRefs b
-  CGuard c b     -> globalRefs c <> globalRefs b
-  CAlt a b       -> globalRefs a <> globalRefs b
-  _              -> mempty
+-- | Whether matching a pattern evaluates the value it is matched against.
+forcesPat :: CPat -> Bool
+forcesPat = \case
+  CPAny     -> False
+  CPBind _  -> False
+  CPInt _   -> True
+  CPStr _   -> True
+  CPCon {}  -> True
+
+-- | Whether a pattern can fail to match.
+refutable :: CPat -> Bool
+refutable = \case
+  CPAny            -> False
+  CPBind _         -> False
+  CPInt _          -> True
+  CPStr _          -> True
+  CPCon _ multi ps -> multi || any refutable ps
+
+-- | Try the first expression, and the second if it fails. When the first
+-- cannot fail, that is just the first.
+alt :: Core -> Core -> Core
+alt a b
+  | canFail a = CAlt a b
+  | otherwise = a
+  where
+    canFail = \case
+      CFail        -> True
+      CGuard _ _   -> True
+      CMatch _ p e -> refutable p || canFail e
+      CLet _ _ e   -> canFail e
+      CLetRec _ e  -> canFail e
+      CAlt _ e     -> canFail e
+      _            -> False

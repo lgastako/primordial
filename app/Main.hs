@@ -52,7 +52,7 @@ import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
                                 , checkProgram
                                 , compileProgram
                                 )
-import Primordial.Host         ( withHostDir )
+import Primordial.Host         ( nodeCommand, withHostDir )
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
@@ -193,7 +193,7 @@ loadModule file = do
 runNode :: FilePath -> FilePath -> FilePath -> IO ExitCode
 runNode script wasm bindings = do
   requireNode
-  (_, _, _, ph) <- createProcess (proc "node" [script, wasm, "--bindings", bindings])
+  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand [script, wasm, "--bindings", bindings]))
     `catch` \(e :: IOException) ->
       die ("could not start node (version 22 or later is needed): " <> show e)
   waitForProcess ph

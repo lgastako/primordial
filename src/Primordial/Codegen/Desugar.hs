@@ -8,8 +8,7 @@
 -- The input must have passed the scope check, type check and exhaustiveness
 -- check: this pass resolves names to locals, globals, constructors and
 -- primitives, compiles patterns, and removes sugar, but reports few errors of
--- its own. Evaluation is strict, so bindings that are recursive and not
--- functions (which would need laziness) are rejected here.
+-- its own.
 module Primordial.Codegen.Desugar
   ( Program(..)
   , desugarModule
@@ -20,11 +19,11 @@ import Primordial.Prelude
 import qualified Data.Char       as C
 import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
-import qualified Data.Text       as T
 
 import Primordial.Codegen.Core    ( CPat(..)
                                   , Core(..)
                                   , Prim(..)
+                                  , alt
                                   )
 import Primordial.Syntax.AST
 import Primordial.Syntax.Builtins ( builtinDataDecls )
@@ -48,7 +47,7 @@ data Env = Env
   { eLocals  :: Map Name Int
   , eGlobals :: Set Name
   , eCons    :: Map Name ConInfo
-  , eSpecial :: Set Name   -- ^ globals compiled inline when saturated: @&&@, @||@
+  , eSpecial :: Set Name   -- ^ prelude names with a direct translation: @&&@, @||@, @otherwise@
   }
 
 -- | What a variable refers to.
@@ -78,12 +77,13 @@ primTable = Map.fromList $
   , (Name "primStrFromList", (Just PStrFromList, 1))
   , (Name "primStrSlice", (Just PStrSlice, 3))
   , (Name "primStrAppend", (Just PStrAppend, 2))
+  , (Name "seq", (Just PSeq, 2))
   , (Name "ord", (Nothing, 1)), (Name "chr", (Nothing, 1))
   ]
 
 -- | Desugar a module. The first argument is the set of names defined by the
--- prelude whose saturated applications may be inlined (@&&@ and @||@, which
--- must short-circuit even though evaluation is strict).
+-- prelude that are translated directly: saturated @&&@ and @||@ become
+-- conditionals, and a guard that is @otherwise@ disappears.
 desugarModule :: Set Name -> Module -> Either Text Program
 desugarModule special (Module ds) = evalStateT go 0
   where
@@ -110,14 +110,14 @@ funCore :: Env -> Name -> [Clause] -> M Core
 funCore env name clauses = case clauses of
   [Clause _ [] rhs] -> do
     body <- rhsCore env rhs
-    pure (CAlt body failure)
+    pure (alt body failure)
   Clause _ ps0 _ : _ -> do
     params <- traverse (const fresh) ps0
     arms   <- for clauses $ \(Clause _ ps rhs) -> do
       (pats, bs) <- unzip <$> traverse (patCore env) ps
       body       <- rhsCore (extend (concat bs) env) rhs
       pure (foldr (\(v, p) k -> CMatch v p k) body (zip params pats))
-    pure (CLam params (foldr CAlt failure arms))
+    pure (CLam params (foldr alt failure arms))
   [] -> failWith ("no equations for " <> unName name)
   where
     failure = CError ("non-exhaustive patterns in " <> unName name)
@@ -129,8 +129,14 @@ extend bs env = env { eLocals = Map.union (Map.fromList bs) (eLocals env) }
 rhsCore :: Env -> Rhs -> M Core
 rhsCore env (Rhs _ body ws) = bindDecls env ws $ \env' -> case body of
   Unguarded e -> expr env' e
-  Guarded gs  -> foldr (\(Guard _ c e) rest -> CAlt <$> (CGuard <$> expr env' c <*> expr env' e) <*> rest)
-                       (pure CFail) gs
+  Guarded gs  -> foldr (guardedBy env') (pure CFail) gs
+  where
+    guardedBy env' (Guard _ c e) rest
+      | always env' c = expr env' e
+      | otherwise     = alt <$> (CGuard <$> expr env' c <*> expr env' e) <*> rest
+    always env' = \case
+      EVar _ n@(Name "otherwise") -> n `Set.member` eSpecial env' && Map.notMember n (eLocals env')
+      _                           -> False
 
 -- | Bind a block of declarations around whatever the continuation builds.
 bindDecls :: Env -> [Decl] -> (Env -> M Core) -> M Core
@@ -146,17 +152,13 @@ bindDecls env ds k
       wraps <- for (components nodes) $ \(grp, cyclic) -> do
         rhss <- for [ (n, clauses) | DFun _ n clauses <- grp ] $ \(n, clauses) ->
           (idOf Map.! n,) <$> funCore env' n clauses
-        if cyclic
-          then if all (isLam . snd) rhss
-            then pure (CLetRec rhss)
-            else failWith $ "recursive value bindings are not supported until laziness lands: "
-                   <> T.intercalate ", " [ unName n | DFun _ n _ <- grp ]
-          else pure (\b -> foldr (\(i, r) acc -> CLet i r acc) b rhss)
+        pure $ if cyclic
+          then CLetRec rhss
+          else \b -> foldr (\(i, r) acc -> CLet i r acc) b rhss
       body <- k env'
       pure (foldr ($) body wraps)
   where
     funs = [ (n, clauses) | DFun _ n clauses <- ds ]
-    isLam = \case CLam _ _ -> True; _ -> False
 
 -- * Patterns
 
@@ -202,7 +204,7 @@ expr env = \case
       (cp, bs) <- patCore env p
       body     <- rhsCore (extend bs env) rhs
       pure (CMatch v cp body)
-    pure (CLet v sc (foldr CAlt (CError "non-exhaustive patterns in case") arms))
+    pure (CLet v sc (foldr alt (CError "non-exhaustive patterns in case") arms))
   ETuple _ es    -> CCon 0 <$> traverse (expr env) es
   EList _ es     -> foldr (\x rest -> (\x' r -> CCon 1 [x', r]) <$> expr env x <*> rest)
                           (pure (CCon 0 [])) es
@@ -230,8 +232,8 @@ lam env ps b = do
   (pats, bs) <- unzip <$> traverse (patCore env) ps
   body <- expr (extend (concat bs) env) b
   pure $ CLam params $
-    CAlt (foldr (\(v, p) k -> CMatch v p k) body (zip params pats))
-         (CError "non-exhaustive patterns in lambda")
+    alt (foldr (\(v, p) k -> CMatch v p k) body (zip params pats))
+        (CError "non-exhaustive patterns in lambda")
 
 -- | An application of a head to arguments.
 app :: Env -> Expr -> [Expr] -> M Core

@@ -104,6 +104,6 @@ checkProgram file src = do
 compileProgram :: FilePath -> Text -> Either Text ByteString
 compileProgram file src = do
   c <- checkProgram file src
-  let special = Set.fromList [ Name "&&", Name "||" ] `Set.intersection` checkedPrelude c
+  let special = Set.fromList [ Name "&&", Name "||", Name "otherwise" ] `Set.intersection` checkedPrelude c
   prog <- desugarModule special (checkedModule c)
   lowerProgram ["main", "rootResolver"] prog

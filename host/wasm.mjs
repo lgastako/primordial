@@ -2,7 +2,9 @@
 //
 // Values are opaque references on the JS side; the module exports accessors
 // (see Primordial.Codegen.Wasm). Kinds: 0 integer, 1 string, 2 constructor,
-// 3 closure.
+// 3 closure. The language is lazy, so a value may be an unevaluated thunk; the
+// accessors evaluate it first. That means any of them can run program code and
+// trap, so they all go through `call`, which explains traps.
 
 import fs from 'node:fs';
 
@@ -36,29 +38,34 @@ export class Runtime {
       } catch (_) { /* no message recorded */ }
       return new Error(msg ? `runtime error: ${msg}` : `runtime error: ${e.message}`);
     }
+    if (e instanceof RangeError && /call stack/.test(e.message)) {
+      return new Error('runtime error: stack overflow (recursion too deep)');
+    }
     return e;
   }
 
-  global(name) {
-    const g = this.x['get_' + name];
-    if (!g) throw new Error(`the program has no top-level '${name}'`);
-    return g();
-  }
-
-  apply(f, a) {
+  call(f, ...args) {
     try {
-      return this.x.apply(f, a);
+      return f(...args);
     } catch (e) {
       throw this.explain(e);
     }
   }
 
-  kind(v) { return this.x.kind(v); }
-  int(v) { return this.x.int_val(v); }
+  global(name) {
+    const g = this.x['get_' + name];
+    if (!g) throw new Error(`the program has no top-level '${name}'`);
+    return this.call(g);
+  }
+
+  apply(f, a) { return this.call(this.x.apply, f, a); }
+
+  kind(v) { return this.call(this.x.kind, v); }
+  int(v) { return this.call(this.x.int_val, v); }
   mkInt(n) { return this.x.int_new(BigInt(n)); }
 
   str(v) {
-    const n = this.x.str_len(v);
+    const n = this.call(this.x.str_len, v);
     const buf = new Uint8Array(n);
     for (let i = 0; i < n; i++) buf[i] = this.x.str_at(v, i);
     return decoder.decode(buf);
@@ -71,9 +78,9 @@ export class Runtime {
     return v;
   }
 
-  tag(v) { return this.x.con_tag(v); }
-  len(v) { return this.x.con_len(v); }
-  field(v, i) { return this.x.con_field(v, i); }
+  tag(v) { return this.call(this.x.con_tag, v); }
+  len(v) { return this.call(this.x.con_len, v); }
+  field(v, i) { return this.call(this.x.con_field, v, i); }
 
   mkCon(tag, fields = []) {
     const c = this.x.con_new(tag, fields.length);

@@ -28,6 +28,10 @@ f . g = \x -> f (g x)
 ($) : (a -> b) -> a -> b
 f $ x = f x
 
+-- Like $, but evaluates the argument first.
+($!) : (a -> b) -> a -> b
+f $! x = x `seq` f x
+
 -- Maybe and Result (the language's replacement for Either)
 
 data Maybe a = Nothing | Just a
@@ -58,9 +62,11 @@ foldr : (a -> b -> b) -> b -> [a] -> b
 foldr _ z [] = z
 foldr f z (x :: xs) = f x (foldr f z xs)
 
+-- Evaluates the accumulator at each step, so a long list does not build up a
+-- long chain of unevaluated work.
 foldl : (b -> a -> b) -> b -> [a] -> b
 foldl _ z [] = z
-foldl f z (x :: xs) = foldl f (f z x) xs
+foldl f z (x :: xs) = z `seq` foldl f (f z x) xs
 
 (++) : [a] -> [a] -> [a]
 [] ++ ys = ys
@@ -139,8 +145,6 @@ stringLength s = length (unpack s)
 unpack : String -> [Char]
 unpack s = unpackFrom s 0
 
--- Evaluation is strict for now, so the byte is only read once we know the
--- index is in range.
 unpackFrom : String -> Int -> [Char]
 unpackFrom s i =
   if i >= primStrLen s then [] else decodeAt s i (primStrAt s i)

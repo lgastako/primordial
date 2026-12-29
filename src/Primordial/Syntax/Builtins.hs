@@ -64,6 +64,9 @@ builtinSigs = map (\(n, t) -> (Name n, t)) $
     , (var "b" --> var "c") --> (var "a" --> var "b") --> var "a" --> var "c"
     )
   , ("$", (var "a" --> var "b") --> var "a" --> var "b")
+    -- Evaluates its first argument (to its outermost constructor) before
+    -- returning the second.
+  , ("seq", var "a" --> var "b" --> var "b")
     -- Bit operations, characters and the primitive string operations. Strings
     -- are UTF-8 bytes; the prelude builds everything else on these.
   , ("ord", char --> int)

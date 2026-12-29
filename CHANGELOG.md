@@ -8,6 +8,12 @@ and this project adheres to the
 
 ## Unreleased
 
+- Laziness: arguments, constructor fields and `let`/`where`/top-level values are
+  evaluated when first needed, and at most once. Recursive values and infinite
+  data work. Strictness analysis keeps accumulator loops in constant space.
+  `seq` and `$!` force evaluation, and `foldl` evaluates its accumulator.
+- `primordial run` gives Node a 256 MB stack (64 MB on macOS), and reports a stack
+  overflow as a runtime error.
 - Concurrency: background tasks (`spawn`, `awaitAny`, `cancelTask`) in the prelude
   and host. The chat bot now keeps taking keystrokes while the model thinks, and
   Escape cancels the request (which aborts the HTTP call). The node host also

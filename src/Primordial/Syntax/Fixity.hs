@@ -48,7 +48,7 @@ defaultFixities = Map.fromList . concat $
   , ops AssocRight 3 ["&&"]
   , ops AssocRight 2 ["||"]
   , ops AssocLeft  1 [">>", ">>="]
-  , ops AssocRight 0 ["$"]
+  , ops AssocRight 0 ["$", "$!", "seq"]
   ]
   where
     ops assoc prec names = [ (Name n, OpFixity assoc prec) | n <- names ]

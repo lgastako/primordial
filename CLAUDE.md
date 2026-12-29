@@ -94,9 +94,10 @@ with hosts, ports, URLs, credentials or file paths.
 2. **Type checker** (done: inference, signatures, annotations and exhaustiveness):
    Hindley-Milner inference over the parsed module, then an exhaustiveness pass.
    See "The type checker" below.
-3. **Code generation** (done, strict): emit WasmGC and run `main` under Node. See
+3. **Code generation** (done): emit WasmGC and run `main` under Node. See
    "Code generation" below.
-4. **Laziness:** thunks and forcing in the generated code (git-bug 9e321fa).
+4. **Laziness** (done): thunks, forcing and strictness analysis. See "Code generation"
+   below.
 5. **The chat bot** (done, v0): `examples/chat.prim`, a split-window TUI over an
    abstract LLM endpoint, with `Eff`, endpoints, a host runtime and provider
    adapters. See "Effects and the host" below.
@@ -580,22 +581,21 @@ and the typed wrappers for the console, LLM and terminal endpoints. Anything tha
 *can* be written in the language is written there; only what can't (integer and
 string primitives) is in `Syntax.Builtins` and `Codegen.Desugar.primTable`.
 
-- `&&` and `||` are defined in the prelude but compiled inline when saturated,
-  because evaluation is strict and they must short-circuit.
-- **Strictness gotcha:** `where` and `let` bindings that are not functions are
-  evaluated eagerly, even if no guard uses them. `where b = primStrAt s i` traps when
-  the index is out of range, before any guard checks it. Until laziness lands, write
-  the prelude (and programs) so that every binding is safe to evaluate.
+- `&&` and `||` are ordinary prelude functions, but compiled inline when saturated
+  (they become conditionals), and an `otherwise` guard is dropped. That is only an
+  optimisation; a user's own short-circuiting function works too.
+- **`foldl` evaluates its accumulator** at each step, unlike Haskell's. `seq` (a
+  built-in) and `$!` force a value to its outermost constructor.
 - Strings are UTF-8 bytes. `unpack`/`pack`, `stringLength`, `showInt`, `splitLines`
   and friends are in the prelude, written over `primStrLen`/`primStrAt`/
   `primStrFromList`/`primStrSlice`/`primStrAppend`.
 
 ## Code generation (`Primordial.Codegen.*`, `Primordial.Wasm.Encode`)
 
-`Desugar` turns the checked AST into `Core` (an untyped strict lambda calculus with
+`Desugar` turns the checked AST into `Core` (an untyped lazy lambda calculus with
 constructors, primitives and fatbar-style pattern matching: `CMatch`/`CGuard`
 fail to the second operand of the nearest enclosing `CAlt`). `Wasm` lowers Core to
-a WasmGC module; `Wasm.Encode` is our own binary encoder.
+a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder.
 
 - **Uniform representation:** every value is a `(ref null eq)`. Integers and chars
   are a struct holding an `i64`; strings are `i8` arrays; constructors, tuples and
@@ -603,22 +603,53 @@ a WasmGC module; `Wasm.Encode` is our own binary encoder.
   `[]`=0, `::`=1); functions are `{code, env}` closures taking one argument
   (curried). Tail calls use `return_call`/`return_call_ref`, so loops don't grow
   the stack.
+- **Thunks** are a mutable `{code, payload}`: the payload is the environment before
+  evaluation, null during it (needing it again then is the "a value depends on
+  itself" error), and the value afterwards, when the code is null.
+- **The evaluation rule:** calling a function or running a thunk returns an
+  evaluated value, never a thunk. Locals, constructor fields and arguments may hold
+  thunks and go through `force` where the value is needed. In `Codegen.Wasm`, `gen`
+  generates code that evaluates and `delay` code that may not. Forcing a local
+  writes the value back, and `fcEvaluated` tracks which locals are known to be
+  evaluated (use `scoped` around code that may not run).
+- **Three things avoid thunks**, and matter for space and stack as well as speed:
+  - `Codegen.Strictness` finds the parameters each named function (top-level or
+    local) is certain to evaluate, as a greatest fixed point over the program;
+    saturated calls evaluate those arguments first. This is what makes
+    accumulator loops run in constant space. It relies on Core variables being
+    unique in a program.
+  - Values and total arithmetic on evaluated operands are never delayed. Division,
+    indexing and comparison are excluded, because they can fail or run
+    arbitrary code.
+  - Arithmetic on operands of unknown state tests at run time whether they are
+    evaluated, and only builds a thunk if not (`speculate`), so counters that are
+    passed along undemanded don't grow chains.
+- **Known limit:** state that is updated but never looked at still accumulates
+  thunks when the update isn't arithmetic. Use `seq` or `$!`.
+- **The stack:** recursion that isn't in tail position uses the WASM stack.
+  `Host.nodeCommand` runs Node with a 256 MB stack (64 MB on macOS), good for
+  about a million calls on Linux; browsers will not allow that (Node's default of
+  about 1 MB lasts for some ten thousand). Overflow is reported as a runtime error.
 - The module has no imports. It exports `init`, `apply`, `get_main`,
   `get_rootResolver`, and accessors (`con_tag`, `str_at`, ...) so the host can build
-  and inspect values. A runtime trap records its message first (`last_error`).
+  and inspect values. The accessors force, so the host never sees a thunk, but any of
+  them can run program code and trap (`Runtime.call` explains traps). A runtime trap
+  records its message first (`last_error`).
 - The runtime library (apply, structural compare, string helpers, floor
   `div`/`mod`) is hand-assembled in `Codegen.Wasm.runtimeFuncs`; its function
   indices are fixed (`firstUserFn` is the first free one).
-- Top-level lambdas are initialised first, then values in dependency order; a
-  recursive *value* is rejected until laziness exists.
-- Structural comparison (`==`, `<`, ...) is the runtime `cmp`; it traps on functions.
+- `init` only allocates: top-level functions become closures and everything else a
+  thunk, so their order doesn't matter and values can be recursive.
+- Structural comparison (`==`, `<`, ...) is the runtime `cmp`; it forces as it goes and traps on
+  functions.
 
 ## Effects and the host (`host/`, `Primordial.Host`)
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
   `data Eff a = Done a | Perform String Wire (Wire -> Eff a)`, with `pure`,
   `bindEff` and `perform`. The host runs it with a trampoline (`host/eff.mjs`):
-  perform the request, resume the program with the response. Nothing in the WASM
+  perform the request, resume the program with the response. Reading a request forces
+  all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
   module is async, so no JSPI is needed, and the same loop can later sit under a
   hot-swapping kernel or a test fake.
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree

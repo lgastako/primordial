@@ -27,6 +27,7 @@ library
   exposed-modules:
       Primordial.Codegen.Core
       Primordial.Codegen.Desugar
+      Primordial.Codegen.Strictness
       Primordial.Codegen.Wasm
       Primordial.Compile
       Primordial.Host
@@ -100,8 +101,10 @@ test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
   other-modules:
+      Primordial.Codegen.StrictnessSpec
       Primordial.CodegenSpec
       Primordial.EffSpec
+      Primordial.LazinessSpec
       Primordial.Run
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
