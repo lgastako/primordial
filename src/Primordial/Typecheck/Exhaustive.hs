@@ -22,12 +22,19 @@
 -- are @otherwise@ and @True@. (No attempt is made to prove that guards cover
 -- everything, as in @| x < 0 ... | x >= 0 ...@; write @otherwise@.)
 --
--- Planned: notice when the constructors a catch-all stands for change; see
--- the issue tracker.
+-- "Primordial.Typecheck.NewConstructors" notices when a catch-all takes in more
+-- constructors than it did in the version before.
 module Primordial.Typecheck.Exhaustive
   ( ExhaustiveError(..)
   , checkExhaustive
   , renderExhaustiveErrors
+    -- * For other checks of patterns
+  , ConEnv
+  , SPat(..)
+  , conEnvOf
+  , siblingsOf
+  , simplify
+  , specialise
   ) where
 
 import Primordial.Prelude

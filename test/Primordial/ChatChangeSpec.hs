@@ -131,6 +131,17 @@ spec_chat_change = describe "the chat bot changing itself" $ do
           , "speaker Assistant = \"bot: \"", "", "module Names (me) where", "", "me : String", "me = \"john: \"", "```" ] ]
     shows' out "+ module Names (me) where"
     shows' (lastFrame out) "john: hi"
+  it "has to say what to do with a new constructor where there is a catch-all" $ do
+    let withMood src = src <> T.unlines [ "", "data Mood = Happy | Sad", "", "mood : Mood -> String", "mood Happy = \":)\"", "mood _ = \":(\"" ]
+        type'   = [ "data Mood = Happy | Sad | Bored" ]
+        named   = [ "mood : Mood -> String", "mood Happy = \":)\"", "mood Bored = \":|\"", "mood _ = \":(\"" ]
+        block ls = T.unlines ([ "```" ] <> ls <> [ "```" ])
+        try' shown = chatWith withMood Nothing [] (say "/change get bored" shown <> [ key "Ctrl-C" ]) yes
+    silent <- try' "I gave up" [ block type' ]
+    shows' silent "'Bored' is new in the type Mood"
+    silent `lacks` "The program wants to replace itself"
+    out <- try' "I have changed" [ block type', block (type' <> named) ]
+    shows' out "+ mood Bored = \":|\""
   it "can replace an instance of a class, also if its variables are called something else" $ do
     let withClass src = T.replace "speaker User = \"you: \"" "speaker User = label [User]" src <> T.unlines
           [ "", "class Label a where", "  label : a -> String", "", "instance Label Role where", "  label _ = \"you: \"", ""

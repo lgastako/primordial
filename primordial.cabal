@@ -51,6 +51,7 @@ library
       Primordial.Typecheck.Infer
       Primordial.Typecheck.Kinds
       Primordial.Typecheck.Monad
+      Primordial.Typecheck.NewConstructors
       Primordial.Typecheck.Types
       Primordial.Wasm.Encode
   other-modules:
@@ -128,6 +129,7 @@ test-suite primordial-test
       Primordial.Syntax.ParserSpec
       Primordial.Syntax.ScopeSpec
       Primordial.Typecheck.ExhaustiveSpec
+      Primordial.Typecheck.NewConstructorsSpec
       Primordial.TypecheckSpec
       Paths_primordial
   hs-source-dirs:

@@ -55,10 +55,13 @@ import qualified Data.UUID.V4 as UUID
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile       ( checkProgram
+import Primordial.Compile       ( Old
+                                , checkProgramSince
                                 , checkedDefinitions
-                                , compileModule
+                                , compileModuleSince
                                 , compileProgram
+                                , compileProgramSince
+                                , parseOld
                                 , parseWithPrelude
                                 )
 import Primordial.Host          ( withHostDir )
@@ -68,8 +71,8 @@ import Primordial.Syntax.Pretty ( renderModules )
 import Primordial.Typecheck      ( renderScheme )
 
 data Cmd
-  = Build FilePath (Maybe FilePath) AsProgram
-  | Check FilePath ShowTypes
+  = Build FilePath (Maybe FilePath) AsProgram Since
+  | Check FilePath ShowTypes Since
   | Run FilePath FilePath StartFrom
   | Docs
   | Parse FilePath DumpAst
@@ -79,6 +82,9 @@ data Cmd
 
 -- | Insist on the entry points the host needs.
 type AsProgram = Bool
+
+-- | The source that a program was made from, to compare it with.
+type Since = Maybe FilePath
 
 -- | Which version of a program to start, if versions of it have been kept.
 data StartFrom
@@ -133,6 +139,11 @@ buildP = Build
   <*> optional (strOption (long "output" <> short 'o' <> metavar "OUT"
                            <> help "Where to write the module (default: FILE with .wasm)"))
   <*> switch (long "program" <> help "Require a main (and resume) that the host can run")
+  <*> sinceP
+
+sinceP :: Parser Since
+sinceP = optional (strOption (long "since" <> metavar "OLD"
+  <> help "The version before this one: catch-alls must not take in constructors that it didn't have"))
 
 runP :: Parser Cmd
 runP = Run
@@ -156,6 +167,7 @@ checkP :: Parser Cmd
 checkP = Check
   <$> strArgument (metavar "FILE")
   <*> switch (long "types" <> help "Print the inferred type of each top-level definition")
+  <*> sinceP
 
 docsP :: Parser Cmd
 docsP = pure Docs
@@ -195,15 +207,20 @@ addressP = strOption . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
-  Build file out asProgram -> do
+  Build file out asProgram since -> do
     (files, src) <- readProgram file
-    bytes <- either die pure ((if asProgram then compileProgram else compileModule) files src)
+    old   <- join <$> for since (readOld >=> \case
+      -- The language may have changed since then, which is no reason not to go on.
+      Left err -> Nothing <$ putErrText ("not compared with the old version, because it can't be read:\n" <> err)
+      Right o  -> pure (Just o))
+    bytes <- either die pure ((if asProgram then compileProgramSince else compileModuleSince) old files src)
     let target = fromMaybe (dropExtension file <> ".wasm") out
     BS.writeFile target bytes
     putText ("wrote " <> cs target)
-  Check file showTypes -> do
+  Check file showTypes since -> do
     (files, src) <- readProgram file
-    checked      <- either die pure (checkProgram files src)
+    old          <- for since (readOld >=> either die pure)
+    checked      <- either die pure (checkProgramSince old files src)
     if showTypes
       then for_ (checkedDefinitions checked) $ \(name, scheme) ->
         putText (name <> " : " <> renderScheme scheme)
@@ -272,7 +289,11 @@ requireNode = do
 
 -- | Read a program with the modules it imports, which are in files next to it.
 readProgram :: FilePath -> IO (Files, Text)
-readProgram file = readSource file >>= joinProgram locate file >>= either die pure
+readProgram = joinedProgram >=> either die pure
+
+-- | The same, or what is wrong with it: the files have to be parsed to find the modules.
+joinedProgram :: FilePath -> IO (Either Text (Files, Text))
+joinedProgram file = readSource file >>= joinProgram locate file
   where
     locate :: Text -> IO (Maybe (FilePath, Text))
     locate name = do
@@ -282,6 +303,9 @@ readProgram file = readSource file >>= joinProgram locate file >>= either die pu
       -- handlers.prim isn't the module Handlers.
       exists <- (&&) <$> doesFileExist path <*> ((takeFileName path `elem`) <$> listDirectory dir)
       if exists then Just . (path,) <$> readSource path else pure Nothing
+
+readOld :: FilePath -> IO (Either Text Old)
+readOld = map (>>= uncurry parseOld) . joinedProgram
 
 -- | Source files are an untrusted boundary: decode strictly.
 readSource :: FilePath -> IO Text

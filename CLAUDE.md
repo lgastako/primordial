@@ -20,10 +20,8 @@ with zero downtime.
 - **Exhaustiveness is required for all case analysis**: `case` expressions,
   multi-clause functions and guards. A non-exhaustive match is an error.
   `otherwise` counts as a catch-all.
-- **Planned, not scheduled:** detect at compile time when the constructors covered
-  by a catch-all change (for example, a constructor was added to the type), and
-  require either an automatic rule or manual intervention to proceed without
-  updating the case.
+- **A new constructor must be named where a catch-all would take it in**, when a program
+  is compiled as a new version of another one. See "New constructors" below.
 - **`Int` is i64.** Arbitrary precision will be a separate `Integer` type, later.
 - **Lazy by default.** Type classes: see "Type classes" below.
 - **Effects follow Roc's platform model.** Programs are pure, and all effects come
@@ -444,7 +442,7 @@ files before that.
 raw tree. `primordial check FILE` also runs the scope check, the type checker and
 the exhaustiveness check (with the language's prelude in scope), and prints `ok` or
 the errors; `--types` prints the inferred type of every top-level definition of the
-file instead of `ok`. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
+file instead of `ok`, and `--since OLD` compares it with an older version. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
 `primordial run FILE --bindings B.json` compiles and runs it under the embedded
 JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a browser.
 `examples/basics.prim` is a tour of the current syntax, `examples/modules.prim` has two
@@ -710,8 +708,22 @@ pattern-matrix algorithm; an error shows one value that no equation matches.
 - **Guards:** an equation or alternative only covers anything if its guards end in
   `otherwise` (or `True`). There is no attempt to prove that `x < 0` and `x >= 0`
   together cover everything. The error says so.
-- A catch-all covers whatever constructors are left. Detecting when that set
-  changes is the planned (unscheduled) feature in git-bug 7868887.
+- A catch-all covers whatever constructors are left.
+
+### New constructors (`Primordial.Typecheck.NewConstructors`)
+
+`build` and `check` take `--since OLD`, the source that a program was made from. If a type has a constructor that it
+doesn't have in OLD, a catch-all that takes it in is an error: it has to be named in a case before that. The design is in
+git-bug 7868887.
+
+- **Naming it is how to accept it**, so the decision is in the source and on the approval screen, and nothing has to
+  be recorded. In the version after that it isn't new any more.
+- The compiler endpoint passes the source of the running version (`base` in `compiler.mjs`), so every program that changes
+  itself is checked, and can't avoid it. `run` and `serve` don't check edits of FILE.
+- It looks at patterns in `case` and equations, also nested ones, in definitions and instances that OLD has, too. New
+  definitions were written for the new type. What guards compare isn't seen, nor are the types of the prelude.
+- It runs on the module as it was resolved (`checkedSource`), not as it was elaborated, because derived instances don't count.
+- OLD only has to parse. If it doesn't, because the language has changed, `build` says so and goes on; `check` stops.
 
 ## The language's prelude (`prelude/Prelude.prim`)
 

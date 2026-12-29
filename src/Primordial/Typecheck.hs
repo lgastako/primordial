@@ -7,9 +7,12 @@
 -- well-typed module, the exhaustiveness check.
 module Primordial.Typecheck
   ( ExhaustiveError(..)
+  , Old
   , Scheme
   , TypeError(..)
   , checkExhaustive
+  , checkNewConstructors
+  , oldVersion
   , renderExhaustiveErrors
   , renderScheme
   , renderTypeErrors
@@ -36,6 +39,10 @@ import Primordial.Typecheck.Infer  ( inferModule )
 import Primordial.Typecheck.Monad  ( TypeError( TypeError )
                                    , runInfer
                                    )
+import Primordial.Typecheck.NewConstructors ( Old
+                                            , checkNewConstructors
+                                            , oldVersion
+                                            )
 import Primordial.Typecheck.Deriving ( tidySpan )
 import Primordial.Typecheck.Elaborate ( elaborate )
 import Primordial.Typecheck.Types  ( Scheme

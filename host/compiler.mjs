@@ -15,12 +15,13 @@ export function createCompiler(binding) {
   const timeout = binding.timeoutMs ?? 60000;
   const compiles = new Map();   // the source of a running version -> whether it compiles
   return {
-    // `base` is the source that this one was made from, if that is known. A version that was
+    // `base` is the source that this one was made from, if that is known. The compiler
+    // compares them: catch-alls must not silently take in constructors that are new. A version that was
     // compiled some time ago may be running from a source that the compiler no longer
     // accepts; then the errors aren't all the fault of the change, and it says so.
     async compile(source, signal, base = null) {
       try {
-        return await build(source, signal);
+        return await build(source, signal, base === source ? null : base);
       } catch (e) {
         if (!(e instanceof Rejected) || base === null || base === source) throw e;
         if (!compiles.has(base)) {
@@ -39,12 +40,14 @@ export function createCompiler(binding) {
     },
   };
 
-  async function build(source, signal) {
+  async function build(source, signal, base = null) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-compile-'));
     try {
       await fs.writeFile(path.join(dir, 'program.prim'), source);
+      if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
+      const since = base === null ? [] : ['--since', 'old.prim'];
       const [exe, ...args] = command;
-      await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm'],
+      await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm', ...since],
         { cwd: dir, signal, timeout });
       return await makeArtifact(await fs.readFile(path.join(dir, 'program.wasm')), source);
     } finally {

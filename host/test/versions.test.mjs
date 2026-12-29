@@ -224,6 +224,18 @@ test('an old version that no longer compiles says how to start another', async (
   assert.equal(await now.choose(file), file);
 });
 
+test('the compiler is given the source before the change', async (t) => {
+  const exe = join(tempDir(t), 'compiler');
+  // The module is what the arguments after the usual ones are, and what is in old.prim.
+  writeFileSync(exe, '#!/bin/sh\nout="$5"; shift 5; echo "$*" > "$out"; if [ -f old.prim ]; then cat old.prim >> "$out"; fi\n');
+  chmodSync(exe, 0o755);
+  const compiler = createCompiler({ command: [exe] });
+  const module = async (...args) => new TextDecoder().decode((await compiler.compile(...args)).bytes);
+  assert.equal(await module('new', undefined, 'before'), '--since old.prim\nbefore');
+  assert.equal(await module('new'), '\n');
+  assert.equal(await module('new', undefined, 'new'), '\n');
+});
+
 test('the compiler says if the source before the change does not compile either', async (t) => {
   const exe = join(tempDir(t), 'compiler');
   // Compiles what doesn't have "bad" in it: `exe build --program program.prim -o program.wasm`.

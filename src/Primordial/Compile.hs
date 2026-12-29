@@ -15,12 +15,17 @@
 module Primordial.Compile
   ( Access(..)
   , Checked(..)
+  , Old
   , checkProgram
+  , checkProgramSince
   , checkedDefinitions
   , compileModule
+  , compileModuleSince
   , compileModuleWith
   , compileProgram
+  , compileProgramSince
   , compileProgramWith
+  , parseOld
   , parseWithPrelude
   ) where
 
@@ -66,8 +71,11 @@ import Primordial.Syntax.Scope    ( ScopeError( ScopeError )
                                   , errorSpan
                                   , renderScopeErrors
                                   )
-import Primordial.Typecheck       ( Scheme
+import Primordial.Typecheck       ( Old
+                                  , Scheme
                                   , checkExhaustive
+                                  , checkNewConstructors
+                                  , oldVersion
                                   , renderExhaustiveErrors
                                   , renderScheme
                                   , renderTypeErrors
@@ -191,6 +199,20 @@ parseWithPrelude files src = do
 checkProgram :: Files -> Text -> Either Text Checked
 checkProgram = checkProgramWith Exported
 
+-- | The version of a program that another is made from, for comparing them. It only has to
+-- parse.
+parseOld :: Files -> Text -> Either Text Old
+parseOld files src =
+  bimap (renderSyntaxError files) (oldVersion . toList) (parseFlatModules (rootFile files) src)
+
+-- | Also compare the program with the version that it was made from, if there is one.
+checkProgramSince :: Maybe Old -> Files -> Text -> Either Text Checked
+checkProgramSince old files src = do
+  c <- checkProgram files src
+  case foldMap (`checkNewConstructors` checkedSource c) old of
+    []   -> pure c
+    errs -> Left (renderExhaustiveErrors files errs)
+
 checkProgramWith :: Access -> Files -> Text -> Either Text Checked
 checkProgramWith access files src = do
   parsed <- parseModules access files src
@@ -236,6 +258,9 @@ checkedDefinitions c = [ (n, t) | (Global m n, t) <- Map.toList (checkedTypes c)
 compileModule :: Files -> Text -> Either Text ByteString
 compileModule = compileModuleWith Exported
 
+compileModuleSince :: Maybe Old -> Files -> Text -> Either Text ByteString
+compileModuleSince old files src = checkProgramSince old files src >>= generate
+
 compileModuleWith :: Access -> Files -> Text -> Either Text ByteString
 compileModuleWith access files src = checkProgramWith access files src >>= generate
 
@@ -246,8 +271,13 @@ compileProgram :: Files -> Text -> Either Text ByteString
 compileProgram = compileProgramWith Exported
 
 compileProgramWith :: Access -> Files -> Text -> Either Text ByteString
-compileProgramWith access files src = do
-  c <- checkProgramWith access files src
+compileProgramWith access files src = checkProgramWith access files src >>= compileChecked files
+
+compileProgramSince :: Maybe Old -> Files -> Text -> Either Text ByteString
+compileProgramSince old files src = checkProgramSince old files src >>= compileChecked files
+
+compileChecked :: Files -> Checked -> Either Text ByteString
+compileChecked files c = do
   when (isNothing (typeOfMine c "main")) . Left $
     file' <> ": a program needs a definition of 'main : " <> mainType <> "'"
   for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff r ()") ] $ \(name, ty) ->
