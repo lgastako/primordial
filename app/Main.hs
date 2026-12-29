@@ -36,6 +36,7 @@ import System.FilePath  ( dropExtension
                         )
 import System.Process   ( createProcess
                         , proc
+                        , readProcess
                         , waitForProcess
                         )
 
@@ -43,6 +44,7 @@ import qualified Data.UUID    as UUID
 import qualified Data.UUID.V4 as UUID
 
 import qualified Data.ByteString as BS
+import qualified Data.Text       as T
 import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
 
@@ -190,10 +192,26 @@ loadModule file = do
 -- | Run the host on a compiled module, with the terminal inherited.
 runNode :: FilePath -> FilePath -> FilePath -> IO ExitCode
 runNode script wasm bindings = do
+  requireNode
   (_, _, _, ph) <- createProcess (proc "node" [script, wasm, "--bindings", bindings])
     `catch` \(e :: IOException) ->
       die ("could not start node (version 22 or later is needed): " <> show e)
   waitForProcess ph
+
+-- | The generated WasmGC needs Node 22 or later; say so instead of letting
+-- V8 fail with an opaque message.
+requireNode :: IO ()
+requireNode = do
+  out <- readProcess "node" ["--version"] ""
+    `catch` \(e :: IOException) ->
+      die ("could not start node (version 22 or later is needed): " <> show e)
+  let version = T.strip (cs out)
+      digits  = T.unpack (T.takeWhile (/= '.') (T.dropWhile (== 'v') version))
+      major   = readMaybe digits :: Maybe Int
+  case major of
+    Just n | n < 22 ->
+      die ("node " <> version <> " is too old: primordial needs Node 22 or later (WasmGC)")
+    _ -> pass
 
 -- | Source files are an untrusted boundary: decode strictly.
 readSource :: FilePath -> IO Text
