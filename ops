@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798567168,"nonce":"6URi8+kWm28ywe1pbcqJpO0GKCI=","message":"Stage 3 is done (db6b39a), and with it the whole design. A Resolver or Handle can't be forged, and an Eff only gives its handles to code that imports Handlers. Forbidding that import is for profiles, later.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798567168,"nonce":"k7/9M/DCYCKdgv/wwScGiXlFJ4k=","status":2}]}
