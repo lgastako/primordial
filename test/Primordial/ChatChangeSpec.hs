@@ -111,6 +111,26 @@ spec_chat_change = describe "the chat bot changing itself" $ do
       [ "Hello!", T.unlines [ "```", "import Prelude hiding (identity)", "", "identity : String -> String", "identity s = s <> \": \"", ""
           , "speaker : Role -> String", "speaker System = \"system: \"", "speaker User = identity \"john\"", "speaker Assistant = \"bot: \"", "```" ] ]
     shows' (lastFrame out) "john: hi"
+  it "can put a part of itself in a module, and change that later" $ do
+    let modules = T.replace "speaker role" "Speakers.speaker role" . T.replace "\ntype Powers =" "\nimport Speakers\n\ntype Powers =" . moved
+        -- the definitions of the example, with speaker in a module at the end
+        moved src = let (before, after) = T.breakOn "speaker : Role -> String" src
+                    in before <> "module Speakers (speaker) where\n\n" <> after
+        change reply = chatWith modules Nothing [] (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes [ "Hello!", reply ]
+        john = T.unlines [ "speaker : Role -> String", "speaker System = \"system: \"", "speaker User = \"john: \"", "speaker Assistant = \"bot: \"" ]
+    -- under the header, without one, and with one that exports something new
+    for_ [ "```\nmodule Speakers\n\n" <> john <> "```"
+         , "```\n" <> john <> "```"
+         , "```\nmodule Speakers (speaker, extra) where\n\nextra : Int\nextra = 1\n\n" <> john <> "```\nand\n```\nblank : String -> Bool\nblank line = stringLength line + 1 == Speakers.extra\n```" ] $ \reply -> do
+      out <- change reply
+      shows' (lastFrame out) "john: hi"
+      shows' out "module Speakers (speaker"
+    -- or make the module
+    out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
+      [ "Hello!", T.unlines [ "```", "import Names (me)", "", "speaker : Role -> String", "speaker System = \"system: \"", "speaker User = me"
+          , "speaker Assistant = \"bot: \"", "", "module Names (me) where", "", "me : String", "me = \"john: \"", "```" ] ]
+    shows' out "+ module Names (me) where"
+    shows' (lastFrame out) "john: hi"
   it "keeps what the model thought on the screen, too" $ do
     out <- chatReplying (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
       [ "[{\"thinking\": \"hmm\"}, \"Hello!\"]", quoted (relabel "john: ") ]

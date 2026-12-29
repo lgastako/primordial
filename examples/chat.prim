@@ -393,7 +393,8 @@ briefing source wanted = [Message System guide, Message User (intercalate "\n"
   , "Change it as follows: " <> wanted, ""
   , "Reply with one code block that holds only the top-level definitions you change or add."
   , "Each must be complete, with its type signature, because it replaces the old one as a whole."
-  , "Change as little as you can." ])]
+  , "If the program has modules, put those that belong to one after the line `module Shapes` (with its name)."
+  , "Before such a line come those of the program itself. Change as little as you can." ])]
 
 guide : String
 guide = intercalate "\n"
@@ -401,7 +402,7 @@ guide = intercalate "\n"
   , "- `:` means 'has type' and `::` is list cons. So `f : Int -> [Int]` and `x :: xs`. Never the other way round."
   , "- Strings are not lists of characters. Join them with `<>`; join lists with `++`."
   , "  `unpack : String -> [Char]` and `pack : [Char] -> String` convert. `showInt : Int -> String` shows a number."
-  , "- There are no type classes, no `show`, no `return` (use `pure`), no modules, no records, no list comprehensions,"
+  , "- There are no type classes, no `show`, no `return` (use `pure`), no records, no list comprehensions,"
   , "  no `where` in a case alternative, no as-patterns, no operator sections (write `\\x -> x + 1`), no floats."
   , "- Every `case` and every function must cover all cases, or it does not compile. End guards with `otherwise`."
   , "- `do` works only for the type `Eff`, the type of effects. Every `if` has an `else`."
@@ -423,19 +424,25 @@ guide = intercalate "\n"
   , "  `resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))`, as in `resolve res llm \"Chat\"`;"
   , "  the interfaces are the values `tui`, `llm`, `self`, `compiler` and `console`."
   , "- To define a name that is listed here differently, say so in the first line: `import Prelude hiding (zip, last)`."
+  , "  The prelude's is still there as `Prelude.zip`."
+  , "- The program can have modules, all in the same text. First comes the program itself, then each module after its header,"
+  , "  which lists what it exports: `module Shapes (Shape(..), area) where`. Without the `(..)` the constructors are private."
+  , "  `import Shapes` gives `Shapes.area`, `import Shapes as S` gives `S.area`, and `import Shapes (area)` gives plain `area`, too."
+  , "  Imports are the first lines of the program or module that uses them. So composing functions needs spaces: `f . g`."
   , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
 
--- The lines of every code block in a reply.
-codeIn : String -> [String]
-codeIn reply = go False (splitLines reply)
+-- The lines of each code block in a reply.
+codeIn : String -> [[String]]
+codeIn reply = go False [] (splitLines reply)
   where
-    go _ [] = []
-    go inside (l :: ls)
-      | startsWith "```" l = go (not inside) ls
-      | inside = l :: go inside ls
-      | otherwise = go inside ls
+    go _ held [] = [reverse held]
+    go inside held (l :: ls)
+      | startsWith "```" l = reverse held :: go (not inside) [] ls
+      | inside = go inside (l :: held) ls
+      | otherwise = go inside held ls
 
--- A top-level definition: its name, the comment above it and its lines.
+-- A top-level definition, an import or the header of a module: its name, the
+-- comment above it and its lines.
 data Chunk = Chunk String [String] [String]
 
 chunkName : Chunk -> String
@@ -444,20 +451,69 @@ chunkName (Chunk name _ _) = name
 chunkLines : Chunk -> [String]
 chunkLines (Chunk _ above body) = above ++ body
 
--- Replace the definitions of a source that are defined again in the new
--- lines, and add the ones that weren't there. An import has to come first.
-merge : String -> [String] -> String
-merge source lines = intercalate "\n" (concatMap chunkLines (imports ++ map replaced old ++ others) ++ [""])
+-- A module in the text of a program: its name and what is in it, the header first.
+-- The program itself comes before them, without a header and with the name "".
+data Section = Section String [Chunk]
+
+sectionName : Section -> String
+sectionName (Section name _) = name
+
+sections : [Chunk] -> [Section]
+sections cs = filter (\(Section _ held) -> not (null held)) (go "" [] cs)
   where
-    old = chunks (splitLines source)
-    new = chunks lines
-    added = map spaced (filter (\c -> not (elem (chunkName c) (map chunkName old))) new)
-    imports = filter isImport added
-    others = filter (\c -> not (isImport c)) added
-    isImport c = chunkName c == "import"
-    replaced c = case filter (\n -> chunkName n == chunkName c) new of
-      [] -> c
-      n :: _ -> keepComment c n
+    go name held [] = [Section name (reverse held)]
+    go name held (c :: rest) =
+      if isHeader c
+        then Section name (reverse held) :: go (stringDrop 7 (chunkName c)) [c] rest
+        else go name (c :: held) rest
+
+isHeader : Chunk -> Bool
+isHeader c = startsWith "module " (chunkName c)
+
+isImport : Chunk -> Bool
+isImport c = startsWith "import " (chunkName c)
+
+-- Put the definitions in some blocks of code into a source: in place of those that are
+-- defined again, and at the end of their module if they weren't there.
+merge : String -> [[String]] -> String
+merge source blocks = intercalate "\n" (concatMap (\(Section _ cs) -> concatMap chunkLines cs) merged ++ [""])
+  where
+    merged = foldl mergeSection (sections (chunks (splitLines source))) (concatMap (\b -> sections (chunks b)) blocks)
+
+mergeSection : [Section] -> Section -> [Section]
+mergeSection old (Section name new)
+  | name == "" = foldl (\ss c -> putIn (homeOf ss c) ss c) old new
+  | any (\s -> sectionName s == name) old = foldl (putIn name) old new
+  | name == "Main" = mergeSection old (Section "" (drop 1 new))
+  | otherwise = old ++ [Section name (map spaced (take 1 new) ++ drop 1 new)]
+
+-- Where a definition goes that doesn't say what module it is for: to the program itself,
+-- unless a single module has it already.
+homeOf : [Section] -> Chunk -> String
+homeOf ss c = case filter (\(Section _ cs) -> any (sameChunk c) cs) ss of
+  [Section name _] | not (isImport c) -> name
+  _ -> case ss of
+    Section name _ :: _ -> name
+    [] -> ""
+
+putIn : String -> [Section] -> Chunk -> [Section]
+putIn name ss c = map (\s -> if sectionName s == name then put s else s) ss
+  where
+    put (Section _ cs) = Section name (putChunk c cs)
+
+-- An import has to come first, but after the header. A header that doesn't say what the
+-- module exports only says where the definitions after it go.
+putChunk : Chunk -> [Chunk] -> [Chunk]
+putChunk c old
+  | isHeader c && not (elem '(' (unpack (concatStrings (chunkLines c)))) = old
+  | any (sameChunk c) old = map (\o -> if sameChunk c o then keepComment o c else o) old
+  | isImport c = case old of
+      h :: rest | isHeader h -> h :: spaced c :: rest
+      _ -> spaced c :: old
+  | otherwise = old ++ [spaced c]
+
+sameChunk : Chunk -> Chunk -> Bool
+sameChunk a b = chunkName a == chunkName b
 
 -- A definition that comes without a comment keeps the one that was there.
 keepComment : Chunk -> Chunk -> Chunk
@@ -489,12 +545,18 @@ chunks lines = go [] lines
       | otherwise = ([], held ++ (l :: ls))
 
 -- The name a line at the left margin defines: its first word, or the first two
--- for a type.
+-- for a type, an import or a module.
 nameOn : String -> String
 nameOn line = case filter (\w -> not (null w)) (splitOn ' ' (unpack line)) of
   [] -> ""
   [w] -> pack w
-  w :: v :: _ -> if elem (pack w) ["data", "type"] then pack w <> " " <> pack v else pack w
+  w :: v :: _ -> if elem (pack w) ["data", "type", "import", "module"]
+    then pack w <> " " <> pack (fromMaybe v (first (splitOn '(' v)))
+    else pack w
+
+first : [a] -> Maybe a
+first [] = Nothing
+first (x :: _) = Just x
 
 blank : String -> Bool
 blank line = all (\c -> c == ' ') (unpack line)
