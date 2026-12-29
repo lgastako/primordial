@@ -122,6 +122,8 @@ test-suite primordial-test
       Primordial.ResolveSpec
       Primordial.Run
       Primordial.SelfHosted.LexerSpec
+      Primordial.SelfHosted.ParserSpec
+      Primordial.SelfHosted.Run
       Primordial.SwapSpec
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec

@@ -1,0 +1,995 @@
+-- From source text to a syntax tree. Operator sequences stay flat in it, because the modules that
+-- are imported decide about fixities, too.
+--
+-- The next token decides what to parse. Where that isn't enough, one thing is tried and then
+-- another (attempt, orElse). The grammar is sketched in the Haskell compiler's parser.
+--
+-- Layout: a block has items that begin in the same column, and every other token of an item has to
+-- be to the right of that. A token that isn't ends the item, and so does one that can't continue it.
+module Parser (ParseError(..), parseModules) where
+
+import Prelude hiding (Failed)
+import Lexer (Token(..), Place(..), Lexeme(..), lex)
+import Syntax
+  ( Span(..), joinSpan, Name(..), isConName
+  , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
+  , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
+  , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), OpItem(..), Literal(..)
+  , typeSpan, exprSpan )
+
+data ParseError = ParseError Place String deriving (Eq, Show)
+
+-- A text with any number of modules. Only the first can be without a header. There is always a
+-- first one, although it may be empty.
+parseModules : String -> Result ParseError [Module]
+parseModules src = case run modules (Layout 0 (Place 0 0)) (State (lex src) (Place 1 1)) of
+  Parsed ms _ -> Ok ms
+  Failed place message -> Err (ParseError place message)
+
+-- Parsers
+
+data Parser a = Parser (Layout -> State -> Reply a)
+
+data Reply a = Parsed a State | Failed Place String
+
+-- The tokens that are left, and the end of the last one that was read.
+data State = State [Token] Place
+
+-- The column of the items of the innermost block, and the place of the current item, whose first
+-- token may be in that column.
+data Layout = Layout Int Place
+
+run : Parser a -> Layout -> State -> Reply a
+run (Parser p) = p
+
+instance Functor Parser where
+  map f (Parser p) = Parser (\layout s -> case p layout s of
+    Parsed x s2 -> Parsed (f x) s2
+    Failed place message -> Failed place message)
+
+instance Pointed Parser where
+  pure x = Parser (\_ s -> Parsed x s)
+
+instance Applicative Parser where
+  pf <*> px = bindParser pf (\f -> map f px)
+
+instance Monad Parser where
+  (>>=) = bindParser
+
+bindParser : Parser a -> (a -> Parser b) -> Parser b
+bindParser (Parser p) f = Parser (\layout s -> case p layout s of
+  Parsed x s2 -> run (f x) layout s2
+  Failed place message -> Failed place message)
+
+visible : Layout -> Token -> Bool
+visible (Layout column first) t = case t.start of
+  place@(Place _ k) -> k > column || place == first
+
+-- The next token, if it can belong to the current item.
+peek : Parser (Maybe Lexeme)
+peek = Parser (\layout s@(State ts _) -> case ts of
+  t :: _ | visible layout t -> Parsed (Just t.lexeme) s
+  _ -> Parsed Nothing s)
+
+-- The next two.
+peekTwo : Parser (Maybe Lexeme, Maybe Lexeme)
+peekTwo = Parser (\layout s@(State ts _) ->
+  let look t = if visible layout t then Just t.lexeme else Nothing
+  in case ts of
+    t :: u :: _ -> Parsed (look t, look u) s
+    [t] -> Parsed (look t, Nothing) s
+    [] -> Parsed (Nothing, Nothing) s)
+
+-- Go on to the token after the next one.
+skip : Parser ()
+skip = Parser (\_ s@(State ts _) -> case ts of
+  t :: rest -> Parsed () (State rest t.end)
+  [] -> Parsed () s)
+
+-- Give up at the next token, saying what should be there instead.
+expected : String -> Parser a
+expected what = Parser (\layout (State ts end) -> case ts of
+  [] -> Failed end ("expected " <> what <> ", but the text ends here")
+  t :: _ -> Failed t.start (case t.lexeme of
+    Wrong message -> message
+    x | visible layout t -> "expected " <> what <> ", but found " <> written x
+      | otherwise -> "expected " <> what <> ", but " <> written x <> " is not indented enough to belong to this"))
+
+-- Give up at the next token for another reason.
+refuse : String -> Parser a
+refuse message = Parser (\_ (State ts end) -> case ts of
+  [] -> Failed end message
+  t :: _ -> Failed t.start message)
+
+written : Lexeme -> String
+written x = case x of
+  Variable m n -> quoted (named m n)
+  Constructor m n -> quoted (named m n)
+  Operator m n -> quoted (named m n)
+  Field n -> quoted ("." <> n)
+  Keyword w -> quoted w
+  Symbol s -> quoted s
+  Number n -> "the number " <> showInt n
+  Character c -> "the character " <> show c
+  Text _ -> "a string"
+  Wrong message -> message
+  where
+    quoted s = "'" <> s <> "'"
+    named m n = case m of
+      Nothing -> n
+      Just q -> q <> "." <> n
+
+-- Without having read anything if it fails.
+attempt : Parser a -> Parser (Maybe a)
+attempt p = Parser (\layout s -> case run p layout s of
+  Parsed x s2 -> Parsed (Just x) s2
+  Failed _ _ -> Parsed Nothing s)
+
+-- The second if the first fails. If both do, the error is that of the one that got farther.
+orElse : Parser a -> Parser a -> Parser a
+orElse p q = Parser (\layout s -> case run p layout s of
+  Parsed x s2 -> Parsed x s2
+  Failed place message -> case run q layout s of
+    Parsed x s2 -> Parsed x s2
+    Failed place2 message2 -> if place > place2 then Failed place message else Failed place2 message2)
+
+here : Parser Place
+here = Parser (\_ s@(State ts end) -> case ts of
+  t :: _ -> Parsed t.start s
+  [] -> Parsed end s)
+
+lastEnd : Parser Place
+lastEnd = Parser (\_ s@(State _ end) -> Parsed end s)
+
+-- Something that is made from its span.
+spanning : Parser (Span -> a) -> Parser a
+spanning p = do
+  start <- here
+  f <- p
+  end <- lastEnd
+  pure (f (Span start end))
+
+symbol : String -> Parser ()
+symbol s = do
+  next <- peek
+  case next of
+    Just (Symbol t) | t == s -> skip
+    _ -> expected ("'" <> s <> "'")
+
+keyword : String -> Parser ()
+keyword w = do
+  next <- peek
+  case next of
+    Just (Keyword v) | v == w -> skip
+    _ -> expected ("'" <> w <> "'")
+
+-- As many as there are, each of which begins with a certain token.
+many : (Lexeme -> Bool) -> Parser a -> Parser [a]
+many begins p = go []
+  where
+    go found = do
+      next <- peek
+      case next of
+        Just x | begins x -> p >>= \y -> go (y :: found)
+        _ -> pure (reverse found)
+
+-- One or more, with a symbol between them.
+separated : String -> Parser a -> Parser [a]
+separated sep p = p >>= \x -> go [x]
+  where
+    go found = do
+      next <- peek
+      case next of
+        Just (Symbol s) | s == sep -> do
+          skip
+          x <- p
+          go (x :: found)
+        _ -> pure (reverse found)
+
+-- Any number with commas between them, between two symbols.
+enclosed : String -> String -> Parser a -> Parser [a]
+enclosed open close p = do
+  symbol open
+  next <- peek
+  case next of
+    Just (Symbol s) | s == close -> do
+      skip
+      pure []
+    _ -> do
+      xs <- separated "," p
+      symbol close
+      pure xs
+
+backticked : Parser a -> Parser a
+backticked p = do
+  symbol "`"
+  x <- p
+  symbol "`"
+  pure x
+
+-- The items of a block, each of which begins with a certain token. There are none if the next token
+-- isn't to the right of the enclosing block.
+block : (Lexeme -> Bool) -> Parser a -> Parser [a]
+block begins p = Parser (\(Layout column _) s@(State ts _) -> case ts of
+  Token (Place _ k) _ _ :: _ | k > column -> blockItems begins p k [] s
+  _ -> Parsed [] s)
+
+blockItems : (Lexeme -> Bool) -> Parser a -> Int -> [a] -> State -> Reply [a]
+blockItems begins p column found s@(State ts _) = case ts of
+  Token place@(Place _ k) _ x :: _ | k == column && begins x -> case run p (Layout column place) s of
+    Parsed y s2 -> blockItems begins p column (y :: found) s2
+    Failed place2 message -> Failed place2 message
+  _ -> Parsed (reverse found) s
+
+-- Names
+
+isVarOp : String -> Bool
+isVarOp o = not (isConName (Name o))
+
+name : Maybe String -> String -> Name
+name Nothing n = Name n
+name (Just m) n = Qualified m n
+
+variable : Parser Name
+variable = do
+  next <- peek
+  case next of
+    Just (Variable Nothing n) -> map (\_ -> Name n) skip
+    _ -> expected "a name that begins with a small letter"
+
+constructor : Parser String
+constructor = do
+  next <- peek
+  case next of
+    Just (Constructor Nothing n) -> map (\_ -> n) skip
+    _ -> expected "a name that begins with a capital letter"
+
+qualifiedConstructor : Parser Name
+qualifiedConstructor = do
+  next <- peek
+  case next of
+    Just (Constructor m n) -> map (\_ -> name m n) skip
+    _ -> expected "a name that begins with a capital letter"
+
+-- f or (+), where they are defined
+defined : Parser Name
+defined = do
+  next <- peek
+  case next of
+    Just (Symbol "(") -> do
+      skip
+      o <- variableOperator
+      symbol ")"
+      pure o
+    _ -> variable
+
+variableOperator : Parser Name
+variableOperator = do
+  next <- peek
+  case next of
+    Just (Operator Nothing o) | isVarOp o -> map (\_ -> Name o) skip
+    _ -> expected "an operator"
+
+-- Modules
+
+modules : Parser [Module]
+modules = do
+  next <- peek
+  first <- case next of
+    Just (Keyword "module") -> headed
+    _ -> body Nothing
+  go [first]
+  where
+    go found = do
+      next <- peek
+      case next of
+        Just (Keyword "module") -> headed >>= \m -> go (m :: found)
+        _ -> atEnd >>= \_ -> pure (reverse found)
+    headed = header >>= \h -> body (Just h)
+
+atEnd : Parser ()
+atEnd = Parser (\_ s@(State ts _) -> case ts of
+  [] -> Parsed () s
+  t :: _ -> Failed t.start (case t.lexeme of
+    Wrong message -> message
+    x -> "unexpected " <> written x))
+
+body : Maybe Header -> Parser Module
+body h = do
+  imports <- block (\x -> x == Keyword "import") importDecl
+  decls <- block (\x -> beginsTopDecl x) topDecl
+  pure (Module h imports (groupClauses decls))
+
+-- Headers begin at the left margin and nothing else of them does, so that programs that edit
+-- source can find modules by looking at lines.
+header : Parser Header
+header = Parser (\_ s@(State ts _) -> case ts of
+  Token place@(Place _ 1) _ _ :: _ -> run (spanning headerRest) (Layout 1 place) s
+  _ -> run (refuse "the header of a module has to begin at the left margin") (Layout 0 (Place 0 0)) s)
+
+headerRest : Parser (Span -> Header)
+headerRest = do
+  keyword "module"
+  n <- moduleName
+  next <- peek
+  es <- case next of
+    Just (Symbol "(") -> entities
+    _ -> refuse ("a module has to say what it exports: module " <> n <> " (...) where")
+  keyword "where"
+  pure (\s -> Header s n es)
+
+moduleName : Parser String
+moduleName = do
+  next <- peek
+  case next of
+    Just (Constructor (Just _) _) -> refuse "the name of a module is a single word"
+    _ -> constructor
+
+importDecl : Parser Import
+importDecl = spanning (do
+  keyword "import"
+  n <- moduleName
+  next <- peek
+  alias <- case next of
+    Just (Variable Nothing "as") -> skip >>= \_ -> map Just constructor
+    _ -> pure Nothing
+  next2 <- peek
+  list <- case next2 of
+    Just (Variable Nothing "hiding") -> skip >>= \_ -> map Hiding entities
+    Just (Symbol "(") -> map Openly entities
+    _ -> pure (Openly [])
+  pure (\s -> Import s n alias list))
+
+entities : Parser [Entity]
+entities = enclosed "(" ")" (spanning (do
+  next <- peek
+  case next of
+    Just (Constructor Nothing n) -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "(") -> do
+          skip
+          symbol ".."
+          symbol ")"
+          pure (\s -> Entity s (Name n) True)
+        _ -> pure (\s -> Entity s (Name n) False)
+    Just (Symbol "(") -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Operator Nothing o) -> do
+          skip
+          symbol ")"
+          pure (\s -> Entity s (Name o) False)
+        _ -> expected "an operator"
+    Just (Variable Nothing n) -> do
+      skip
+      pure (\s -> Entity s (Name n) False)
+    _ -> expected "a name"))
+
+-- Declarations
+
+beginsTopDecl : Lexeme -> Bool
+beginsTopDecl x = case x of
+  Keyword w -> elem w ["data", "type", "class", "instance"] || beginsDecl x
+  _ -> beginsDecl x
+
+-- One that can also be in let and where: a fixity, a signature or an equation.
+beginsDecl : Lexeme -> Bool
+beginsDecl x = case x of
+  Keyword w -> elem w ["infix", "infixl", "infixr"] || beginsPattern x
+  _ -> beginsPattern x
+
+topDecl : Parser Decl
+topDecl = do
+  next <- peek
+  case next of
+    Just (Keyword "data") -> dataDecl
+    Just (Keyword "type") -> typeDecl
+    Just (Keyword "class") -> classDecl
+    Just (Keyword "instance") -> instanceDecl
+    _ -> decl
+
+decl : Parser Decl
+decl = do
+  next <- peek
+  case next of
+    Just (Keyword "infixl") -> fixityDecl AssocLeft
+    Just (Keyword "infixr") -> fixityDecl AssocRight
+    Just (Keyword "infix") -> fixityDecl AssocNone
+    _ -> spanning (do
+      signed <- attempt (separated "," defined >>= \ns -> symbol ":" >>= \_ -> pure ns)
+      case signed of
+        Just ns -> do
+          t <- signatureType
+          pure (\s -> DSig s ns t)
+        Nothing -> do
+          (n, ps) <- orElse infixLeft prefixLeft
+          r <- rhs "=" signatureType
+          pure (\s -> DFun s n [Clause s ps r]))
+
+-- The left side of an equation: x <+> y, x `op` y, f x y or (<+>) x y
+infixLeft : Parser (Name, [Pat])
+infixLeft = do
+  l <- applied
+  next <- peek
+  o <- case next of
+    Just (Symbol "`") -> backticked variable
+    _ -> variableOperator
+  r <- applied
+  pure (o, [l, r])
+
+prefixLeft : Parser (Name, [Pat])
+prefixLeft = do
+  n <- defined
+  ps <- many beginsPattern atomicPattern
+  pure (n, ps)
+
+decls : Parser [Decl]
+decls = map groupClauses (block beginsDecl decl)
+
+-- One definition of the equations for the same name that follow each other. Here and wherever else
+-- spans are joined one after the other, they are evaluated: nobody may look at them for long.
+groupClauses : [Decl] -> [Decl]
+groupClauses [] = []
+groupClauses (DFun s n cs :: ds) = more s (reverse cs) ds
+  where
+    more s2 found (DFun s3 m cs2 :: rest) | m == n = (more $! joinSpan s2 s3) (reverse cs2 ++ found) rest
+    more s2 found rest = DFun s2 n (reverse found) :: groupClauses rest
+groupClauses (d :: ds) = d :: groupClauses ds
+
+fixityDecl : Assoc -> Parser Decl
+fixityDecl assoc = spanning (do
+  skip
+  next <- peek
+  precedence <- case next of
+    Just (Number n) | n >= 0 && n <= 9 -> map (\_ -> n) skip
+    Just (Number _) -> refuse "the precedence of an operator is between 0 and 9"
+    _ -> expected "a precedence between 0 and 9"
+  o <- operatorName
+  more <- moreOperators []
+  pure (\s -> DFixity s (OpFixity assoc precedence) (o :: more)))
+
+-- A comma only belongs to the list if an operator follows. So a block that ends with one of these
+-- can have a comma after it: (case e of p -> x where infix 4 ==, y)
+moreOperators : [Name] -> Parser [Name]
+moreOperators found = do
+  next <- peekTwo
+  let more = skip >>= \_ -> operatorName >>= \o -> moreOperators (o :: found)
+  case next of
+    (Just (Symbol ","), Just (Operator Nothing _)) -> more
+    (Just (Symbol ","), Just (Symbol "`")) -> more
+    _ -> pure (reverse found)
+
+operatorName : Parser Name
+operatorName = do
+  next <- peek
+  case next of
+    Just (Operator Nothing o) -> map (\_ -> Name o) skip
+    Just (Symbol "`") -> backticked (do
+      next2 <- peek
+      case next2 of
+        Just (Constructor Nothing n) -> map (\_ -> Name n) skip
+        _ -> variable)
+    _ -> expected "an operator"
+
+dataDecl : Parser Decl
+dataDecl = spanning (do
+  skip
+  n <- constructor
+  ps <- many beginsParam typeParam
+  next <- peek
+  cons <- case next of
+    Just (Symbol "=") -> skip >>= \_ -> separated "|" conDecl
+    _ -> pure []
+  next2 <- peek
+  classes <- case next2 of
+    Just (Keyword "deriving") -> skip >>= \_ -> derived
+    _ -> pure []
+  pure (\s -> DData s (Name n) ps cons classes))
+
+derived : Parser [(Span, Name)]
+derived = do
+  next <- peek
+  case next of
+    Just (Symbol "(") -> enclosed "(" ")" oneClass
+    _ -> map (\c -> [c]) oneClass
+  where
+    oneClass = spanning (map (\n s -> (s, n)) qualifiedConstructor)
+
+beginsParam : Lexeme -> Bool
+beginsParam x = case x of
+  Variable Nothing _ -> True
+  Symbol "{" -> True
+  _ -> False
+
+typeParam : Parser TypeParam
+typeParam = do
+  next <- peek
+  case next of
+    Just (Symbol "{") -> do
+      skip
+      v <- variable
+      symbol "}"
+      pure (RowParam v)
+    _ -> map AnyParam variable
+
+-- a :+ b, a `Con` b, Con a b or Con { x, y : a }
+conDecl : Parser ConDecl
+conDecl = spanning (orElse infixCon prefixCon)
+  where
+    infixCon = do
+      l <- typeApplied
+      next <- peek
+      o <- case next of
+        Just (Operator Nothing o) | not (isVarOp o) -> map (\_ -> o) skip
+        Just (Symbol "`") -> backticked constructor
+        _ -> expected "an operator that begins with ':'"
+      r <- typeApplied
+      pure (\s -> ConDecl s (Name o) [] [l, r])
+    prefixCon = do
+      n <- constructor
+      next <- peekTwo
+      case next of
+        -- Braces can also be a row of effects, which begins with a constructor.
+        (Just (Symbol "{"), Just (Variable Nothing _)) -> do
+          fs <- map concat (enclosed "{" "}" fieldTypes)
+          pure (\s -> ConDecl s (Name n) (map (\(f, _) -> f) fs) (map (\(_, t) -> t) fs))
+        _ -> do
+          ts <- many beginsType atomicType
+          pure (\s -> ConDecl s (Name n) [] ts)
+
+-- x, y : a. The comma before the next field looks the same as one between two names of the same type,
+-- so this reads as many names as there are before a colon.
+fieldTypes : Parser [(Name, Type)]
+fieldTypes = do
+  ns <- separated "," variable
+  symbol ":"
+  t <- type'
+  pure (map (\n -> (n, t)) ns)
+
+typeDecl : Parser Decl
+typeDecl = spanning (do
+  skip
+  n <- constructor
+  ps <- many beginsParam typeParam
+  symbol "="
+  t <- type'
+  pure (\s -> DType s (Name n) ps t))
+
+classDecl : Parser Decl
+classDecl = spanning (do
+  skip
+  ctx <- context
+  n <- constructor
+  v <- variable
+  ds <- members
+  pure (\s -> DClass s ctx (Name n) v ds))
+
+instanceDecl : Parser Decl
+instanceDecl = spanning (do
+  skip
+  ctx <- context
+  n <- qualifiedConstructor
+  t <- atomicType
+  ds <- members
+  pure (\s -> DInstance s "Main" ctx n t ds))
+
+members : Parser [Decl]
+members = do
+  next <- peek
+  case next of
+    Just (Keyword "where") -> skip >>= \_ -> decls
+    _ -> pure []
+
+-- What follows the left side of an equation or a pattern, with = or -> in it, and how to parse
+-- the type of an annotation in a guard.
+rhs : String -> Parser Type -> Parser Rhs
+rhs sep annotation = spanning (do
+  next <- peek
+  b <- case next of
+    Just (Symbol "|") -> map Guarded (many (\x -> x == Symbol "|") guard)
+    _ -> symbol sep >>= \_ -> map Unguarded expr
+  ds <- members
+  pure (\s -> Rhs s b ds))
+  where
+    guard = spanning (do
+      skip
+      c <- exprWith annotation
+      symbol sep
+      e <- expr
+      pure (\s -> Guard s c e))
+
+-- Types
+
+type' : Parser Type
+type' = do
+  t <- typeApplied
+  next <- peek
+  case next of
+    Just (Symbol "->") -> do
+      skip
+      r <- type'
+      pure (TFun (joinSpan (typeSpan t) (typeSpan r)) t r)
+    _ -> pure t
+
+-- The type of a signature or annotation, which can begin with constraints.
+signatureType : Parser Type
+signatureType = spanning (do
+  ctx <- context
+  t <- type'
+  pure (case ctx of
+    [] -> \_ -> t
+    _ -> \s -> TQual s ctx t))
+
+-- Eq a => or (Eq a, Show b) =>, or nothing
+context : Parser [Pred]
+context = do
+  found <- attempt (do
+    next <- peek
+    ps <- case next of
+      Just (Symbol "(") -> enclosed "(" ")" constraint
+      _ -> map (\p -> [p]) constraint
+    symbol "=>"
+    pure ps)
+  case found of
+    Just [] -> refuse "there is no constraint before the '=>'"
+    Just ps -> pure ps
+    Nothing -> pure []
+  where
+    constraint = spanning (do
+      n <- qualifiedConstructor
+      t <- atomicType
+      pure (\s -> Pred s n t))
+
+typeApplied : Parser Type
+typeApplied = do
+  t <- atomicType
+  ts <- many beginsType atomicType
+  pure (foldl (\f x -> (TApp $! joinSpan (typeSpan f) (typeSpan x)) f x) t ts)
+
+beginsType : Lexeme -> Bool
+beginsType x = case x of
+  Variable Nothing _ -> True
+  Constructor _ _ -> True
+  Symbol s -> s == "(" || s == "[" || s == "{"
+  _ -> False
+
+atomicType : Parser Type
+atomicType = spanning (do
+  next <- peek
+  case next of
+    Just (Variable Nothing v) -> map (\_ s -> TVar s (Name v)) skip
+    Just (Constructor m n) -> map (\_ s -> TCon s (name m n)) skip
+    Just (Symbol "(") -> do
+      ts <- enclosed "(" ")" type'
+      pure (case ts of
+        [t] -> \_ -> t
+        _ -> \s -> TTuple s ts)
+    Just (Symbol "[") -> do
+      skip
+      next2 <- peek
+      case next2 of
+        -- The type constructor of lists by itself
+        Just (Symbol "]") -> map (\_ s -> TCon s (Name "[]")) skip
+        _ -> do
+          t <- type'
+          symbol "]"
+          pure (\s -> TList s t)
+    Just (Symbol "{") -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "}") -> map (\_ s -> TRow s [] Nothing) skip
+        _ -> do
+          ls <- separated "," (spanning (map (\n s -> TCon s n) qualifiedConstructor))
+          next3 <- peek
+          rest <- case next3 of
+            Just (Symbol "|") -> skip >>= \_ -> map Just (spanning (map (\v s -> TVar s v) variable))
+            _ -> pure Nothing
+          symbol "}"
+          pure (\s -> TRow s ls rest)
+    _ -> expected "a type")
+
+-- Patterns
+
+-- Applied constructors with constructor operators between them.
+pattern : Parser Pat
+pattern = spanning (do
+  p <- applied
+  go [OpOperand p])
+  where
+    go found = do
+      next <- peek
+      case next of
+        Just (Operator _ o) | not (isVarOp o) -> more found
+        Just (Symbol "`") -> more found
+        _ -> pure (case found of
+          [OpOperand p] -> \_ -> p
+          _ -> \s -> POpSeq s (reverse found))
+    more found = do
+      o <- spanning (map (\n s -> OpOperator s n) constructorOperator)
+      p <- applied
+      go (OpOperand p :: o :: found)
+
+constructorOperator : Parser Name
+constructorOperator = do
+  next <- peek
+  case next of
+    Just (Operator m o) | not (isVarOp o) -> map (\_ -> name m o) skip
+    Just (Symbol "`") -> backticked qualifiedConstructor
+    _ -> expected "a constructor"
+
+-- A constructor with arguments, or an atomic pattern.
+applied : Parser Pat
+applied = do
+  next <- peek
+  case next of
+    Just (Constructor m n) -> spanning (do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
+        _ -> map (\ps s -> PCon s (name m n) ps) (many beginsPattern atomicPattern))
+    _ -> atomicPattern
+
+beginsPattern : Lexeme -> Bool
+beginsPattern x = case x of
+  Variable Nothing _ -> True
+  Constructor _ _ -> True
+  Keyword w -> w == "_"
+  Symbol s -> s == "(" || s == "["
+  _ -> isLiteral x
+
+-- One that needs no parentheses as an argument.
+atomicPattern : Parser Pat
+atomicPattern = spanning (do
+  next <- peek
+  case next of
+    Just (Keyword "_") -> map (\_ s -> PWild s) skip
+    Just (Variable Nothing v) -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "@") -> skip >>= \_ -> map (\p s -> PAs s (Name v) p) atomicPattern
+        _ -> pure (\s -> PVar s (Name v))
+    Just (Constructor m n) -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
+        _ -> pure (\s -> PCon s (name m n) [])
+    Just (Symbol "(") -> do
+      ps <- enclosed "(" ")" pattern
+      pure (case ps of
+        [p] -> \_ -> p
+        _ -> \s -> PTuple s ps)
+    Just (Symbol "[") -> map (\ps s -> PList s ps) (enclosed "[" "]" pattern)
+    Just x | isLiteral x -> map (\l s -> PLit s l) literal
+    _ -> expected "a pattern")
+
+-- The fields of a record in an expression or a pattern. { text } is short for { text = text },
+-- given how to make a variable.
+record : Parser a -> (Span -> Name -> a) -> Parser [Syntax.Field a]
+record p var = do
+  symbol "{"
+  fs <- separated "," (spanning (do
+    n <- variable
+    next <- peek
+    x <- case next of
+      Just (Symbol "=") -> skip >>= \_ -> map Just p
+      _ -> pure Nothing
+    pure (\s -> Syntax.Field s n (fromMaybe (var s n) x))))
+  symbol "}"
+  pure fs
+
+isLiteral : Lexeme -> Bool
+isLiteral x = case x of
+  Number _ -> True
+  Character _ -> True
+  Text _ -> True
+  _ -> False
+
+literal : Parser Literal
+literal = do
+  next <- peek
+  case next of
+    Just (Number n) -> map (\_ -> LInt n) skip
+    Just (Character c) -> map (\_ -> LChar c) skip
+    Just (Text s) -> map (\_ -> LString s) skip
+    _ -> expected "a literal"
+
+-- Expressions
+
+expr : Parser Expr
+expr = exprWith signatureType
+
+-- Given how to parse the type of an annotation that isn't in brackets.
+exprWith : Parser Type -> Parser Expr
+exprWith annotation = do
+  e <- operators annotation
+  next <- peek
+  case next of
+    Just (Symbol ":") -> do
+      skip
+      t <- annotation
+      pure (EAnn (joinSpan (exprSpan e) (typeSpan t)) e t)
+    _ -> pure e
+
+-- Operands with operators between them. An operand by itself is just that.
+operators : Parser Type -> Parser Expr
+operators annotation = spanning (operand [] >>= go)
+  where
+    go found = do
+      next <- peek
+      case next of
+        Just (Operator m o) -> do
+          op <- spanning (map (\_ s -> OpOperator s (name m o)) skip)
+          operand (op :: found) >>= go
+        Just (Symbol "`") -> do
+          op <- spanning (map (\n s -> OpOperator s n) (backticked functionName))
+          operand (op :: found) >>= go
+        _ -> pure (case found of
+          [OpOperand e] -> \_ -> e
+          _ -> \s -> EOpSeq s (reverse found))
+    operand found = do
+      next <- peek
+      case next of
+        Just (Operator Nothing "-") -> do
+          minus <- spanning (map (\_ s -> OpNegate s) skip)
+          e <- prefixed annotation
+          pure (OpOperand e :: minus :: found)
+        _ -> do
+          e <- prefixed annotation
+          pure (OpOperand e :: found)
+
+functionName : Parser Name
+functionName = do
+  next <- peek
+  case next of
+    Just (Variable m n) -> map (\_ -> name m n) skip
+    Just (Constructor m n) -> map (\_ -> name m n) skip
+    _ -> expected "a name"
+
+-- What begins with a keyword or a backslash and goes on as far as possible, or an application.
+prefixed : Parser Type -> Parser Expr
+prefixed annotation = do
+  next <- peek
+  case next of
+    Just (Symbol "\\") -> spanning (do
+      skip
+      p <- atomicPattern
+      ps <- many beginsPattern atomicPattern
+      symbol "->"
+      e <- exprWith annotation
+      pure (\s -> ELam s (p :: ps) e))
+    Just (Keyword "let") -> spanning (do
+      skip
+      ds <- decls
+      keyword "in"
+      e <- exprWith annotation
+      pure (\s -> ELet s ds e))
+    Just (Keyword "if") -> spanning (do
+      skip
+      c <- expr
+      keyword "then"
+      t <- expr
+      keyword "else"
+      e <- exprWith annotation
+      pure (\s -> EIf s c t e))
+    Just (Keyword "case") -> spanning (do
+      skip
+      e <- expr
+      keyword "of"
+      as <- block beginsPattern alternative
+      pure (\s -> ECase s e as))
+    Just (Keyword "do") -> spanning (do
+      skip
+      ss <- block beginsStatement (statement annotation)
+      case last ss of
+        Nothing -> expected "a statement"
+        Just (SExpr _ _) -> pure (\s -> EDo s ss)
+        _ -> refuse "the last statement of a do block has to be an expression")
+    _ -> application
+
+alternative : Parser CaseAlt
+alternative = spanning (do
+  p <- pattern
+  r <- rhs "->" typeApplied
+  pure (\s -> CaseAlt s p r))
+
+beginsStatement : Lexeme -> Bool
+beginsStatement x = case x of
+  Keyword w -> elem w ["_", "let", "if", "case", "do"]
+  Symbol s -> elem s ["(", "[", "\\"]
+  Operator Nothing o -> o == "-"
+  _ -> beginsAtom x
+
+statement : Parser Type -> Parser Stmt
+statement annotation = spanning (do
+  next <- peek
+  case next of
+    -- What follows decides whether this is a statement or an expression.
+    Just (Keyword "let") -> do
+      start <- here
+      skip
+      ds <- decls
+      next2 <- peek
+      case next2 of
+        Just (Keyword "in") -> do
+          skip
+          e <- exprWith annotation
+          end <- lastEnd
+          pure (\s -> SExpr s (ELet (Span start end) ds e))
+        _ -> pure (\s -> SLet s ds)
+    _ -> do
+      bound <- attempt (pattern >>= \p -> symbol "<-" >>= \_ -> pure p)
+      e <- exprWith annotation
+      pure (case bound of
+        Just p -> \s -> SBind s p e
+        Nothing -> \s -> SExpr s e))
+
+application : Parser Expr
+application = do
+  f <- operandWithFields
+  xs <- many beginsAtom operandWithFields
+  pure (foldl (\g x -> (EApp $! joinSpan (exprSpan g) (exprSpan x)) g x) f xs)
+
+-- What follows an operand without being applied to it, .text or { text = x }, is part of it. So
+-- f m { text = x } and f m.text have one argument.
+operandWithFields : Parser Expr
+operandWithFields = atom >>= go
+  where
+    go e = do
+      next <- peek
+      case next of
+        Just (Field n) -> do
+          s <- spanning (map (\_ s -> s) skip)
+          go $! ((EField $! joinSpan (exprSpan e) s) e (Name n) [])
+        Just (Symbol "{") -> do
+          (s, fs) <- spanning (map (\fs s -> (s, fs)) (record expr EVar))
+          go $! ((EUpdate $! joinSpan (exprSpan e) s) e fs [])
+        _ -> pure e
+
+beginsAtom : Lexeme -> Bool
+beginsAtom x = case x of
+  Variable _ _ -> True
+  Constructor _ _ -> True
+  Symbol s -> s == "(" || s == "["
+  _ -> isLiteral x
+
+atom : Parser Expr
+atom = spanning (do
+  next <- peek
+  case next of
+    Just (Variable m n) -> map (\_ s -> EVar s (name m n)) skip
+    Just (Constructor m n) -> do
+      skip
+      next2 <- peek
+      case next2 of
+        Just (Symbol "{") -> map (\fs s -> ERecord s (name m n) fs) (record expr EVar)
+        _ -> pure (\s -> ECon s (name m n))
+    Just (Symbol "(") -> parenthesised
+    Just (Symbol "[") -> map (\es s -> EList s es) (enclosed "[" "]" expr)
+    Just x | isLiteral x -> map (\l s -> ELit s l) literal
+    _ -> expected "an expression")
+
+-- (+), an expression in parentheses, or a tuple
+parenthesised : Parser (Span -> Expr)
+parenthesised = do
+  reference <- attempt (do
+    symbol "("
+    next <- peek
+    o <- case next of
+      Just (Operator m o) -> map (\_ -> name m o) skip
+      _ -> expected "an operator"
+    symbol ")"
+    pure o)
+  case reference of
+    Just o -> pure (\s -> if isConName o then ECon s o else EVar s o)
+    Nothing -> do
+      es <- enclosed "(" ")" expr
+      pure (case es of
+        [e] -> \_ -> e
+        _ -> \s -> ETuple s es)

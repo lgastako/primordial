@@ -15,10 +15,6 @@ import Primordial.Prelude
 
 import Control.Lens              ( toListOf )
 import Data.Generics.Product     ( types )
-import System.Directory          ( listDirectory )
-import System.FilePath           ( takeExtension
-                                 , (</>)
-                                 )
 import Test.Hspec                ( Spec
                                  , describe
                                  , it
@@ -37,9 +33,10 @@ import Test.QuickCheck           ( Property
 import qualified Data.Char as C
 import qualified Data.Set  as Set
 import qualified Data.Text as T
-import qualified Numeric   as N
 
-import Primordial.Run            ( runMainInStack )
+import Primordial.SelfHosted.Run ( allSources
+                                 , applied
+                                 )
 import Primordial.Syntax         ( parseFlatModules )
 import Primordial.Syntax.AST
 import Primordial.Syntax.Gen     ( genModule )
@@ -49,30 +46,10 @@ import Primordial.Syntax.Lexer   ( reservedOps
 import Primordial.Syntax.Parser  ( tokenSpans )
 import Primordial.Syntax.Pretty  ( renderModule )
 
--- | What the lexer in the language makes of each source, one token on each line. The stack is as
--- small as in a browser.
+-- | What the lexer in the language makes of each source, one token on each line.
 lexed :: [Text] -> IO (Either Text [Text])
-lexed sources = do
-  modules <- traverse readFile ["compiler/Lexer.prim", "compiler/ShowTokens.prim"]
-  let program = T.unlines $
-        [ "import Lexer (lex)", "import ShowTokens (showTokens)", "main : String"
-        , "main = intercalate \"\\n;\\n\" (map (\\s -> showTokens (lex s)) sources)"
-        , "sources : [String]"
-        , "sources = [" <> T.intercalate ", " (map quoted sources) <> "]" ] <> modules
-  shown <- runMainInStack 1 program
-  pure $ do
-    -- It is shown as a literal of JavaScript, which is one of Haskell if there is only ASCII in it.
-    text <- note "not a string" . readMaybe . T.unpack =<< shown
-    pure (map T.strip (T.splitOn "\n;\n" (T.pack text <> "\n")))
-
--- | A string literal, with nothing in it but ASCII.
-quoted :: Text -> Text
-quoted s = "\"" <> T.concatMap escaped s <> "\""
-  where
-    escaped c
-      | c == '"' || c == '\\'            = T.pack ['\\', c]
-      | C.isAscii c && not (C.isControl c) = T.singleton c
-      | otherwise                        = "\\u{" <> cs (N.showHex (C.ord c) "") <> "}"
+lexed = applied ["Lexer", "ShowTokens"] ["import Lexer (lex)", "import ShowTokens (showTokens)"]
+  "\\s -> showTokens (lex s)"
 
 -- | The tokens that the Haskell compiler reads, in the same form.
 expected :: Text -> Either Text [Text]
@@ -144,10 +121,8 @@ prop_selfHostedLexer = withMaxSuccess 4 . forAll (vectorOf 40 genModule) $ \ms -
 spec_selfHostedLexer :: Spec
 spec_selfHostedLexer = describe "the lexer in the language itself" $ do
   it "reads the same tokens as the Haskell compiler in all of our sources" $ do
-    files <- concat <$> for ["compiler", "examples", "prelude"] (\dir ->
-      map (dir </>) . filter ((== ".prim") . takeExtension) <$> listDirectory dir)
-    length files `shouldSatisfy` (> 8)
-    sources <- traverse readFile files
+    sources <- allSources
+    length sources `shouldSatisfy` (> 8)
     found   <- lexed sources
     map (map T.lines) found `shouldBe` traverse expected sources
 

@@ -1,0 +1,15 @@
+-- Prints the syntax tree of the source that it reads, or what is wrong with it.
+--   primordial run compiler/tree.prim --bindings compiler/bindings.json < FILE
+
+import Input (readAll)
+import Lexer (Place(..))
+import Parser (ParseError(..), parseModules)
+
+main : Resolver -> Eff {Console} ()
+main res = do
+  console <- resolve res console "Out"
+  case console of
+    Err _ -> pure ()
+    Ok out -> readAll out >>= \src -> consolePrint out (case parseModules src of
+      Ok ms -> show ms
+      Err (ParseError (Place l k) message) -> showInt l <> ":" <> showInt k <> ": " <> message)

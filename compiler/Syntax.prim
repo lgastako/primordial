@@ -1,0 +1,186 @@
+-- The syntax tree. It has the shape of the one in the Haskell compiler (Primordial.Syntax.AST),
+-- constructor for constructor, so that the two can be compared (see ParserSpec.hs).
+module Syntax
+  ( Span(..), joinSpan, Name(..), unName, isConName
+  , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
+  , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
+  , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
+  , typeSpan, exprSpan
+  ) where
+
+import Lexer (Place)
+
+-- Where a node comes from; the end is the place after its last character.
+data Span = Span Place Place deriving (Eq, Show)
+
+-- The smallest one that covers both, of which the first comes first.
+joinSpan : Span -> Span -> Span
+joinSpan (Span a _) (Span _ b) = Span a b
+
+-- Names as they are written, area or Shapes.area. Resolving names makes Global ones of those that
+-- stand for a top-level definition: the module that defines it, and its name there.
+data Name = Name String | Qualified String String | Global String String deriving (Eq, Ord, Show)
+
+-- Without the module.
+unName : Name -> String
+unName n = case n of
+  Name t -> t
+  Qualified _ t -> t
+  Global _ t -> t
+
+-- Constructors begin with a capital letter, and the operators among them with a colon.
+isConName : Name -> Bool
+isConName n = case unpack (unName n) of
+  c :: _ -> c >= 'A' && c <= 'Z' || c == ':'
+  [] -> False
+
+data Module = Module (Maybe Header) [Import] [Decl] deriving (Eq, Show)
+
+-- module Shapes (Shape, area) where
+data Header = Header Span String [Entity] deriving (Eq, Show)
+
+-- import Shapes as S (area)
+data Import = Import Span String (Maybe String) ImportList deriving (Eq, Show)
+
+data ImportList = Openly [Entity] | Hiding [Entity] deriving (Eq, Show)
+
+-- A name in one of these lists, and whether it comes with the constructors of a type: T(..)
+data Entity = Entity Span Name Bool deriving (Eq, Show)
+
+data Decl
+  -- f, g : t
+  = DSig Span [Name] Type
+  -- All equations for a name that follow each other
+  | DFun Span Name [Clause]
+  -- data T a = C a | D deriving (Eq, Show)
+  | DData Span Name [TypeParam] [ConDecl] [(Span, Name)]
+  -- class Eq a => Ord a where ...: superclasses, name, variable, signatures and defaults
+  | DClass Span [Pred] Name Name [Decl]
+  -- instance Eq a => Eq [a] where ...: the module it is in (resolving names fills that in),
+  -- context, class, type and methods
+  | DInstance Span String [Pred] Name Type [Decl]
+  | DType Span Name [TypeParam] Type
+  -- infixl 6 +, -
+  | DFixity Span OpFixity [Name]
+  deriving (Eq, Show)
+
+-- a, or {r} for a row of effects
+data TypeParam = AnyParam Name | RowParam Name deriving (Eq, Show)
+
+-- A constructor, the names of its fields if it is a record, and their types
+data ConDecl = ConDecl Span Name [Name] [Type] deriving (Eq, Show)
+
+data Assoc = AssocLeft | AssocRight | AssocNone deriving (Eq, Show)
+
+data OpFixity = OpFixity Assoc Int deriving (Eq, Show)
+
+-- One equation
+data Clause = Clause Span [Pat] Rhs deriving (Eq, Show)
+
+-- What an equation or an alternative gives, and its where bindings
+data Rhs = Rhs Span Body [Decl] deriving (Eq, Show)
+
+data Body = Unguarded Expr | Guarded [Guard] deriving (Eq, Show)
+
+data Guard = Guard Span Expr Expr deriving (Eq, Show)
+
+data Type
+  = TVar Span Name
+  | TCon Span Name
+  | TApp Span Type Type
+  | TFun Span Type Type
+  -- Never one element; () has none
+  | TTuple Span [Type]
+  | TList Span Type
+  -- {A, B | r}: constructors, and perhaps a variable for the rest
+  | TRow Span [Type] (Maybe Type)
+  -- Eq a => a -> Bool: only as the whole type of a signature or an annotation
+  | TQual Span [Pred] Type
+  deriving (Eq, Show)
+
+-- Eq a
+data Pred = Pred Span Name Type deriving (Eq, Show)
+
+data Pat
+  = PVar Span Name
+  | PWild Span
+  -- x@p
+  | PAs Span Name Pat
+  | PLit Span Literal
+  | PCon Span Name [Pat]
+  | PRecord Span Name [Field Pat]
+  | PTuple Span [Pat]
+  | PList Span [Pat]
+  -- Operators whose fixities have not been taken into account
+  | POpSeq Span [OpItem Pat]
+  deriving (Eq, Show)
+
+data Expr
+  = EVar Span Name
+  | ECon Span Name
+  | ELit Span Literal
+  | EApp Span Expr Expr
+  | ERecord Span Name [Field Expr]
+  -- m.text, and m { text = "hi" }; resolving names adds the constructors that have these fields
+  | EField Span Expr Name [Name]
+  | EUpdate Span Expr [Field Expr] [Name]
+  | ELam Span [Pat] Expr
+  | ELet Span [Decl] Expr
+  | EIf Span Expr Expr Expr
+  | ECase Span Expr [CaseAlt]
+  -- The last statement is an expression
+  | EDo Span [Stmt]
+  | ETuple Span [Expr]
+  | EList Span [Expr]
+  | EAnn Span Expr Type
+  -- The first two come from the third, when fixities are taken into account
+  | ENeg Span Expr
+  | EOp Span Name Expr Expr
+  | EOpSeq Span [OpItem Expr]
+  deriving (Eq, Show)
+
+data Stmt = SBind Span Pat Expr | SLet Span [Decl] | SExpr Span Expr deriving (Eq, Show)
+
+data CaseAlt = CaseAlt Span Pat Rhs deriving (Eq, Show)
+
+-- text = x, in an expression or a pattern
+data Field a = Field Span Name a deriving (Eq, Show)
+
+-- OpNegate is a minus sign before an operand
+data OpItem a = OpOperand a | OpOperator Span Name | OpNegate Span deriving (Eq, Show)
+
+-- The number 9223372036854775808 is the smallest Int here (see Lexer). Checking the scope has to
+-- reject it where it isn't negated.
+data Literal = LInt Int | LChar Char | LString String deriving (Eq, Show)
+
+typeSpan : Type -> Span
+typeSpan t = case t of
+  TVar s _ -> s
+  TCon s _ -> s
+  TApp s _ _ -> s
+  TFun s _ _ -> s
+  TTuple s _ -> s
+  TList s _ -> s
+  TRow s _ _ -> s
+  TQual s _ _ -> s
+
+exprSpan : Expr -> Span
+exprSpan e = case e of
+  EVar s _ -> s
+  ECon s _ -> s
+  ELit s _ -> s
+  EApp s _ _ -> s
+  ERecord s _ _ -> s
+  EField s _ _ _ -> s
+  EUpdate s _ _ _ -> s
+  ELam s _ _ -> s
+  ELet s _ _ -> s
+  EIf s _ _ _ -> s
+  ECase s _ _ -> s
+  EDo s _ -> s
+  ETuple s _ -> s
+  EList s _ -> s
+  EAnn s _ _ -> s
+  ENeg s _ -> s
+  EOp s _ _ _ -> s
+  EOpSeq s _ -> s

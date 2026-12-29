@@ -631,20 +631,29 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 ## The compiler in the language itself (`compiler/`)
 
-Step 2 of the bootstrapping plan, begun with the lexer (git-bug 0c10a44). Nothing uses it yet but its tests.
+Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44) and the parser (23930ea). Nothing uses them yet but their tests.
 
+- **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
+  compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
+- **They have to work with the stack of a browser**: no recursion for each character, token or item that isn't a tail call or lazy, and
+  what is passed along has to be evaluated (`rest` in the lexer). The tests run with 1 MB. Nesting does use the stack: a Chromium worker
+  manages 200 parentheses inside each other, but not 400.
 - **`Lexer.prim`**: `lex : String -> [Token]`, a lazy list. Unlike in v0, tokens don't depend on the parser: a
   qualified name is one token, and so is `.text` right after another token. Layout is left to the parser. The first
-  error is the last token (`Wrong`).
-- `Number` can hold the smallest `Int`, which stands for 9223372036854775808. The parser has to reject that where
-  there is no minus sign before it.
-- **It has to agree with v0.** `SelfHosted/LexerSpec.hs` compares it with the tokens that the Haskell parser
-  read (`tokenSpans`), for all `.prim` files and generated modules. So a change to the syntax of tokens has to be made
-  in both.
-- It has to work with the stack of a browser: no recursion for each character or token that isn't a tail call or lazy, and a
-  place that is passed along has to be evaluated (`rest`). The tests run with 1 MB.
-- 75 KB take about 40 ms in Node, 32 in Chromium and 93 in Firefox.
-- `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file.
+  error is the last token (`Wrong`). The tests compare it with the tokens that the Haskell parser read (`tokenSpans`).
+- `Number` can hold the smallest `Int`, which stands for 9223372036854775808. The parser passes it on (`LInt`), as v0's does. Checking
+  the scope will have to reject it where it isn't negated.
+- **`Syntax.prim`** is the tree, with the constructors of `Primordial.Syntax.AST` in the same order and with the same arguments. Keep it so: the
+  tests compare v0's tree with what a derived `Show` prints (`Shown` in `ParserSpec`).
+- **`Parser.prim`**: `parseModules : String -> Result ParseError [Module]`, with flat operator sequences. Fixities come next, and need a map.
+  - Peek at the next token and `case` on it (`peek`). Only where that isn't enough, use `attempt` or `orElse`, and never around something
+    that can contain itself, or nested input takes exponential time.
+  - A token belongs to an item if it is to the right of the item's column, or is its first (`visible`). `peek` doesn't show others.
+  - `many`, `separated` and `block` are loops. They are told which tokens begin an item (`beginsPattern` and the like), so
+    a new form of pattern, expression or declaration has to be added there, too.
+  - Its error messages are its own and aren't compared with v0's.
+- The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
+- `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 
 ## The type checker (`Primordial.Typecheck.*`)
 
