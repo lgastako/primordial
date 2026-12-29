@@ -34,6 +34,13 @@ test('ollama: posts to /api/chat without streaming and reads message.content', a
   await s.close();
 });
 
+test('ollama: a reply that was cut off is an error', async () => {
+  const s = await serve(200, { message: { content: 'and so on and so' }, done_reason: 'length', eval_count: 2048 });
+  const llm = createLlm({ provider: 'ollama', baseUrl: s.url, model: 'tiny' });
+  await assert.rejects(llm.complete(conversation), /stopped after 2048 tokens/);
+  await s.close();
+});
+
 test('openai-compatible: posts to /chat/completions with the key from the environment', async () => {
   const s = await serve(200, { choices: [{ message: { content: 'yo' } }] });
   process.env.TEST_KEY = 'sekret';

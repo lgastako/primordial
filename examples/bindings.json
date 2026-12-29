@@ -5,7 +5,7 @@
     "provider": "ollama",
     "baseUrl": "http://localhost:11434",
     "model": "qwen3-vl:4b-instruct",
-    "options": { "num_ctx": 32768 }
+    "options": { "num_ctx": 32768, "num_predict": 2048 }
   },
   "Self": { "interface": "self", "approve": "Terminal", "versions": ".versions/chat" },
   "Compiler": { "interface": "compiler" }

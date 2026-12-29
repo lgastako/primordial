@@ -12,6 +12,8 @@ and this project adheres to the
   web worker with a terminal or console drawn by the page. Compiling and language models are
   relayed to the server, so keys stay there. Versions are shared with `primordial run`, and
   `--version N` and `--fresh` work the same.
+- A reply that Ollama cuts off (`num_predict`) is an error, and the example bindings set that
+  limit, so a small model that repeats itself no longer keeps the chat bot waiting for ever.
 - Interrupting `primordial` no longer leaves its Node process running.
 - `splitOn`, `splitLines` and `concatStrings` no longer use the stack in proportion to the
   length of the text, so long lines are safe on the small stacks that browsers have.

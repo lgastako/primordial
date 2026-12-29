@@ -791,7 +791,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   `/undo` and recovery from a crash work. `/versions` goes back further.
 - `gpt-oss` (20B) manages small changes in about 20 seconds; `qwen3-vl:4b-instruct` failed
   the simplest one tried. The bindings set Ollama's `num_ctx`, because its default
-  context silently cuts off the source.
+  context silently cuts off the source, and `num_predict`, because the small model can repeat
+  itself without end (it does for `/change call me john`).
 - Every string on the screen goes through `printable` in `layout.mjs`: program and model
   text must never reach the terminal as control characters.
 
