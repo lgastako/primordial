@@ -77,11 +77,17 @@ export function ansi(binding, io = {}) {
       buf += cursor ? `${ESC}[${cursor.row + 1};${cursor.col + 1}H${ESC}[?25h` : `${ESC}[?25l`;
       out.write(buf);
     },
-    nextEvent() {
+    nextEvent(signal) {
       if (queue.length) return Promise.resolve(queue.shift());
+      if (waiter) return Promise.reject(new Error('another request is already waiting for terminal events'));
       waiting = true;
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         waiter = (e) => { waiting = false; resolve(e); };
+        signal?.addEventListener('abort', () => {
+          waiter = null;
+          waiting = false;
+          reject(new Error('cancelled'));
+        }, { once: true });
       });
     },
     close() {

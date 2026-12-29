@@ -641,10 +641,17 @@ a WasmGC module; `Wasm.Encode` is our own binary encoder.
   a script (tests, no terminal); `ansi.mjs` drives a real terminal directly with
   escape sequences (raw mode, alternate screen, diffing renderer, `keys.mjs` input
   decoder) with no TUI library.
-- **Concurrency is sequential for now:** while the program waits for the model it
-  does not read events (keys are queued by the terminal; Ctrl-C still exits). A
-  `race`/`fork` primitive is the planned way to interleave events with requests,
-  and will be needed for streaming and cancel.
+- **Tasks (concurrency).** A request can be started in the background and collected
+  later: `spawn op request decode : Eff (Task a)`, `awaitAny : [Task a] -> Eff (Maybe a)`
+  (the first to finish, which it consumes; the rest keep running, so a lost race drops
+  nothing) and `cancelTask`. `mapTask` lets differently typed tasks share one sum type,
+  as `chat.prim` does (`Msg = Ev Event | Reply ...`). Typed wrappers exist as
+  `tuiNextEventTask` and `llmCompleteTask`. The host side is `Host.spawn/awaitAny/cancel`
+  in `host/bindings.mjs`: each task has an `AbortController`, passed to the adapters
+  (so cancelling aborts the HTTP request) and to `tui.nextEvent`. A terminal supports
+  one waiting `nextEvent` at a time, so keep a single key task and respawn it as it is
+  consumed. Tasks do not nest. Nothing is parallel inside WASM: the host interleaves
+  requests, the program is still one sequential `Eff`.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
 
@@ -653,7 +660,9 @@ a WasmGC module; `Wasm.Encode` is our own binary encoder.
 `stack test` also runs `node --test` over `host/test/` (layout, key decoding, the
 ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, wire
 round trips), and the Haskell specs run whole programs under the headless host with
-the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To see the real
+the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). The headless
+terminal's script accepts `{"wait": ms}` and the fake model `delayMs`, which is how the
+tests make a reply arrive after (or be cancelled before) some keystrokes. To see the real
 terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the
 suite.

@@ -3,6 +3,7 @@
 
 module Primordial.EffSpec
   ( spec_chat
+  , spec_chat_concurrent
   , spec_do
   , spec_endpoints
   , spec_host
@@ -182,7 +183,7 @@ spec_chat = describe "the chat bot" $ do
   it "shows the conversation as it goes" $ do
     src <- chatSource
     r <- runProgram src $ chatBindings
-      "[ {\"text\": \"hi\"}, \"Enter\", {\"text\": \"again\"}, \"Enter\", \"Ctrl-C\" ]" fakeModel
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"wait\": 30}, {\"text\": \"again\"}, \"Enter\", {\"wait\": 30}, \"Ctrl-C\" ]" fakeModel
     r `shouldBe` Right (T.intercalate "\n"
       [ "you: hi", "", "bot: Hello! How can I help?", "", "you: again", ""
       , "bot: Sure thing.", "" ]
@@ -190,13 +191,13 @@ spec_chat = describe "the chat bot" $ do
   it "lets you edit what you type, and ignores an empty message" $ do
     src <- chatSource
     r <- runProgram src $ chatBindings
-      "[ \"Enter\", {\"text\": \"abc\"}, \"Backspace\", \"Left\", \"Enter\", \"Ctrl-D\" ]" fakeModel
+      "[ \"Enter\", {\"text\": \"abc\"}, \"Backspace\", \"Left\", \"Enter\", {\"wait\": 30}, \"Ctrl-D\" ]" fakeModel
     r `shouldSatisfy` either (const False) (T.isInfixOf "you: ab\n")
     r `shouldSatisfy` either (const False) (not . T.isInfixOf "you: abc")
   it "shows a failing model as an error and carries on" $ do
     src <- chatSource
     r <- runProgram src $ chatBindings
-      "[ {\"text\": \"hi\"}, \"Enter\", {\"text\": \"x\"}, \"Ctrl-C\" ]"
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"wait\": 30}, {\"text\": \"x\"}, \"Ctrl-C\" ]"
       "{ \"interface\": \"llm\", \"provider\": \"fake\", \"fail\": \"the model is asleep\" }"
     r `shouldSatisfy` either (const False) (T.isInfixOf "error: the model is asleep")
     r `shouldSatisfy` either (const False) (T.isInfixOf "> x")
@@ -204,9 +205,34 @@ spec_chat = describe "the chat bot" $ do
     -- the same program, with a different binding: no recompilation
     src <- chatSource
     r <- runProgram src $ chatBindings
-      "[ {\"text\": \"hi\"}, \"Enter\", \"Ctrl-C\" ]"
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"wait\": 300}, \"Ctrl-C\" ]"
       "{ \"interface\": \"llm\", \"provider\": \"ollama\", \"baseUrl\": \"http://127.0.0.1:1\", \"model\": \"m\" }"
     r `shouldSatisfy` either (const False) (T.isInfixOf "error: could not reach")
+
+-- | A model that takes a while to answer.
+slowModel :: Text
+slowModel = "{ \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 150, \"replies\": [\"Finally.\"] }"
+
+spec_chat_concurrent :: Spec
+spec_chat_concurrent = describe "the chat bot while the model is thinking" $ do
+  it "keeps taking keystrokes while it waits, and shows the reply when it comes" $ do
+    src <- chatSource
+    r <- runProgram src $ chatBindings
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"text\": \"ab\"}, {\"wait\": 400}, \"Ctrl-C\" ]" slowModel
+    r `shouldSatisfy` either (const False) (T.isInfixOf "bot: Finally.")
+    r `shouldSatisfy` either (const False) (T.isInfixOf "> ab")
+  it "cancels a request on Escape and gives the question back to edit" $ do
+    src <- chatSource
+    r <- runProgram src $ chatBindings
+      "[ {\"text\": \"hi\"}, \"Enter\", \"Escape\", {\"wait\": 400}, \"Ctrl-C\" ]" slowModel
+    r `shouldSatisfy` either (const False) (not . T.isInfixOf "bot:")
+    r `shouldSatisfy` either (const False) (T.isInfixOf "cancelled")
+    r `shouldSatisfy` either (const False) (T.isInfixOf "> hi")
+  it "can be quit while a request is in flight" $ do
+    src <- chatSource
+    r <- runProgram src $ chatBindings
+      "[ {\"text\": \"hi\"}, \"Enter\", \"Ctrl-C\" ]" slowModel
+    r `shouldSatisfy` either (const False) (T.isInfixOf "thinking")
 
 spec_host :: Spec
 spec_host = describe "the JavaScript host" $

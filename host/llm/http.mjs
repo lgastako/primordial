@@ -1,12 +1,13 @@
 // HTTP helpers shared by the adapters.
 
-export async function postJson(url, body, headers = {}) {
+export async function postJson(url, body, headers = {}, signal = undefined) {
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
+      signal,
     });
   } catch (e) {
     throw new Error(`could not reach ${url}: ${e.cause?.message ?? e.message}`);

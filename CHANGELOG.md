@@ -8,6 +8,11 @@ and this project adheres to the
 
 ## Unreleased
 
+- Concurrency: background tasks (`spawn`, `awaitAny`, `cancelTask`) in the prelude
+  and host. The chat bot now keeps taking keystrokes while the model thinks, and
+  Escape cancels the request (which aborts the HTTP call). The node host also
+  fails clearly on a Node older than 22, and no longer exits silently when run
+  from a symlinked temp directory (macOS).
 - Front end: layout-sensitive parser for the core syntax, fixity resolution,
   a round-tripping pretty-printer, and `primordial parse FILE [--ast]`.
 - Swap `:` and `::`: `:` is now "has type" and `::` is list cons.

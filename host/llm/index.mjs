@@ -14,5 +14,5 @@ export function createLlm(binding) {
   const make = providers[binding.provider];
   if (!make) throw new Error(`unknown llm provider ${binding.provider}`);
   const adapter = make(binding);
-  return { complete: (messages) => adapter(messages) };
+  return { complete: (messages, signal) => adapter(messages, signal) };
 }

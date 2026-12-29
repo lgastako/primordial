@@ -5,7 +5,9 @@
 import { layout, plain } from './layout.mjs';
 
 // A script is a list of key names ("a", "Enter"), {text: "hello"} for a run
-// of ordinary characters, or complete event objects.
+// of ordinary characters, {wait: 20} to pause that many milliseconds before
+// the next event (so that background requests can finish), or complete
+// event objects.
 export function scriptEvents(script = []) {
   return script.flatMap((item) => {
     if (typeof item === 'string') return [{ type: 'key', key: item }];
@@ -24,7 +26,10 @@ export function headless(binding, io = {}) {
     draw(widget) {
       frames.push(plain(layout(widget, width, height)));
     },
-    async nextEvent() {
+    async nextEvent(signal) {
+      while (events.length && events[0].wait !== undefined) {
+        await pause(events.shift().wait, signal);
+      }
       return events.length ? events.shift() : { type: 'closed' };
     },
     close() {
@@ -33,4 +38,15 @@ export function headless(binding, io = {}) {
       for (const f of shown) out.write(f.join('\n') + '\n' + (shown.length > 1 ? '=====\n' : ''));
     },
   };
+}
+
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('cancelled'));
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new Error('cancelled'));
+    }, { once: true });
+  });
 }

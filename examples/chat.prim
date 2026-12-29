@@ -2,6 +2,17 @@
 -- language model only through the endpoint named "Chat", and draws only
 -- through the endpoint named "Terminal"; which model and which terminal
 -- those are is decided by the bindings file, not here.
+--
+-- The bot waits for the keyboard and for the model at the same time, so you
+-- can keep typing while it thinks, and Escape cancels a reply in flight.
+
+-- What the bot can be woken by.
+data Msg = Ev Event | Reply (Result LlmError String)
+
+-- Everything the bot knows: the two endpoints, the conversation, the text
+-- being typed, a line of status, the task waiting for the next key, and the
+-- request in flight (with the conversation as it was when it was sent).
+data Chat = Chat Handle Handle [Message] String String (Task Msg) (Maybe (Task Msg))
 
 main : Resolver -> Eff ()
 main res = do
@@ -11,7 +22,9 @@ main res = do
     Err _ -> pure ()
     Ok tui -> case model of
       Err (ResolveError e) -> showFatal tui ("cannot reach the model: " <> e)
-      Ok llm -> chat tui llm [] "" "Type a message and press Enter. Ctrl-C quits."
+      Ok llm -> do
+        keys <- nextKey tui
+        loop (Chat tui llm [] "" "Type a message and press Enter. Esc cancels a reply. Ctrl-C quits." keys Nothing)
 
 -- With no model there is nothing to do but say so, until a key is pressed.
 showFatal : Handle -> String -> Eff ()
@@ -20,35 +33,84 @@ showFatal tui message = do
   _ <- tuiNextEvent tui
   pure ()
 
--- One turn of the event loop: draw, wait for an event, react.
-chat : Handle -> Handle -> [Message] -> String -> String -> Eff ()
-chat tui llm history input status = do
+nextKey : Handle -> Eff (Task Msg)
+nextKey tui = do
+  t <- tuiNextEventTask tui
+  pure (mapTask Ev t)
+
+-- One turn of the event loop: draw, wait for a key or a reply, react.
+loop : Chat -> Eff ()
+loop (Chat tui llm history input status keys pending) = do
   tuiDraw tui (screen history input status)
-  event <- tuiNextEvent tui
-  case event of
-    Closed -> pure ()
-    Resize _ _ -> chat tui llm history input status
-    Key key -> onKey tui llm history input status key
+  woken <- awaitAny (keys :: pendingTasks pending)
+  case woken of
+    Nothing -> pure ()
+    Just (Reply result) -> gotReply (Chat tui llm history input status keys Nothing) result
+    Just (Ev event) -> do
+      keys2 <- nextKey tui
+      onEvent (Chat tui llm history input status keys2 pending) event
 
-onKey : Handle -> Handle -> [Message] -> String -> String -> String -> Eff ()
-onKey tui llm history input status key
-  | key == "Ctrl-C" = pure ()
-  | key == "Ctrl-D" = pure ()
-  | key == "Enter" = if input == "" then chat tui llm history input status else send tui llm history input
-  | key == "Backspace" = chat tui llm history (dropLast input) status
-  | stringLength key == 1 = chat tui llm history (input <> key) status
-  | otherwise = chat tui llm history input status
+pendingTasks : Maybe (Task Msg) -> [Task Msg]
+pendingTasks Nothing = []
+pendingTasks (Just t) = [t]
 
--- Send the input to the model and wait for the reply. The screen shows that
--- we are waiting; keys typed meanwhile are kept by the terminal.
-send : Handle -> Handle -> [Message] -> String -> Eff ()
-send tui llm history input = do
+onEvent : Chat -> Event -> Eff ()
+onEvent chat event = case event of
+  Closed -> stop chat
+  Resize _ _ -> loop chat
+  Key key -> onKey chat key
+
+-- Leave, abandoning any request still in flight.
+stop : Chat -> Eff ()
+stop (Chat _ _ _ _ _ _ Nothing) = pure ()
+stop (Chat _ _ _ _ _ _ (Just t)) = cancelTask t
+
+onKey : Chat -> String -> Eff ()
+onKey (Chat tui llm history input status keys pending) key
+  | key == "Ctrl-C" = stop (Chat tui llm history input status keys pending)
+  | key == "Ctrl-D" = stop (Chat tui llm history input status keys pending)
+  | key == "Escape" = cancelReply tui llm history input keys pending
+  | key == "Enter" = enter tui llm history input status keys pending
+  | key == "Backspace" = loop (Chat tui llm history (dropLast input) status keys pending)
+  | stringLength key == 1 = loop (Chat tui llm history (input <> key) status keys pending)
+  | otherwise = loop (Chat tui llm history input status keys pending)
+
+-- Send what has been typed, unless it is empty or a reply is still awaited.
+enter : Handle -> Handle -> [Message] -> String -> String -> Task Msg -> Maybe (Task Msg) -> Eff ()
+enter tui llm history input status keys pending = case pending of
+  Just _ -> loop (Chat tui llm history input "still waiting for the reply (Esc cancels)" keys pending)
+  Nothing -> if input == ""
+    then loop (Chat tui llm history input status keys pending)
+    else send tui llm history input keys
+
+send : Handle -> Handle -> [Message] -> String -> Task Msg -> Eff ()
+send tui llm history input keys = do
   let asked = history ++ [Message User input]
-  tuiDraw tui (screen asked "" "thinking...")
-  reply <- llmComplete llm asked
-  case reply of
-    Ok text -> chat tui llm (asked ++ [Message Assistant text]) "" ""
-    Err (LlmError e) -> chat tui llm asked "" ("error: " <> e)
+  request <- llmCompleteTask llm asked
+  loop (Chat tui llm asked "" "thinking... (Esc cancels)" keys (Just (mapTask Reply request)))
+
+-- A reply arrived for the conversation as it stands (history already ends
+-- with the question).
+gotReply : Chat -> Result LlmError String -> Eff ()
+gotReply (Chat tui llm history input _ keys pending) result = case result of
+  Ok text -> loop (Chat tui llm (history ++ [Message Assistant text]) input "" keys pending)
+  Err (LlmError e) -> loop (Chat tui llm history input ("error: " <> e) keys pending)
+
+-- Give up on the request in flight and put the question back to be edited.
+cancelReply : Handle -> Handle -> [Message] -> String -> Task Msg -> Maybe (Task Msg) -> Eff ()
+cancelReply tui llm history input keys pending = case pending of
+  Nothing -> loop (Chat tui llm history input "" keys pending)
+  Just t -> do
+    cancelTask t
+    loop (Chat tui llm (dropLastMessage history) (lastQuestion history <> input) "cancelled" keys Nothing)
+
+dropLastMessage : [Message] -> [Message]
+dropLastMessage ms = reverse (drop 1 (reverse ms))
+
+lastQuestion : [Message] -> String
+lastQuestion ms = case reverse ms of
+  Message _ text :: _ -> text
+  [] -> ""
 
 screen : [Message] -> String -> String -> Widget
 screen history input status =

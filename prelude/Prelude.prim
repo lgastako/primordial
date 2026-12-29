@@ -244,6 +244,42 @@ wireInt : Wire -> Maybe Int
 wireInt (WInt n) = Just n
 wireInt _ = Nothing
 
+-- Tasks. A request can be started in the background and collected later, so
+-- a program can wait for several things at once (a key press and a model
+-- reply, say). awaitAny returns the first of the listed tasks to finish and
+-- consumes it; the others keep running, so nothing is lost by not waiting for
+-- them. A task that is no longer wanted can be cancelled.
+
+data Task a = Task Int (Wire -> a)
+
+mapTask : (a -> b) -> Task a -> Task b
+mapTask f (Task i decode) = Task i (\w -> f (decode w))
+
+taskId : Task a -> Int
+taskId (Task i _) = i
+
+spawn : String -> Wire -> (Wire -> a) -> Eff (Task a)
+spawn op request decode = do
+  r <- perform "task.spawn" (WObj [("op", WStr op), ("request", request)])
+  pure (Task (fromMaybe (0 - 1) (wireField "id" r `andThen` wireInt)) decode)
+
+-- Nothing if a listed task does not exist (or was already consumed).
+awaitAny : [Task a] -> Eff (Maybe a)
+awaitAny tasks = do
+  r <- perform "task.await" (WObj [("ids", WList (map (\t -> WInt (taskId t)) tasks))])
+  pure (case wireField "index" r `andThen` wireInt of
+    Nothing -> Nothing
+    Just i -> case wireField "response" r of
+      Nothing -> Nothing
+      Just w -> case drop i tasks of
+        Task _ decode :: _ -> Just (decode w)
+        [] -> Nothing)
+
+cancelTask : Task a -> Eff ()
+cancelTask (Task i _) = do
+  _ <- perform "task.cancel" (WObj [("id", WInt i)])
+  pure ()
+
 -- Endpoints. A program reaches the world only through named, typed endpoints.
 -- The resolver is a capability: it says which names its holder may resolve,
 -- and can only be narrowed. (Nothing stops a program from building a Resolver
@@ -325,15 +361,25 @@ encodeMessage : Message -> Wire
 encodeMessage (Message role content) =
   WObj [("role", WStr (roleName role)), ("content", WStr content)]
 
+completeRequest : Handle -> [Message] -> Wire
+completeRequest (Handle _ name) messages =
+  WObj [("endpoint", WStr name), ("messages", WList (map encodeMessage messages))]
+
+decodeCompletion : Wire -> Result LlmError String
+decodeCompletion r = case wireField "error" r of
+  Just (WStr e) -> Err (LlmError e)
+  _ -> case wireField "text" r of
+    Just (WStr t) -> Ok t
+    _ -> Err (LlmError "malformed response from the host")
+
 llmComplete : Handle -> [Message] -> Eff (Result LlmError String)
-llmComplete (Handle _ name) messages = do
-  r <- perform "llm.complete"
-         (WObj [("endpoint", WStr name), ("messages", WList (map encodeMessage messages))])
-  pure (case wireField "error" r of
-    Just (WStr e) -> Err (LlmError e)
-    _ -> case wireField "text" r of
-      Just (WStr t) -> Ok t
-      _ -> Err (LlmError "malformed response from the host"))
+llmComplete h messages = do
+  r <- perform "llm.complete" (completeRequest h messages)
+  pure (decodeCompletion r)
+
+-- The same, started in the background.
+llmCompleteTask : Handle -> [Message] -> Eff (Task (Result LlmError String))
+llmCompleteTask h messages = spawn "llm.complete" (completeRequest h messages) decodeCompletion
 
 -- Terminals: a screen described as a tree of widgets, and a stream of events.
 
@@ -362,14 +408,26 @@ tuiDraw (Handle _ name) widget = do
   _ <- perform "tui.draw" (WObj [("endpoint", WStr name), ("widget", encodeWidget widget)])
   pure ()
 
+nextEventRequest : Handle -> Wire
+nextEventRequest (Handle _ name) = WObj [("endpoint", WStr name)]
+
+decodeEvent : Wire -> Event
+decodeEvent r = case wireField "type" r of
+  Just (WStr "key") -> Key (fromMaybe "" (wireField "key" r `andThen` wireString))
+  Just (WStr "resize") -> Resize (fromMaybe 0 (wireField "width" r `andThen` wireInt))
+                                 (fromMaybe 0 (wireField "height" r `andThen` wireInt))
+  _ -> Closed
+
 tuiNextEvent : Handle -> Eff Event
-tuiNextEvent (Handle _ name) = do
-  r <- perform "tui.nextEvent" (WObj [("endpoint", WStr name)])
-  pure (case wireField "type" r of
-    Just (WStr "key") -> Key (fromMaybe "" (wireField "key" r `andThen` wireString))
-    Just (WStr "resize") -> Resize (fromMaybe 0 (wireField "width" r `andThen` wireInt))
-                                   (fromMaybe 0 (wireField "height" r `andThen` wireInt))
-    _ -> Closed)
+tuiNextEvent h = do
+  r <- perform "tui.nextEvent" (nextEventRequest h)
+  pure (decodeEvent r)
+
+-- The same, started in the background. A terminal supports one waiting
+-- request at a time, so keep a single such task and start the next as each
+-- one is consumed.
+tuiNextEventTask : Handle -> Eff (Task Event)
+tuiNextEventTask h = spawn "tui.nextEvent" (nextEventRequest h) decodeEvent
 
 andThen : Maybe a -> (a -> Maybe b) -> Maybe b
 andThen Nothing _ = Nothing
