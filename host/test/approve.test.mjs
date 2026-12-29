@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { approve, describeChange, diffLines, visible } from '../approve.mjs';
 import { headless } from '../tui/headless.mjs';
 import { layout, plain } from '../tui/layout.mjs';
-import { Host } from '../bindings.mjs';
+import { nodeHost } from '../node.mjs';
 
 const terminal = (answers, height = 12) => headless({ width: 60, height, answers });
 const long = Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n');
@@ -49,7 +49,7 @@ test('text drawn by a program cannot control the terminal', () => {
 });
 
 test('a self binding must say who approves', () => {
-  const host = new Host({ Self: { interface: 'self' }, Free: { interface: 'self', approve: false } }, { log: () => {} });
+  const host = nodeHost({ Self: { interface: 'self' }, Free: { interface: 'self', approve: false } }, { log: () => {} });
   assert.throws(() => host.endpoint('Self', 'self'), /who approves/);
   assert.ok(host.endpoint('Free', 'self'));
 });

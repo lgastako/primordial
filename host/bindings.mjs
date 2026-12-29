@@ -8,27 +8,10 @@
 //
 // The program never sees any of this, only the names.
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { createLlm } from './llm/index.mjs';
-import { createTui } from './tui/index.mjs';
-import { createConsole } from './console.mjs';
-import { createCompiler } from './compiler.mjs';
 import { approve } from './approve.mjs';
 import { matchesName } from './grants.mjs';
-import { directoryStore, memoryStore } from './store.mjs';
+import { memoryStore } from './store.mjs';
 import { Versions } from './versions.mjs';
-
-// Read a bindings file. The directories it names are relative to it.
-export function loadBindings(file) {
-  const bindings = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const binding of Object.values(bindings)) {
-    if (binding.interface === 'self' && typeof binding.versions === 'string') {
-      binding.versions = path.resolve(path.dirname(file), binding.versions);
-    }
-  }
-  return bindings;
-}
 
 // The directory that versions of the program are kept in, if a "self" binding
 // names one with "versions". There is one program, so there can be only one.
@@ -42,14 +25,6 @@ function versionsDir(bindings) {
   if (new Set(dirs).size > 1) throw new Error('the self bindings name different directories for "versions"');
   return dirs[0] ?? null;
 }
-
-const makers = {
-  llm: createLlm,
-  tui: createTui,
-  console: createConsole,
-  compiler: createCompiler,
-  self: createSelf,
-};
 
 // The program itself. The kernel handles its requests (kernel.mjs); all there is
 // here is who has to agree to a new version. That has to be stated, so that
@@ -68,9 +43,17 @@ function createSelf(binding) {
 // Every request comes with the grants of the program version that made it
 // (grants.mjs): a name can only be reached through a resolver that allows it,
 // and an endpoint only through a handle that resolving gave out.
+//
+// What depends on where the host runs is in the platform (node.mjs):
+//   makers              interface -> (binding, io) => endpoint; "self" is made here
+//   openStore(dir)      the store (store.mjs) for the versions kept in a directory
+//   startThread         see program.mjs
+//   log(message)        for whoever runs the host
 export class Host {
-  constructor(bindings, io = {}) {
+  constructor(bindings, platform, io = {}) {
     this.bindings = bindings;
+    this.platform = platform;
+    this.makers = { ...platform.makers, self: createSelf };
     // An endpoint that reads the keyboard calls `interrupt` on Ctrl-C, with a
     // function that passes the key on to the program. While the program computes
     // the kernel takes charge of that (kernel.mjs); otherwise this is false.
@@ -84,11 +67,11 @@ export class Host {
       },
     };
     this.endpoints = new Map();
-    this.write = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
+    this.write = io.log ?? platform.log;
     this.held = [];
     this.tasks = new Map();
     this.versionsDir = versionsDir(bindings);   // null: they are only kept in memory
-    this.versions = new Versions(this.versionsDir === null ? memoryStore() : directoryStore(this.versionsDir));
+    this.versions = new Versions(this.versionsDir === null ? memoryStore() : platform.openStore(this.versionsDir));
     this.trial = null;
   }
 
@@ -182,7 +165,7 @@ export class Host {
       throw new Error(`${name} is bound as ${binding.interface}, not ${iface}`);
     }
     if (!this.endpoints.has(name)) {
-      const make = makers[iface];
+      const make = Object.hasOwn(this.makers, iface) ? this.makers[iface] : null;
       if (!make) throw new Error(`unknown interface ${iface}`);
       this.endpoints.set(name, make(binding, this.io));
     }

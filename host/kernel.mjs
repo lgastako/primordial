@@ -32,7 +32,7 @@ import { localTime } from './versions.mjs';
 export async function runKernel(host, artifact) {
   const running = new Set();   // at most two: the current version, and the one before it during a trial
   const load = async (loaded) => {
-    const version = { program: await Program.load(loaded.bytes), grants: new Grants(), artifact: loaded };
+    const version = { program: await Program.load(host.platform.startThread, loaded.bytes), grants: new Grants(), artifact: loaded };
     running.add(version);
     return version;
   };

@@ -2,7 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Host } from '../bindings.mjs';
+import { nodeHost } from '../node.mjs';
 import { Grants } from '../grants.mjs';
 
 const bindings = {
@@ -14,7 +14,7 @@ const complete = (name) => ({
   endpoint: grants.issue({ name, iface: 'llm' }),
   messages: [{ role: 'user', content: 'x' }],
 });
-const host = () => new Host(bindings, { log: () => {} });
+const host = () => nodeHost(bindings, { log: () => {} });
 
 test('awaitAny returns the first task to finish, and keeps the other', async () => {
   const h = host();

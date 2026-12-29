@@ -6,18 +6,12 @@
 // accessors evaluate it first. That means any of them can run program code and
 // trap, so they all go through `call`, which explains traps.
 
-import fs from 'node:fs';
-
 const decoder = new TextDecoder('utf-8');
 const encoder = new TextEncoder();
 
 export class Runtime {
   constructor(exports) {
     this.x = exports;
-  }
-
-  static async load(path) {
-    return Runtime.fromBytes(fs.readFileSync(path));
   }
 
   static async fromBytes(bytes) {

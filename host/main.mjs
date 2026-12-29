@@ -12,11 +12,11 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runKernel } from './kernel.mjs';
-import { Host, loadBindings } from './bindings.mjs';
+import { loadBindings, nodeHost } from './node.mjs';
 import { makeArtifact } from './versions.mjs';
 
 export async function runProgram(wasmPath, bindings, { source = null, start = {}, ...io } = {}) {
-  const host = new Host(bindings, io);
+  const host = nodeHost(bindings, io);
   try {
     const artifact = await host.versions.choose(
       await makeArtifact(readFileSync(wasmPath), source), start);

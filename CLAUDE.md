@@ -112,7 +112,8 @@ with hosts, ports, URLs, credentials or file paths.
 9. **Versions run in worker threads** (done), so the kernel can stop one that hangs. See
    "Threads" below.
 
-Next: the browser, with the version store on IndexedDB.
+Next: the browser, with a local server for the compiler, the LLM and the version store, which
+it shares with `primordial run` (git-bug b80f3f9). IndexedDB waits until there is no server.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -637,9 +638,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - **Known limit:** state that is updated but never looked at still accumulates
   thunks when the update isn't arithmetic. Use `seq` or `$!`.
 - **The stack:** recursion that isn't in tail position uses the WASM stack. Programs run in a
-  worker thread with a 256 MB stack (`STACK_MB` in `host/program.mjs`), good for some
-  millions of calls, whatever `ulimit -s` says; browsers will not allow that (Node's default
-  for the main thread, about 1 MB, lasts for some ten thousand). Overflow is reported as a
+  worker thread with a 256 MB stack (`STACK_MB` in `host/thread.mjs`), good for some
+  millions of calls, whatever `ulimit -s` says; browsers will not allow that (a Chromium worker
+  manages some 13,000, about like Node with 1 MB). So the prelude's string functions must not
+  recurse once per character; `runMainInStack` tests that. Overflow is reported as a
   runtime error. Tested on Linux only.
 - The module has no imports. It exports `init`, `apply`, `get_main`,
   `get_resume` (if defined), and accessors (`con_tag`, `str_at`, ...) so the host can build
@@ -705,6 +707,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   requests, the program is still one sequential `Eff`.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
+- **The host is split by platform**, so that it can also run in a browser (git-bug b80f3f9).
+  `bindings.mjs` (the `Host`), `kernel.mjs`, `program.mjs`, `evaluate.mjs` and everything they
+  import must not need Node; `portable.test.mjs` checks that. What depends on Node goes in the
+  platform that a `Host` is given (`node.mjs`: endpoint makers, version directory, threads, log).
 
 ### Hot swapping (`host/kernel.mjs`, `host/compiler.mjs`)
 
@@ -734,7 +740,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   the full resolver. Never pass it to code that isn't trusted.
 - **Limits:** effects performed during a trial are not undone.
 
-### Threads (`host/program.mjs`, `host/worker.mjs`)
+### Threads (`host/program.mjs`, `host/evaluate.mjs`, `host/thread.mjs`)
 
 - **Each version runs in a worker thread of its own**; the kernel, grants and endpoints stay on
   the main thread. Program values never leave the worker: requests and responses cross as plain
@@ -748,7 +754,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - Only computing is limited. A version that performs effects in an endless loop is not caught.
 - Running out of memory ends the worker, not the host, and counts as a failure like a trap.
 
-### Keeping versions (`host/versions.mjs`, `host/store.mjs`)
+### Keeping versions (`host/versions.mjs`, `host/store.mjs`, `host/directory.mjs`)
 
 - The `self` binding's `"versions": "DIR"` (relative to the bindings file) says where. Without
   it they are kept in memory, so everything but restarting works the same.

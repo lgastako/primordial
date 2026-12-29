@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { directoryStore, memoryStore } from '../store.mjs';
+import { directoryStore } from '../directory.mjs';
+import { memoryStore } from '../store.mjs';
 import { Versions, makeArtifact } from '../versions.mjs';
-import { Host, loadBindings } from '../bindings.mjs';
+import { loadBindings, nodeHost } from '../node.mjs';
 
 const tempDir = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'prim-versions-'));
@@ -156,8 +157,8 @@ test('the binding names the directory, relative to the bindings file', (t) => {
   const dir = tempDir(t);
   const file = join(dir, 'b.json');
   writeFileSync(file, JSON.stringify({ Self: { interface: 'self', approve: false, versions: 'kept' } }));
-  assert.equal(new Host(loadBindings(file)).versionsDir, join(dir, 'kept'));
-  assert.equal(new Host({}).versionsDir, null);
-  assert.throws(() => new Host({ Self: { interface: 'self', versions: true } }), /name of a directory/);
-  assert.throws(() => new Host({ A: { interface: 'self', versions: 'a' }, B: { interface: 'self', versions: 'b' } }), /different/);
+  assert.equal(nodeHost(loadBindings(file)).versionsDir, join(dir, 'kept'));
+  assert.equal(nodeHost({}).versionsDir, null);
+  assert.throws(() => nodeHost({ Self: { interface: 'self', versions: true } }), /name of a directory/);
+  assert.throws(() => nodeHost({ A: { interface: 'self', versions: 'a' }, B: { interface: 'self', versions: 'b' } }), /different/);
 });

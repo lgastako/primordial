@@ -3,9 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Grants, matchesName, patternWithin } from '../grants.mjs';
-import { Host } from '../bindings.mjs';
+import { nodeHost } from '../node.mjs';
 
-const host = () => new Host({ Chat: { interface: 'llm', provider: 'fake', replies: ['hi'] } }, { log: () => {} });
+const host = () => nodeHost({ Chat: { interface: 'llm', provider: 'fake', replies: ['hi'] } }, { log: () => {} });
 
 test('matches names against patterns', () => {
   assert.ok(matchesName('*', 'x'));

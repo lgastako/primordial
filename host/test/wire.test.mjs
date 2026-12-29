@@ -26,7 +26,7 @@ const { Runtime } = await import('../wasm.mjs');
 const { fromExact, fromWire, toExact, toWire } = await import('../wire.mjs');
 
 test('round-trips JSON-like values through the wasm module', { skip: !built }, async () => {
-  const rt = await Runtime.load(wasm);
+  const rt = await Runtime.fromBytes(fs.readFileSync(wasm));
   const samples = [
     null, true, false, 0, 42, -7, '', 'h\u00e9llo \u{1F600}', [], [1, 'a', [null]],
     { a: 1, b: { c: ['x'] } },
@@ -35,7 +35,7 @@ test('round-trips JSON-like values through the wasm module', { skip: !built }, a
 });
 
 test('exact values survive being sent to another instance', { skip: !built }, async () => {
-  const [a, b] = [await Runtime.load(wasm), await Runtime.load(wasm)];
+  const [a, b] = [await Runtime.fromBytes(fs.readFileSync(wasm)), await Runtime.fromBytes(fs.readFileSync(wasm))];
   const bytes = (...xs) => new Uint8Array(xs);
   const value = { list: [null, true, false, 9007199254740993n, -(2n ** 63n), bytes(), bytes(255, 65),
     { list: [] }, { pairs: [[bytes(107), 1n], [bytes(107), { pairs: [] }]] }] };
