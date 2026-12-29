@@ -68,3 +68,11 @@ spec_strictness = describe "strictness analysis" $ do
       sig [1] (CMatch 1 (CPBind 2) (add (CLocal 2) (CInt 1))) [True]
     it "takes an error to demand everything, so it doesn't weaken the rest" $
       sig [1, 2] (CAlt (CMatch 1 (CPInt 0) (CLocal 2)) (CError "no match")) [True, True]
+    it "demands what each equation uses under a name of its own" $ do
+      -- f n [] = n; f m (x :: xs) = f (m + g x) xs
+      sig [1, 2] (CAlt (CMatch 1 (CPBind 3) (CMatch 2 (CPCon 0 True []) (CLocal 3)))
+                    (CAlt (CMatch 1 (CPBind 4) (CMatch 2 (CPCon 1 True [CPBind 5, CPBind 6])
+                      (CApp (CGlobal "f") [add (CLocal 4) (CApp (CGlobal "g") [CLocal 5]), CLocal 6])))
+                      (CError "no match"))) [True, True]
+      -- f n 0 = n; f _ _ = 0
+      sig [1, 2] (CAlt (CMatch 1 (CPBind 3) (CMatch 2 (CPInt 0) (CLocal 3))) (CInt 0)) [False, True]

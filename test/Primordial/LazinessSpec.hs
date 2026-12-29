@@ -120,6 +120,10 @@ spec_laziness_stack = describe "the stack" $ do
   it "does not build up an accumulator, even one tested on only some paths" $
     [ "go : Int -> Int -> Int -> Int", "go a b n = if n == 0 then a + b else go (a + n) (b - n) (n - 1)"
     , "main : Int", "main = go 0 0 1000000" ] `evalsTo` "0"
+  it "does not build up an accumulator that each equation has a name of its own for" $
+    [ "size : Int -> Int", "size n = if n > 5 then 2 else 1"
+    , "total : Int -> [Int] -> Int", "total n [] = n", "total m (x :: xs) = total (m + size x) xs"
+    , "main : Int", "main = total 0 (replicate 1000000 9)" ] `evalsTo` "2000000"
   it "does not build up an accumulator in a local function" $
     [ "main : Int", "main = go 0 1000000", "  where go acc n = if n == 0 then acc else go (acc + n) (n - 1)" ]
       `evalsTo` "500000500000"

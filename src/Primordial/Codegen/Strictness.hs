@@ -96,7 +96,11 @@ demand sigs = go
       CPrim _ as   -> foldl' both noDemand (map closed as)
       CIf c t e    -> both (closed c) (oneOf (go onFail t) (go onFail e))
       CMatch v p b ->
-        let d        = go onFail b
+        let d        = go onFail' b
+            -- A pattern that only names v: what runs on failure demands the name if it demands v.
+            onFail'  = case p of
+              CPBind i | demands v onFail -> both (Demands (Set.singleton i)) onFail
+              _                           -> onFail
             viaAlias = case p of
               CPBind i -> demands i d
               _        -> False
