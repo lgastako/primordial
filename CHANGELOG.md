@@ -8,6 +8,14 @@ and this project adheres to the
 
 ## Unreleased
 
+- Classes of type constructors: `Functor` (`map`), `Pointed` (`pure`), `Applicative` (`<*>`) and `Monad` (`>>=`), each with
+  the one before as its superclass, with instances for lists, `Maybe`, `Result e` and `Eff r`. `Fold a`, `Task` and
+  `Stream r e` are functors. Programs can declare such classes, too, and types with constructors as parameters.
+  `[]` in a type is the constructor of lists, and a synonym can stand for a constructor: `type Program = Eff Powers`.
+- **Changed:** `map` works for every `Functor` and `pure` for every `Pointed`, so a definition without parameters that is just
+  `pure x` needs a signature to be used for more than one type.
+- **Changed:** `>>=`, `<*>` and the names of the four classes belong to the prelude.
+- **Fixed:** a type variable could stand for a row of effects, if `m a b` was compared with `Eff r x`.
 - Type classes: `class`, `instance`, constraints in types (`Eq a => a -> a -> Bool`), superclasses, defaults and
   `deriving (Eq, Ord, Show)`. The prelude has `Eq`, `Ord` (with `compare` and `data Ordering`), `Show` and `Semigroup`
   (`<>`, now also for lists).

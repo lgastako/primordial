@@ -102,6 +102,7 @@ genType = sized go
     atom = oneof
       [ TVar noSpan <$> name varIds
       , TCon noSpan <$> used conIds
+      , pure (TCon noSpan (Name "[]"))
       ]
 
 genContext :: Gen [Pred]

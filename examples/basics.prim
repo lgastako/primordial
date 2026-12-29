@@ -31,6 +31,11 @@ instance Shape a => Shape (List a) where
   size Nil = 0
   size (Cons x xs) = size x + size xs
 
+-- Of the prelude's classes, Functor is about type constructors: List, not List Int.
+instance Functor List where
+  map _ Nil = Nil
+  map f (Cons x xs) = Cons (f x) (map f xs)
+
 biggest : Shape a => a -> List a -> a
 biggest x Nil = x
 biggest x (Cons y ys) = biggest (if isBigger y x then y else x) ys

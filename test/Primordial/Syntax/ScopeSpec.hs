@@ -43,10 +43,10 @@ prop_totalOnGeneratedModules = forAll genModule $ \m ->
 spec_scope :: Spec
 spec_scope = do
   describe "well-scoped programs" $ do
-    -- Without the prelude, its classes are all that this program lacks.
+    -- Without the prelude, its classes and a method of theirs are all that this program lacks.
     it "accepts the example program" $ do
       src <- readFile "examples/basics.prim"
-      messagesOf src `shouldBe` [ "class not in scope: 'Eq'", "class not in scope: 'Show'" ]
+      messagesOf src `shouldBe` [ "class not in scope: 'Eq'", "class not in scope: 'Show'", "class not in scope: 'Functor'", "variable not in scope: 'map'" ]
     it "allows top-level definitions to refer to each other in any order" $
       messagesOf "f = g\ng = f\n" `shouldBe` []
     it "allows let and where bindings to be recursive" $

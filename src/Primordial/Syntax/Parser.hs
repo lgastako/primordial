@@ -318,7 +318,8 @@ atype = withSpan (MP.choice [var, con, parens, listT, row]) <?> "type"
   where
     var    = flip TVar . Name <$> varId
     con    = flip TCon <$> qualified conId
-    listT  = flip TList <$> (punct '[' *> typeP <* punct ']')
+    -- The type constructor of lists by itself is @[]@.
+    listT  = maybe (flip TCon (Name "[]")) (flip TList) <$> (punct '[' *> optional typeP <* punct ']')
     row    = punct '{' *> (closed <|> labels)
     closed = (\s -> TRow s [] Nothing) <$ punct '}'
     labels = do

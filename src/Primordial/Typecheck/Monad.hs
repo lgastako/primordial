@@ -79,7 +79,9 @@ import Primordial.Syntax.AST   ( Name( Name )
                                , mainModule
                                , unName
                                )
-import Primordial.Typecheck.Kinds ( KindSig )
+import Primordial.Typecheck.Kinds ( Kind( KType )
+                                  , KindSig
+                                  )
 import Primordial.Typecheck.Elaborate ( Dict( DictRef )
                                       , Evidence
                                       , Place
@@ -110,7 +112,8 @@ data ConInfo = ConInfo
   } deriving (Eq, Generic, Show)
 
 data ClassInfo = ClassInfo
-  { classSupers   :: [Name]
+  { classKind     :: Kind  -- ^ of what it is about: a type, or a type constructor
+  , classSupers   :: [Name]
   , classMethods  :: [(Name, Scheme)]
     -- ^ the first variable is the class's, and the first constraint is that it is in the class
   , classDefaults :: Set Name
@@ -401,6 +404,8 @@ openFor expected actual = do
     go outer e a = case (e, a) of
       (_, TyRow _ _)             -> openTail a
       (TyMeta _, _) | outer      -> shallow a
+      -- @m a@, where nothing is known about @m@ yet: that will be the computation, with its row.
+      (TyApp _ _, _) | outer, (TyMeta _, _) <- unwindApp e -> shallow a
       (TyApp _ _, TyApp _ _)
         | (h, es) <- unwindApp e, (h', as) <- unwindApp a, h == h', length es == length as -> do
             flags <- covariance h
@@ -453,8 +458,26 @@ unify sp expected actual = go expected actual
         (TyRigid _ _, TyRow ms s)           -> rows (Set.empty, Just a') (ms, s)
         (TyCon x, TyCon y) | x == y         -> pass
         (TyRigid _ i, TyRigid _ j) | i == j -> pass
-        (TyApp f x, TyApp g y)              -> go f g >> go x y
+        (TyApp f x, TyApp g y)              -> do
+          takesType f g
+          takesType g f
+          go f g
+          go x y
         _                                   -> failWith "type mismatch"
+    -- A variable only stands for constructors that take types. So @f a@ is @Eff r x@ with a
+    -- type for @a@, but @f a b@ isn't, as @a@ would be a row.
+    takesType var con = (,) <$> spineOf 0 var <*> spineOf 0 con >>= \case
+      ((TyCon _, _), _)       -> pass
+      (_, (TyCon n, applied)) -> do
+        info <- asks (Map.lookup n . (^. #envTypes))
+        case info of
+          Just (DataType sig _) | k : _ <- drop applied (sig ^. #params), k /= KType -> failWith "type mismatch"
+          _ -> pass
+      _                       -> pass
+    spineOf :: Int -> Ty -> Infer (Ty, Int)
+    spineOf n t = resolve t >>= \case
+      TyApp f _ -> spineOf (n + 1) f
+      t'        -> pure (t', n)
     -- Rows are equal if they have the same effects, so what only one has must be
     -- in the rest of the other.
     rows (ls, r) (ms, s) = do

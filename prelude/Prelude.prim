@@ -14,11 +14,11 @@ module Prelude
   ( -- booleans and functions
     not, otherwise, (&&), (||), identity, (.), ($), ($!)
     -- classes
-  , Eq(..), Ord(..), Ordering(..), Show(..), Semigroup(..)
+  , Eq(..), Ord(..), Ordering(..), Show(..), Semigroup(..), Functor(..), Pointed(..), Applicative(..), Monad(..)
     -- Maybe and Result
   , Maybe(..), Result(..), fromMaybe, andThen, mapMaybe, fromOk, mapOk, mapErr, bindResult
     -- lists
-  , map, filter, foldr, foldl, (++), concat, concatMap, length, null, reverse, take, drop, last, zip
+  , filter, foldr, foldl, (++), concat, concatMap, length, null, reverse, take, drop, last, zip
   , replicate, any, all, elem, lookup, isPrefixOf
     -- folds
   , Fold(..), makeFold, stepFold, foldResult, foldList, bothFolds, mapFold, mapFoldInput, mapMaybeFold
@@ -26,7 +26,7 @@ module Prelude
     -- strings
   , stringLength, unpack, pack, charToString, concatStrings, intercalate, showInt, splitLines, splitOn
     -- effects
-  , Wire(..), wireField, wireString, wireInt, Eff, pure, bindEff, mapEff
+  , Wire(..), wireField, wireString, wireInt, Eff, bindEff, mapEff
     -- codecs and operations
   , Codec(..), encodeWith, decodeWith, mapCodec, wireCodec, stringCodec, intCodec, listCodec
   , ObjectFields(..), oneField, bothFields, objectCodec, responseCodec, doneCodec, answerCodec, maybeCodec
@@ -56,6 +56,8 @@ infixr 9 .
 infixr 6 <>
 infixr 5 ++
 infix 4 ==, /=, <, <=, >, >=
+infixl 4 <*>
+infixl 1 >>=
 infixr 3 &&
 infixr 2 ||
 infixr 0 $, $!
@@ -129,6 +131,24 @@ class Show a where
 
 class Semigroup a where
   (<>) : a -> a -> a
+
+-- Classes of type constructors. Each one adds to the one before. pure has a class of its own,
+-- because something can have a value put in it without any way to combine two.
+
+-- map changes the values and nothing else: map identity x is x.
+class Functor f where
+  map : (a -> b) -> f a -> f b
+
+class Functor f => Pointed f where
+  pure : a -> f a
+
+-- Both, and the function of the one applied to the value of the other.
+class Pointed f => Applicative f where
+  (<*>) : f (a -> b) -> f a -> f b
+
+-- What comes next can depend on the value.
+class Applicative m => Monad m where
+  (>>=) : m a -> (a -> m b) -> m b
 
 instance Eq Int where
   (==) = primEq
@@ -299,6 +319,34 @@ bindResult : Result e a -> (a -> Result e b) -> Result e b
 bindResult (Err e) _ = Err e
 bindResult (Ok x) f = f x
 
+instance Functor Maybe where
+  map _ Nothing = Nothing
+  map f (Just x) = Just (f x)
+
+instance Pointed Maybe where
+  pure x = Just x
+
+instance Applicative Maybe where
+  Just f <*> Just x = Just (f x)
+  _ <*> _ = Nothing
+
+instance Monad Maybe where
+  m >>= f = andThen m f
+
+instance Functor (Result e) where
+  map f r = mapOk f r
+
+instance Pointed (Result e) where
+  pure x = Ok x
+
+-- The first error counts.
+instance Applicative (Result e) where
+  Err e <*> _ = Err e
+  Ok f <*> r = mapOk f r
+
+instance Monad (Result e) where
+  r >>= f = bindResult r f
+
 mapMaybe : (a -> Maybe b) -> [a] -> [b]
 mapMaybe _ [] = []
 mapMaybe f (x :: xs) = case f x of
@@ -307,9 +355,19 @@ mapMaybe f (x :: xs) = case f x of
 
 -- Lists
 
-map : (a -> b) -> [a] -> [b]
-map _ [] = []
-map f (x :: xs) = f x :: map f xs
+instance Functor [] where
+  map _ [] = []
+  map f (x :: xs) = f x :: map f xs
+
+instance Pointed [] where
+  pure x = [x]
+
+-- Every function with every value.
+instance Applicative [] where
+  fs <*> xs = concatMap (\f -> map f xs) fs
+
+instance Monad [] where
+  xs >>= f = concatMap f xs
 
 filter : (a -> Bool) -> [a] -> [a]
 filter _ [] = []
@@ -420,6 +478,9 @@ bothFolds f (Fold step1 r1) (Fold step2 r2) =
 -- Change the result.
 mapFold : (b -> c) -> Fold a b -> Fold a c
 mapFold f (Fold step r) = Fold (\x -> mapFold f (step x)) (f r)
+
+instance Functor (Fold a) where
+  map f fold = mapFold f fold
 
 -- Change the values before they are folded.
 mapFoldInput : (a -> c) -> Fold c b -> Fold a b
@@ -552,9 +613,6 @@ data Wire
 -- could find out the tokens in it with them, although the constructors are private.
 data Eff {r} a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
 
-pure : a -> Eff r a
-pure x = Done x
-
 bindEff : Eff r a -> (a -> Eff r b) -> Eff r b
 bindEff (Done a) f = f a
 bindEff (Perform k op w) f = Perform (\r -> bindEff (k r) f) op w
@@ -565,7 +623,19 @@ perform : String -> Wire -> Eff r Wire
 perform op w = Perform Done op w
 
 mapEff : (a -> b) -> Eff r a -> Eff r b
-mapEff f m = bindEff m (\a -> pure (f a))
+mapEff f m = bindEff m (\a -> Done (f a))
+
+instance Functor (Eff r) where
+  map f m = mapEff f m
+
+instance Pointed (Eff r) where
+  pure x = Done x
+
+instance Applicative (Eff r) where
+  mf <*> m = bindEff mf (\f -> mapEff f m)
+
+instance Monad (Eff r) where
+  m >>= f = bindEff m f
 
 wireField : String -> Wire -> Maybe Wire
 wireField k (WObj kvs) = lookup k kvs
@@ -704,6 +774,9 @@ data Task a = Task String (Wire -> a)
 mapTask : (a -> b) -> Task a -> Task b
 mapTask f (Task i decode) = Task i (\w -> f (decode w))
 
+instance Functor Task where
+  map f task = mapTask f task
+
 taskId : Task a -> String
 taskId (Task i _) = i
 
@@ -767,6 +840,9 @@ mapStream _ End = End
 mapStream _ (Failed e) = Failed e
 mapStream f (Next x rest) = Next (f x) (mapStream f rest)
 mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
+
+instance Functor (Stream r e) where
+  map f stream = mapStream f stream
 
 -- Fold a stream to its end, waiting for nothing else meanwhile. A program that has
 -- more to wait for takes the stream apart itself and uses stepFold. Like awaitAny,

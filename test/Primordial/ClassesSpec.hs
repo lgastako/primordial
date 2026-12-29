@@ -16,10 +16,14 @@ import Test.Hspec ( Expectation
                   , shouldSatisfy
                   )
 
-import qualified Data.Text as T
+import qualified Data.Map.Strict as Map
+import qualified Data.Text       as T
 
-import Primordial.Compile ( checkProgram )
+import Primordial.Compile ( checkProgram
+                          , checkedDefinitions
+                          )
 import Primordial.Run     ( runMain )
+import Primordial.Typecheck.Types ( renderScheme )
 
 infix 1 `gives`, `rejected`
 
@@ -70,7 +74,7 @@ spec_classes = do
         , "instance Show Int where", "  show _ = \"mine\"", "main = show 1 <> Prelude.show 1" ] `gives` "mine1"
 
     it "is checked where it is declared" $ do
-      [ "class C r where", "  c : Eff r ()" ] `rejected` "the variable of a class is a type"
+      [ "class C r where", "  c : Eff r ()" ] `rejected` "the variable of a class is a type or a type constructor, so 'r' can't be a row"
       [ "class B a => A a where", "  a : a", "class A a => B a where", "  b : a" ] `rejected` "the class 'A' is its own superclass"
       [ "class C a where", "  c : Int" ] `rejected` "the type of a method has to mention 'a'"
 
@@ -125,6 +129,46 @@ spec_classes = do
       [ "class C a where", "  c : a -> Int", "type I = Int", "instance C I where", "  c _ = 1" ] `rejected` "can't be for a type synonym"
       [ "data T = T deriving (Eq)", "instance Eq T where", "  _ == _ = True" ] `rejected` "there is already an instance of 'Eq' for the type 'T'"
 
+  describe "a class of type constructors" $ do
+    it "has instances for those that lack an argument" $ do
+      [ "main = show (map (\\n -> n + 1) [1, 2], map not (Just True), map showInt (Ok 1 : Result Char Int))" ] `gives` "([2, 3], Just False, Ok \"1\")"
+      [ "f : Applicative f => f Int -> f Int -> f Int", "f a b = map (\\x y -> x * 10 + y) a <*> b"
+        , "main = show (f [1, 2] [3, 4], f (Just 1) (Just 2), f (Just 1) Nothing, f (Err 'a') (Err 'b'))" ] `gives` "([13, 14, 23, 24], Just 12, Nothing, Err 'a')"
+      [ "main = show ([1, 2] >>= \\x -> [x, x * 10] >>= \\y -> pure (y + 1), Just 1 >>= \\_ -> (Nothing : Maybe Int))" ] `gives` "([2, 11, 3, 21], Nothing)"
+    it "can be declared, with types of its own, and superclasses" $
+      [ "data Tree a = Leaf | Node (Tree a) a (Tree a)"
+        , "class Functor t => Container t where", "  toList : t a -> [a]", "  size : t a -> Int", "  size t = length (toList t)"
+        , "instance Functor Tree where", "  map _ Leaf = Leaf", "  map f (Node l x r) = Node (map f l) (f x) (map f r)"
+        , "instance Container Tree where", "  toList Leaf = []", "  toList (Node l x r) = toList l ++ x :: toList r"
+        , "instance Container [] where", "  toList xs = xs"
+        , "shown : (Container t, Show a) => t a -> (Int, [String])", "shown t = (size t, toList (map show t))"
+        , "main = show (shown (Node Leaf 1 (Node Leaf 2 Leaf)), shown ['a'])" ] `gives` "((2, [\"1\", \"2\"]), (1, [\"'a'\"]))"
+    it "can be asked for by a type that has a parameter for the constructor" $
+      [ "data Both f a = Both (f a) (f a)"
+        , "instance Functor f => Functor (Both f) where", "  map g (Both x y) = Both (map g x) (map g y)"
+        , "main = case map show (Both [1] [2, 3]) of", "  Both x y -> show (x, y)" ] `gives` "([\"1\"], [\"2\", \"3\"])"
+    it "is not for types, or for constructors that lack another number" $ do
+      [ "class C f where", "  c : f a -> Int", "instance C Int where", "  c _ = 1" ] `rejected` "this has to be a type constructor that lacks 1 argument"
+      [ "data P a b = P a b", "instance Functor P where", "  map _ x = x" ] `rejected` "lacks 1 argument, as in P a"
+      [ "f : Functor m => m -> Int", "f _ = 1" ] `rejected` "'m' is a type constructor elsewhere, which lacks 1 argument here"
+      [ "f : Functor a => a b -> Eq a", "f _ = 1" ] `rejected` "'Eq' is a class, not a type"
+      [ "f : (Functor m, Eq m) => m Int -> Int", "f _ = 1" ] `rejected` "'Eq' is a class of types, but 'm' is a type constructor here"
+      [ "f x = (x : Functor f => f Int) == x" ] `rejected` "would escape its scope"
+      [ "f : Functor m => m Int -> Bool", "f x = x == x" ] `rejected` "this needs an instance of 'Eq' for m Int"
+    it "combines the effects of what it is used for" $ do
+      let types src = map (Map.fromList . checkedDefinitions) (checkProgram "t" (T.unlines (src <> [ "main = 1" ])))
+          typed src t = (types src <&> map renderScheme . Map.lookup "f") `shouldBe` Right (Just t)
+          each = [ "each : Monad m => [a] -> (a -> m b) -> m ()", "each [] _ = pure ()", "each (x :: xs) g = g x >>= \\_ -> each xs g" ]
+      [ "f out h = consolePrint out \"\" >>= \\_ -> llmComplete h [] >>= \\_ -> pure 1" ] `typed` "forall a. Handle Console -> Handle Llm -> Eff {Console, Llm | a} Int"
+      (each <> [ "f out h xs = each xs (consolePrint out) >>= \\_ -> each xs (\\_ -> llmComplete h [])" ])
+        `typed` "forall a. Handle Console -> Handle Llm -> [String] -> Eff {Console, Llm | a} ()"
+      [ "say : Handle Console -> Eff {Console} ()", "say out = consolePrint out \"\"", "twice m = m >>= \\_ -> m"
+        , "f : Handle Console -> Handle Llm -> Eff {Console, Llm} ()", "f out h = twice (say out) >>= \\_ -> twice (llmComplete h []) >>= \\_ -> pure ()" ]
+        `typed` "Handle Console -> Handle Llm -> Eff {Console, Llm} ()"
+      [ "f : Handle Console -> Handle Llm -> Eff {Console} ()", "f out h = llmComplete h [] >>= \\_ -> consolePrint out \"\"" ] `rejected` "the effect Llm is not allowed here"
+    it "never takes a row of effects for a type" $
+      [ "g : m a b -> a", "g x = g x", "f h = g (llmComplete h [])" ] `rejected` "type mismatch"
+
   describe "deriving" $ do
     let shape = [ "data Shape a = Circle a | Rect Int (Shape a) | Empty | a :+ Int deriving (Eq, Ord, Show)" ]
     it "compares constructors in their order, and then what is in them" $
@@ -153,5 +197,5 @@ spec_classes = do
       [ "twice x = x <> x", "main = twice \"ab\" <> show (twice [1])" ] `gives` "abab[1, 1]"
     it "leave out what must not be looked into" $ do
       [ "f : Handle i -> String", "f h = show h" ] `rejected` "the type 'Handle' has no instance of 'Show'"
-      [ "f h = pure h == pure h" ] `rejected` "the type 'Eff' has no instance of 'Eq'"
+      [ "f h = consolePrint h \"\" == consolePrint h \"\"" ] `rejected` "the type 'Eff' has no instance of 'Eq'"
       [ "f a b = primEq a b" ] `rejected` "primEq"

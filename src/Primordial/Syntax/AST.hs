@@ -60,6 +60,7 @@ module Primordial.Syntax.AST
   , exprSpan
   , patSpan
   , typeSpan
+  , typeVars
     -- * Traversals
   , declParts
   , exprParts
@@ -374,6 +375,18 @@ declSpan = \case
   DFixity s _ _   -> s
 
 -- * Traversals
+
+-- | The variables of a type.
+typeVars :: Type -> [Name]
+typeVars = \case
+  TVar _ n    -> [n]
+  TCon _ _    -> []
+  TApp _ f x  -> typeVars f <> typeVars x
+  TFun _ a b  -> typeVars a <> typeVars b
+  TTuple _ ts -> concatMap typeVars ts
+  TList _ t   -> typeVars t
+  TRow _ _ r  -> foldMap typeVars r
+  TQual _ _ t -> typeVars t
 
 -- | The declarations and expressions directly inside an expression, also those in the
 -- alternatives of a @case@.

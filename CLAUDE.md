@@ -115,8 +115,8 @@ with hosts, ports, URLs, credentials or file paths.
    browser" below.
 11. **Modules** (done): export lists, qualified imports and several files. See "Modules" below.
    The platform's types are abstract, and handlers are a module (git-bug a5e1735).
-12. **Type classes**, stage 1 (done): `Eq`, `Ord`, `Show`, `Semigroup`, `deriving`. Next are kinds of functions with
-   `Functor` -> `Pointed` (`pure`) -> `Applicative` -> `Monad`, then `do` for every monad (git-bug fa69a2d, 6d772a6).
+12. **Type classes** (done): `Eq`, `Ord`, `Show`, `Semigroup`, `deriving`, and `Functor` -> `Pointed` (`pure`) ->
+   `Applicative` -> `Monad` (git-bug fa69a2d). Next is `do` for every monad (6d772a6).
 
 Keeping versions in IndexedDB waits until the page has to work without a server.
 
@@ -593,7 +593,10 @@ in git-bug fa69a2d.
 - **An instance is in the module of the class or of the type**, so there can be only one, and no imports are needed for
   it. It is for a type constructor with a different variable for each parameter (no `Eq [Int]`, no synonyms).
 - **Constraints are about variables only**, and only come before the whole type of a signature or annotation
-  (`TQual`). A class has one parameter, a type, for now.
+  (`TQual`). A class has one parameter: a type, or a type constructor (`Functor`), as its methods say. So there is
+  no way to ask for `Eq (f a)`.
+- **The hierarchy is `Functor` (`map`) -> `Pointed` (`pure`) -> `Applicative` (`<*>`) -> `Monad` (`>>=`)**, John's choice: `pure`
+  has a class of its own. `mapEff`, `mapOk`, `andThen` and the like are the same things for one type.
 - **A definition without parameters and without a signature isn't generalised over a class**, because it is computed once:
   `showAll = map show` has one type. There is no defaulting; a type that nothing decides is an error.
 - Classes are among the types in `Resolve`: `Eq(..)` in an export, import or `hiding` list is the class with its methods. The
@@ -613,7 +616,7 @@ in git-bug fa69a2d.
 
 ### Not supported yet
 
-Operator sections, `newtype`, records with several constructors, changing a record's type in an update, classes of type constructors (`Functor`), instances for `[Int]` and the like, exporting what is imported,
+Operator sections, `newtype`, records with several constructors, changing a record's type in an update, instances for `[Int]` and the like, exporting what is imported,
 as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
@@ -635,7 +638,7 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 | `Primordial.Typecheck`         | `typeCheck`, `renderTypeErrors`                               |
 | `Primordial.Typecheck.Types`   | `Ty`, `Scheme`, and rendering                                 |
 | `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
-| `Primordial.Typecheck.Kinds`   | Which parameters and variables of types are rows of effects   |
+| `Primordial.Typecheck.Kinds`   | The kinds of types, type variables and classes               |
 | `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
 | `Primordial.Typecheck.Deriving` | The methods of derived instances, as syntax                 |
 | `Primordial.Typecheck.Elaborate` | Writes what was found out about records and classes into the module |
@@ -674,15 +677,20 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
     signature or from the function that a lambda is passed to (`expectParams`).
   - If the effects of a value get mixed up with its user's anyway, a signature with closed rows
     on the function that takes the value fixes it.
-- **Two kinds, types and rows** (`Kinds`). The kinds of a declaration's parameters are inferred from it and
+- **Kinds** (`Kinds`): types, rows, and functions of them, such as `Eff : row -> type -> type`. The kinds of a declaration's parameters are inferred from it and
   those it refers to, never from how it is used elsewhere: a parameter is a row if it is the rest of a row, or is
   passed on as one. If nothing says so it is a type, so a row that is phantom has to be marked, in braces:
   `data Eff {r} a = ...`. `Eff` and `Op` are the only ones in the prelude that need it. The kind of a variable in a
-  signature follows from its places in it. Unification knows nothing of kinds.
-- **No kinds of functions.** Type constructors must be applied to exactly as many arguments
-  as they declare (so `Maybe` unapplied is an error, and so is passing `Maybe` to
-  a higher-kinded parameter). Type synonyms must be fully applied and are expanded
-  during conversion.
+  signature follows from its places in it, and
+  on the classes in its constraints. Contradictions are left to `convert` in `Infer`, which has the messages.
+  - **A variable only stands for constructors that take types**, although data types can have other parameters (rows, or
+    constructors as in `data Fix f = ...`). Otherwise `m a b` could be `Eff r x` with a row for `a`. `convert` sees to that
+    in what is written, and `unify` (`takesType`) in what is inferred; it is all that unification knows of kinds.
+  - **`m a` opens the row of what is passed for it**, if `m` isn't known yet (`openFor`). That is what makes `>>=` and
+    generic functions like `each : Monad m => [a] -> (a -> m b) -> m ()` combine effects as `bindEff` does.
+- **Type constructors can lack arguments** only where a constructor belongs: as a parameter of kind function, in an
+  instance, or as what a synonym stands for (`type Program = Eff Powers`). Synonyms need all their own
+  parameters and are expanded during conversion. `[]` is the constructor of lists.
 - **Types are identified by name and module**, so a program's own `Bool` is not the built-in one that
   `if` needs. Error messages add the module (`Prelude.Bool`, `Main.Bool`) where two types would
   look the same.

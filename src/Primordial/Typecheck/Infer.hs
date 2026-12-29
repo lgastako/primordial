@@ -46,11 +46,12 @@ import Primordial.Syntax.Deps     ( BindGroup( BindGroup )
                                   , bindingGroups
                                   , components
                                   )
-import Primordial.Typecheck.Kinds ( Kind( KRow, KType )
+import Primordial.Typecheck.Kinds ( Kind( KFun, KRow, KType )
                                   , KindSig( KindSig )
+                                  , inferClassKinds
                                   , inferKinds
-                                  , rowVars
                                   , spine
+                                  , varKinds
                                   )
 import Primordial.Typecheck.Monad
 import Primordial.Typecheck.Deriving  ( derivable
@@ -116,7 +117,7 @@ extendDecls env ds = do
     checkSynonym = \case
       DType _ n ps t -> void . recording $ do
         vars <- declVars n ps
-        toTyOrRow vars t
+        toTyOfAnyKind vars t
       _              -> pass
 
 -- | For the types that are declared, whether each is covariant in each of its
@@ -186,14 +187,15 @@ kindsOf = \case
 
 -- | Convert a surface type to a 'Ty'. Type constructors must be applied to as many
 -- arguments as they take, each of the right kind, and synonyms are expanded. A row
--- of effects can only be an argument, or what a synonym stands for.
+-- of effects, or a constructor that lacks arguments, can only be an argument, or what a
+-- synonym stands for.
 toTy :: TypeVars -> Type -> Infer Ty
-toTy vars t = convert 64 vars t >>= typeOr (misplacedRow t)
+toTy vars t = convert 64 vars t >>= needType t
 
-toTyOrRow :: TypeVars -> Type -> Infer Ty
-toTyOrRow vars t = snd <$> convert 64 vars t
+toTyOfAnyKind :: TypeVars -> Type -> Infer Ty
+toTyOfAnyKind vars t = snd <$> convert 64 vars t
 
--- | Convert a type or a row, and say which it is. The number limits how deep synonyms
+-- | Convert a type of any kind, and say which it has. The number limits how deep synonyms
 -- are expanded.
 convert :: Int -> TypeVars -> Type -> Infer (Kind, Ty)
 convert fuel vars = \case
@@ -217,31 +219,46 @@ convert fuel vars = \case
           else "type not in scope: '" <> unName n <> "'"
       Just info -> do
         let KindSig ks kind = kindsOf info
-        when (length ks /= length args) $ arityError sp n (length ks) (length args)
-        args' <- for (zip ks args) $ \(k, a) -> argument n k a
+            arity           = length ks + arityOf kind
+        when (length args > arity) $ throwError (arityError sp n arity (length args))
         case info of
-          DataType _ _ -> pure (kind, foldl' TyApp (TyCon n) args')
+          DataType _ _ -> do
+            args' <- for (zip ks args) $ \(k, a) -> argument n k a
+            pure (foldr KFun kind (drop (length args) ks), foldl' TyApp (TyCon n) args')
           Synonym _ ps body
-            | fuel <= 0 -> throwError (TypeError sp ("type synonym '" <> unName n <> "' expands forever"))
-            | otherwise -> convert (fuel - 1) (Map.fromList (zip ps (zip ks args'))) body
-    -- A variable can stand for a type constructor, but not for one that takes a row.
+            | fuel <= 0               -> throwError (TypeError sp ("type synonym '" <> unName n <> "' expands forever"))
+            | length args < length ks -> throwError (arityError sp n arity (length args))
+            | otherwise               -> do
+                args' <- for (zip ks args) $ \(k, a) -> argument n k a
+                (k', body') <- convert (fuel - 1) (Map.fromList (zip ps (zip ks args'))) body
+                -- It can stand for a constructor, which takes the other arguments.
+                foldM (\(k, f) a -> case k of
+                  KFun ka kr -> (,) kr . TyApp f <$> argument n ka a
+                  _          -> throwError (arityError sp n arity (length args))) (k', body') (drop (length ks) args)
+    -- A variable can stand for a type constructor, but only for one that takes types.
+    -- 'unify' relies on that.
     (h, args)         -> do
-      h'    <- type' h
-      args' <- traverse type' args
-      pure (KType, foldl' TyApp h' args')
+      (k, h') <- convert fuel vars h
+      foldM (\(kf, f) a -> case kf of
+        KFun _ kr -> (,) kr . TyApp f <$> type' a
+        _         -> throwError . TypeError (typeSpan h) $
+          named h <> " is used as a type elsewhere, or with fewer arguments, so it can't be applied here") (k, h') args
   where
     type' :: Type -> Infer Ty
-    type' t = convert fuel vars t >>= typeOr (misplacedRow t)
+    type' t = convert fuel vars t >>= needType t
 
     argument :: Name -> Kind -> Type -> Infer Ty
     argument n wantedKind a = convert fuel vars a >>= \(k, t) -> case (wantedKind, k) of
+      _ | wantedKind == k -> pure t
       (KType, KRow)
         | TVar _ _ <- a -> throwError (misplacedRow a)
         | otherwise     -> throwError . TypeError (typeSpan a) $
             "'" <> unName n <> "' takes a type here, not a row of effects" <> marking n
-      (KRow, KType)     -> throwError . TypeError (typeSpan a) $
+      (KType, _)        -> needType a (k, t)
+      (KRow, _)         -> throwError . TypeError (typeSpan a) $
         "'" <> unName n <> "' takes a row of effects here, not a type" <> asRow a
-      _                 -> pure t
+      _                 -> throwError . TypeError (typeSpan a) $
+        "'" <> unName n <> "' takes a type constructor with " <> count (arityOf wantedKind) <> " here"
 
     -- The program's own types may only need a mark.
     marking n = case n of
@@ -256,16 +273,34 @@ convert fuel vars = \case
         Just (DataType (KindSig [] _) _) -> pass
         _ -> throwError (TypeError sp ("'" <> unName n <> "' can't be an effect: that has to be a data type without parameters"))
       t -> throwError (TypeError (typeSpan t) "an effect has to be a type's name")
-    arityError :: Span -> Name -> Int -> Int -> Infer a
-    arityError sp n wantedCount have = throwError . TypeError sp $
-      "type '" <> unName n <> "' takes " <> count wantedCount <> ", but is given " <> show have
-    count :: Int -> Text
-    count k = show k <> (if k == 1 then " argument" else " arguments")
 
-typeOr :: TypeError -> (Kind, Ty) -> Infer Ty
-typeOr e = \case
-  (KType, t) -> pure t
-  (KRow, _)  -> throwError e
+arityOf :: Kind -> Int
+arityOf = \case
+  KFun _ k -> 1 + arityOf k
+  _        -> 0
+
+arityError :: Span -> Name -> Int -> Int -> TypeError
+arityError sp n wantedCount have = TypeError sp $
+  "type '" <> unName n <> "' takes " <> count wantedCount <> ", but is given " <> show have
+
+count :: Int -> Text
+count k = show k <> (if k == 1 then " argument" else " arguments")
+
+-- | A type in words, for messages about its kind.
+named :: Type -> Text
+named t = case fst (spine t) of
+  TVar _ v -> "'" <> unName v <> "'"
+  TCon _ n -> "'" <> unName n <> "'"
+  _        -> "this"
+
+-- | What something is converted to where there has to be a type.
+needType :: Type -> (Kind, Ty) -> Infer Ty
+needType t (k, t') = case (k, spine t) of
+  (KType, _)                -> pure t'
+  (KFun _ _, (TCon sp n, args)) -> throwError (arityError sp n (length args + arityOf k) (length args))
+  (KFun _ _, _)             -> throwError . TypeError (typeSpan t) $
+    named t <> " is a type constructor elsewhere, which lacks " <> count (arityOf k) <> " here"
+  _                         -> throwError (misplacedRow t)
 
 -- | A row where there has to be a type.
 misplacedRow :: Type -> TypeError
@@ -281,48 +316,56 @@ schemeOfType :: Type -> Infer Scheme
 schemeOfType = schemeWith []
 
 -- | The same, with some variables that come first, whether they occur or not.
-schemeWith :: [Name] -> Type -> Infer Scheme
+schemeWith :: [(Name, Kind)] -> Type -> Infer Scheme
 schemeWith first' whole = do
-  (vars, body) <- typeWithVars first' t
+  (vars, body) <- typeWithVars (Map.fromList first') KType whole
   ps <- traverse (constraint vars) ctx
-  pure (Forall (ordNub (first' <> typeVars t)) ps body)
+  pure (Forall (ordNub (map fst first' <> typeVars whole)) ps body)
   where
-    (ctx, t) = case whole of
-      TQual _ ps b -> (ps, b)
-      _            -> ([], whole)
+    ctx = case whole of
+      TQual _ ps _ -> ps
+      _            -> []
 
--- | Convert a type with all of its variables in scope. Where they are says what kind they have.
-typeWithVars :: [Name] -> Type -> Infer (TypeVars, Ty)
-typeWithVars more t = do
-  sigs <- asks (Map.map kindsOf . (^. #envTypes))
-  let rows = rowVars sigs t
-      vars = boundVars [ (v, if v `Set.member` rows then KRow else KType) | v <- ordNub (more <> typeVars t) ]
-  (,) vars <$> toTy vars t
+-- | Convert a type of this kind, with all of its variables in scope. Where they are says what
+-- kind they have, unless that is given.
+typeWithVars :: Map Name Kind -> Kind -> Type -> Infer (TypeVars, Ty)
+typeWithVars given want' whole = do
+  sigs  <- asks (Map.map kindsOf . (^. #envTypes))
+  kinds <- asks (Map.map (^. #classKind) . (^. #envClasses))
+  let vars = boundVars (Map.toList (varKinds sigs kinds given want' whole))
+  (k, t') <- convert 64 vars t
+  if | k == want'     -> pure (vars, t')
+     | want' == KType -> (,) vars <$> needType t (k, t')
+     | otherwise      -> throwError . TypeError (typeSpan t) $
+         "this has to be a type constructor that lacks " <> count (arityOf want')
+           <> case spine t of
+                (TCon _ n, args) | arityOf k + length args > arityOf want' ->
+                  ", as in " <> T.unwords (unName n : take (arityOf k + length args - arityOf want') (map (T.singleton . toEnum) [97 ..]))
+                _ -> ""
+  where
+    t = case whole of
+      TQual _ _ b -> b
+      _           -> whole
 
 constraint :: TypeVars -> Pred -> Infer TyPred
 constraint vars (Pred sp c t) = do
-  _ <- lookupClass sp c
+  info <- lookupClass sp c
   case t of
-    TVar _ v
-      | Map.member v vars -> TyPred c <$> toTy vars t
-      | otherwise -> throwError (TypeError sp ("the constraint is about '" <> unName v <> "', which the type doesn't mention"))
+    TVar _ v -> case Map.lookup v vars of
+      Just (k, t')
+        | k == info ^. #classKind -> pure (TyPred c t')
+        | otherwise -> throwError . TypeError sp $ case info ^. #classKind of
+            KType -> "'" <> unName c <> "' is a class of types, but '" <> unName v <> "' is "
+              <> (if k == KRow then "a row of effects" else "a type constructor") <> " here"
+            k'    -> "'" <> unName c <> "' is a class of type constructors with " <> count (arityOf k')
+              <> ", but '" <> unName v <> "' is something else here"
+      Nothing -> throwError (TypeError sp ("the constraint is about '" <> unName v <> "', which the type doesn't mention"))
     _ -> throwError (TypeError sp "a constraint has to be about a type variable")
 
 lookupClass :: Span -> Name -> Infer ClassInfo
 lookupClass sp c = asks (Map.lookup c . (^. #envClasses)) >>= \case
   Just info -> pure info
   Nothing   -> throwError (TypeError sp ("'" <> unName c <> "' is not a class"))
-
-typeVars :: Type -> [Name]
-typeVars = \case
-  TVar _ n    -> [n]
-  TCon _ _    -> []
-  TApp _ f x  -> typeVars f <> typeVars x
-  TFun _ a b  -> typeVars a <> typeVars b
-  TTuple _ ts -> concatMap typeVars ts
-  TList _ a   -> typeVars a
-  TRow _ _ r  -> foldMap typeVars r
-  TQual _ _ t -> typeVars t
 
 -- | Run a computation, recording its error if it has one.
 recording :: Infer a -> Infer (Maybe a)
@@ -706,7 +749,14 @@ settle canAbstract = do
              | canAbstract && null args -> pure [w]
              | broken                   -> pure []
              | otherwise                -> throwError (undetermined w c)
+        (_, args) | not (null args) -> do
+          names <- pure (renderTys [t])
+          throwError . TypeError (wantedAt w) $
+            "this needs an instance of '" <> unName c <> "' for " <> T.concat names
+              <> ", and nothing says that there is one for every " <> renderTy' (fst (unwindApp t))
         _ -> throwError (undetermined w c)
+
+    renderTy' h = T.concat (renderTys [h])
 
     noInstance :: Wanted -> Name -> Name -> Infer a
     noInstance w c n = throwError . TypeError (wantedAt w) $ if n == Name "->"
@@ -834,7 +884,9 @@ splitFun k t
 withClasses :: [Decl] -> Infer Env
 withClasses ds = do
   env <- ask
-  let bare = [ (c, ClassInfo (if c `elem` cyclic then [] else [ s | Pred _ s _ <- ctx ]) [] Set.empty) | DClass _ ctx c _ _ <- ds ]
+  let kinds = inferClassKinds (Map.map kindsOf (env ^. #envTypes)) ds
+      kindFor c = Map.findWithDefault KType c kinds
+      bare = [ (c, ClassInfo (kindFor c) (if c `elem` cyclic then [] else [ s | Pred _ s _ <- ctx ]) [] Set.empty) | DClass _ ctx c _ _ <- ds ]
       env1 = env & #envClasses .~ Map.fromList bare
   for_ [ (s, c) | DClass s _ c _ _ <- ds, c `elem` cyclic ] $ \(s, c) ->
     report (TypeError s ("the class '" <> unName c <> "' is its own superclass"))
@@ -843,7 +895,7 @@ withClasses ds = do
       for_ ctx $ \(Pred sp s _) -> recording (lookupClass sp s)
       ms <- for [ (m, t) | DSig _ ns t <- body, m <- ns ] $ \(m, t) ->
         (,) m . fromMaybe poison <$> recording (method c v t)
-      let info = ClassInfo (foldMap (^. #classSupers) (lookup' c bare)) ms (Set.fromList [ m | DFun _ m _ <- body ])
+      let info = ClassInfo (kindFor c) (foldMap (^. #classSupers) (lookup' c bare)) ms (Set.fromList [ m | DFun _ m _ <- body ])
       evidence $ #dictTypes %~ (DictType c (info ^. #classSupers) (map fst ms) :)
       pure (c, info)
     pure $ env1
@@ -853,10 +905,10 @@ withClasses ds = do
     lookup' c cs' = Map.lookup c (Map.fromList cs')
     cyclic = concat [ grp | (grp, True) <- components [ (c, c, [ s | Pred _ s _ <- ctx ]) | DClass _ ctx c _ _ <- ds ] ]
     method c v t = do
-      sigs <- asks (Map.map kindsOf . (^. #envTypes))
-      when (v `Set.member` rowVars sigs t) . throwError . TypeError (typeSpan t) $
-        "the variable of a class is a type, so '" <> unName v <> "' can't be a row of effects here"
-      sch <- schemeWith [v] t
+      k <- asks (maybe KType (^. #classKind) . Map.lookup c . (^. #envClasses))
+      when (k == KRow) . throwError . TypeError (typeSpan t) $
+        "the variable of a class is a type or a type constructor, so '" <> unName v <> "' can't be a row of effects here"
+      sch <- schemeWith [(v, k)] t
       pure $ case sch of
         Forall vs ps t' -> Forall vs (TyPred c (TyBound v) : ps) t'
 
@@ -869,8 +921,8 @@ withInstances :: [Decl] -> Infer (Env, [Instance])
 withInstances ds = do
   written <- fmap catMaybes . for ds $ \case
     DInstance s m ctx c t body -> recording $ do
-      _  <- lookupClass s c
-      t' <- instanceType s t
+      k  <- (^. #classKind) <$> lookupClass s c
+      t' <- instanceType s k t
       ps <- traverse (constraint (fst t')) ctx
       pure (Instance s m c (conOf (snd t')) (snd t') body, varsOf (snd t'), ps, [])
     _ -> pure Nothing
@@ -921,15 +973,15 @@ withInstances ds = do
           _ -> []
 
 -- | The type of an instance is a type constructor applied to different variables.
-instanceType :: Span -> Type -> Infer (TypeVars, Ty)
-instanceType s t = do
+instanceType :: Span -> Kind -> Type -> Infer (TypeVars, Ty)
+instanceType s k t = do
   info <- case spine t of
     (TCon _ n, _) -> asks (Map.lookup n . (^. #envTypes))
     _             -> pure Nothing
   case info of
     Just Synonym{} -> throwError (TypeError s "an instance can't be for a type synonym; name the type it stands for")
     _              -> pass
-  (vars, t') <- typeWithVars [] t
+  (vars, t') <- typeWithVars Map.empty k t
   case unwindApp t' of
     (TyCon _, args) | vs <- [ v | TyBound v <- args ], length vs == length args, length (ordNub vs) == length vs -> pure (vars, t')
     _ -> throwError (TypeError s "an instance has to be for a type with a different variable for each parameter, as in Eq (Maybe a)")

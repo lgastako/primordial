@@ -148,7 +148,7 @@ checkClassDecl scope = \case
          | Pred s' _ t <- ctx, not (isVar v t) ]
       <> onlyFunctions "a class" [ d | d <- body, not (isSig d) ]
       <> concat [ checkType scope Nothing t | DSig _ _ t <- body ]
-      <> [ ScopeError s' ("the type of a method has to mention '" <> unName v <> "'") | DSig s' _ t <- body, v `notElem` typeVarsOf t ]
+      <> [ ScopeError s' ("the type of a method has to mention '" <> unName v <> "'") | DSig s' _ t <- body, v `notElem` typeVars t ]
       <> [ ScopeError s' ("'" <> unName m <> "' has no signature in the class '" <> unName n <> "'")
          | DFun s' m _ <- body, m `notElem` [ m' | DSig _ ms _ <- body, m' <- ms ] ]
       <> [ ScopeError s ("the class '" <> unName n <> "' has no methods and no superclasses") | null body, null ctx ]
@@ -156,7 +156,7 @@ checkClassDecl scope = \case
   DInstance s _ ctx c t body ->
     classInScope scope s c
       <> checkType scope Nothing t
-      <> concatMap (checkPred scope (Just (Set.fromList (typeVarsOf t)))) ctx
+      <> concatMap (checkPred scope (Just (Set.fromList (typeVars t)))) ctx
       <> onlyFunctions "an instance" body
       <> bodies body
   _ -> []
@@ -342,18 +342,6 @@ checkType scope tvars = go
       TList _ t   -> go t
       TRow _ ls r -> concatMap go (ls <> toList r)
       TQual _ ctx t -> concatMap (checkPred scope tvars) ctx <> go t
-
--- | The variables of a type.
-typeVarsOf :: Type -> [Name]
-typeVarsOf = \case
-  TVar _ n    -> [n]
-  TCon _ _    -> []
-  TApp _ f x  -> typeVarsOf f <> typeVarsOf x
-  TFun _ a b  -> typeVarsOf a <> typeVarsOf b
-  TTuple _ ts -> concatMap typeVarsOf ts
-  TList _ t   -> typeVarsOf t
-  TRow _ _ r  -> foldMap typeVarsOf r
-  TQual _ _ t -> typeVarsOf t
 
 -- * Helpers
 
