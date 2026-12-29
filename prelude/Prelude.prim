@@ -507,6 +507,59 @@ taskFromWire (Op _ _ response) w = case w of
   WStr i -> Just (Task i (decodeResponse response))
   _ -> Nothing
 
+-- Handlers: operations carried out by the program itself. A clause says what to do in
+-- place of an operation, given its request. What it does isn't handled by the same
+-- handler, so it can pass the operation on with call.
+
+data Clause r = Clause String (Wire -> Result String (Eff r Wire))
+
+on : Op s req res -> (req -> Eff r (Result OpError res)) -> Clause r
+on (Op name request response) run =
+  Clause name (\w -> mapOk (\x -> mapEff (encodeResponse response) (run x)) (decodeWith request w))
+
+encodeResponse : Codec res -> Result OpError res -> Wire
+encodeResponse _ (Err (OpError e)) = WObj [("error", WStr e)]
+encodeResponse codec (Ok x) = encodeWith codec x
+
+-- Do something with these operations handled, also where they are started as a task or
+-- performed in a fork. Other operations go on to the host, or to a handler around this one.
+--
+-- A task for an operation that is handled is a fork. So it holds up nothing while it waits, but
+-- it can't be handed over when the program is replaced.
+handling : [Clause r] -> Eff r a -> Eff r a
+handling = interpreting
+
+-- The same, but the effects of what is handled needn't be those that are left. Nothing
+-- checks that the clauses cover the difference: an operation without one still goes
+-- to the host. Functions like implementLlm are for that.
+interpreting : [Clause r] -> Eff s a -> Eff r a
+interpreting _ (Done a) = Done a
+interpreting clauses (Fork body k) = Fork (interpreting clauses body) (\i -> interpreting clauses (k i))
+interpreting clauses (Perform op w k) = case handledTask clauses op w of
+  Just body -> Fork body (\i -> next (WObj [("id", WStr i)]))
+  Nothing -> case handled clauses op w of
+    Just body -> bindEff body next
+    Nothing -> Perform op w next
+  where
+    next r = interpreting clauses (k r)
+
+-- What to do for an operation, if there is a clause for it.
+handled : [Clause r] -> String -> Wire -> Maybe (Eff r Wire)
+handled [] _ _ = Nothing
+handled (Clause name run :: rest) op w = if name == op
+  then Just (case run w of
+    Ok body -> body
+    Err e -> pure (WObj [("error", WStr e)]))
+  else handled rest op w
+
+-- The same for a request to start an operation as a task.
+handledTask : [Clause r] -> String -> Wire -> Maybe (Eff r Wire)
+handledTask clauses op w = if op == "task.spawn"
+  then case (wireField "op" w, wireField "request" w) of
+    (Just (WStr name), Just request) -> handled clauses name request
+    _ -> Nothing
+  else Nothing
+
 -- Streams: values that arrive over time. What comes next is there already
 -- (Next), or has to be waited for with a task (Wait), so a program can wait for
 -- other things as well. A stream can fail, but only at its end; everything that
@@ -635,6 +688,13 @@ consoleReadLineOp = Op "console.readLine" endpointCodec (maybeCodec "line" strin
 consoleReadLine : Handle Console -> Eff {Console} (Maybe String)
 consoleReadLine h = mapEff (fromOk Nothing) (call consoleReadLineOp h)
 
+-- Do something with a console that the program provides: how to print a line, and how to
+-- read one. It is used for every handle, also ones that the program made up.
+implementConsole : (Handle Console -> String -> Eff r ()) -> (Handle Console -> Eff r (Maybe String)) -> Eff {Console | r} a -> Eff r a
+implementConsole write read = interpreting
+  [ on consolePrintOp (\(h, text) -> mapEff Ok (write h text))
+  , on consoleReadLineOp (\h -> mapEff Ok (read h)) ]
+
 -- Language models: text completion over a conversation.
 
 data Role = System | User | Assistant
@@ -741,6 +801,18 @@ decodePiece w = case (wireField "thinking" w, wireField "text" w) of
   (Just (WStr text), _) -> Ok (Thinking text)
   (_, Just (WStr text)) -> Ok (Writing text)
   _ -> Err "expected a piece of a reply"
+
+-- Do something with a language model that the program provides. It is used for every handle,
+-- also ones that the program made up. The functions are for llmCompleteOp, llmStreamOp and
+-- llmNextOp. Starting a reply should return at once, because programs don't expect to wait for
+-- it; the time to wait is when they ask for what is next.
+implementLlm
+  : ((Handle Llm, [Message]) -> Eff r (Result OpError String))
+  -> ((Handle Llm, [Message]) -> Eff r (Result OpError LlmReply))
+  -> (LlmReply -> Eff r (Result OpError LlmArrival))
+  -> Eff {Llm | r} a -> Eff r a
+implementLlm complete start next =
+  interpreting [on llmCompleteOp complete, on llmStreamOp start, on llmNextOp next]
 
 -- Terminals: a screen described as a tree of widgets, and a stream of events.
 

@@ -107,6 +107,7 @@ test-suite primordial-test
       Primordial.CodegenSpec
       Primordial.EffSpec
       Primordial.ForkSpec
+      Primordial.HandlerSpec
       Primordial.LazinessSpec
       Primordial.Run
       Primordial.SwapSpec

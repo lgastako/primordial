@@ -174,6 +174,13 @@ spec_swap = describe "hot swapping" $ do
         [ "t <- forkTask doneCodec (mapEff (fromOk ()) (call selfConfirmOp self))"
         , "_ <- awaitAny [t]"
         , "pure ()" ])) >>= (`shouldBe` Right "old: the new version ended before it confirmed")
+  describe "under a handler" $ do
+    let under op = T.replace "(\\c -> go res out self c)" ("(\\c -> handling [on " <> op <> " (call " <> op <> ")] (go res out self c))")
+          (swapWith askFirst "taskToWire task" [] (version ([ "selfConfirm self" ] <> collect "new: ")))
+    it "hands over a task for an operation that isn't handled" $
+      runs (under "consoleReadLineOp") >>= (`shouldBe` Right "new: the reply")
+    it "refuses to hand over one that is, because that is a fork" $
+      runs (under "llmCompleteOp") >>= (`shouldSatisfy` either (const False) (T.isPrefixOf "old: the state has a fork in it"))
   where
     -- Swaps while a fork waits that has printed once, and will do so again.
     ticking handed after new = T.replace swapping (T.unlines (map ("      " <>) ticks) <> swapping) (swapWith [] handed after new)

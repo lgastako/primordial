@@ -699,7 +699,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   `consolePrintOp`), and only decides what to do with an `OpError`. A new operation needs an `Op`
   with a signature: without one its row fits any effects.
   - Codecs work in both directions, although a program only writes requests and reads
-    responses, because handlers (git-bug eea0ebb) will do the opposite. Build them with
+    responses, because handlers do the opposite. Build them with
     `objectCodec`, `oneField`, `bothFields`, `listCodec` and `mapCodec`. `EffSpec` tests that every
     `Op` reads back what it writes; add new ones there.
   - The codec of a response looks for `error`, not `call`, because a response can have an error and
@@ -781,6 +781,21 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     then takes keys from the new version. They carry on after a rollback, and are
     cancelled when the new version confirms. A state with a fork in it is refused.
   - A fork can't swap, confirm or decline.
+- **Handlers** carry out operations in the program itself: `handling : [Clause r] -> Eff r a -> Eff r a`,
+  with clauses made by `on : Op s req res -> (req -> Eff r (Result OpError res)) -> Clause r`. See
+  `examples/handlers.prim`.
+  - What a clause does isn't handled by the same handler, so it passes an operation on with `call`.
+  - **They must not freeze the program.** So an operation that is started as a task becomes a fork
+    when it is handled, with what that means for swaps. The body of a fork is handled, too.
+    Unhandled tasks stay requests to the host.
+  - `handling` keeps the row. `interpreting` can leave effects out, but nothing checks that the clauses
+    cover them; `implementConsole` and `implementLlm` do, for all operations of the interface.
+    **An operation that is added to one of these interfaces has to be added there as well.**
+  - Clauses are for an operation, not a handle. The request has the handle in it, so a clause can tell
+    them apart, and a program can make handles up for endpoints of its own (and give them
+    names by handling `resolveOp`). The host refuses such a handle if it ever gets there. `llmNextOp` has
+    only the token of a reply.
+  - Clauses have no state from one operation to the next.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
 - **The host is split by platform**, so that it can also run in a browser (git-bug b80f3f9).

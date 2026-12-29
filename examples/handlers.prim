@@ -1,0 +1,95 @@
+-- A language model wrapped by handlers. The conversation below knows nothing about
+-- them: it asks its model as usual, and prints the reply as it arrives. Enter stops it.
+--
+--   primordial run examples/handlers.prim --bindings FILE
+--
+-- where FILE binds a console named "Out" and a language model named "Chat".
+
+main : Resolver -> Eff {Console, Llm} ()
+main res = do
+  console <- resolve res console "Out"
+  model <- resolve res llm "Chat"
+  case (console, model) of
+    (Ok out, Ok chat) -> handling (briefly ++ loudly) (handling (logging out) (conversation out chat))
+    (Ok out, Err (ResolveError e)) -> consolePrint out ("cannot reach the model: " <> e)
+    _ -> pure ()
+
+-- The handlers. Each passes the operation on, so they can be put around each other: what
+-- logging passes on is handled by the other two.
+
+-- Say what the model is asked.
+logging : Handle Console -> [Clause {Console, Llm}]
+logging out = [on llmStreamOp logged]
+  where
+    logged (h, messages) = do
+      consolePrint out ("(asking, with " <> showInt (length messages) <> " message)")
+      call llmStreamOp (h, messages)
+
+-- Change what the model is asked.
+briefly : [Clause {Llm}]
+briefly = [on llmStreamOp (\(h, messages) -> call llmStreamOp (h, Message System "Answer in one sentence." :: messages))]
+
+-- Change what it replies. The conversation waits for this in a task, along with the keyboard,
+-- and still does: as the operation is handled, the task is a fork.
+loudly : [Clause {Llm}]
+loudly = [on llmNextOp (\reply -> mapEff (mapOk louder) (call llmNextOp reply))]
+  where
+    louder (LlmArrival pieces ending) = LlmArrival (map loud pieces) ending
+    loud piece = case piece of
+      Thinking text -> Thinking text
+      Writing text -> Writing (upperCase text)
+
+upperCase : String -> String
+upperCase text = pack (map upper (unpack text))
+  where
+    upper c = if c >= 'a' && c <= 'z' then chr (ord c - 32) else c
+
+-- The conversation
+
+data Msg = Line (Maybe String) | Arrived (Stream {Llm} LlmError Piece)
+
+conversation : Handle Console -> Handle Llm -> Eff {Console, Llm} ()
+conversation out chat = do
+  consolePrint out "What do you want to know?"
+  question <- consoleReadLine out
+  stream <- llmStream chat [Message User (fromMaybe "Why is the sky blue?" question)]
+  enter <- spawn consoleReadLineOp out
+  follow out (mapTask (\line -> Line (fromOk Nothing line)) enter) stream
+
+-- Print a reply to its end, or until there is a line of input.
+follow : Handle Console -> Task Msg -> Stream {Llm} LlmError Piece -> Eff {Console, Llm} ()
+follow out enter stream = case stream of
+  End -> cancelTask enter
+  Failed (LlmError e) -> consolePrint out ("error: " <> e)
+  Next piece rest -> do
+    case piece of
+      Thinking _ -> pure ()
+      Writing text -> consolePrint out text
+    follow out enter rest
+  Wait next -> do
+    more <- next
+    let arrived = mapTask Arrived more
+    woken <- awaitAny [enter, arrived]
+    case woken of
+      Just (Arrived rest) -> follow out enter rest
+      Just (Line (Just _)) -> do
+        cancelTask arrived
+        consolePrint out "(stopped)"
+      -- There is no more input, so only the reply is left to wait for.
+      _ -> do
+        last <- awaitAny [arrived]
+        case last of
+          Just (Arrived rest) -> followAlone out rest
+          _ -> pure ()
+
+followAlone : Handle Console -> Stream {Llm} LlmError Piece -> Eff {Console, Llm} ()
+followAlone out stream = do
+  text <- foldStream (mapMaybeFold written foldText) stream
+  consolePrint out (case text of
+    Just (Ok t) -> t
+    Just (Err (LlmError e)) -> "error: " <> e
+    Nothing -> "error: the reply is gone")
+  where
+    written piece = case piece of
+      Thinking _ -> Nothing
+      Writing t -> Just t
