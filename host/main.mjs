@@ -3,6 +3,8 @@
 // The program's `main` takes the root resolver and returns an effect; the
 // host performs each request through the endpoints the bindings describe.
 
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { Runtime } from './wasm.mjs';
 import { runEff } from './eff.mjs';
 import { Host, loadBindings } from './bindings.mjs';
@@ -19,8 +21,18 @@ export async function runProgram(wasmPath, bindings, io = {}) {
   }
 }
 
-const isMain = import.meta.url === new URL(process.argv[1], 'file://').href
-  || process.argv[1]?.endsWith('host/main.mjs');
+// Compare real paths: the temp directory the host is unpacked into may be a
+// symlink (macOS: /var -> /private/var), which Node resolves in import.meta.url
+// but not in argv[1].
+function runAsScript() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+const isMain = runAsScript();
 if (isMain) {
   const args = process.argv.slice(2);
   const wasm = args[0];
