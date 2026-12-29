@@ -24,6 +24,8 @@ module Primordial.Syntax.AST
   , Name(..)
   , isConName
   , isOperatorName
+  , compilerModules
+  , handlersModule
   , mainModule
   , preludeModule
   , unName
@@ -118,10 +120,16 @@ writtenName = \case
   Qualified q t -> q <> "." <> t
   n             -> unName n
 
--- | The module of a program that doesn't say otherwise, and the prelude.
-mainModule, preludeModule :: Text
-mainModule    = "Main"
-preludeModule = "Prelude"
+-- | The module of a program that doesn't say otherwise, the prelude, and the
+-- module for handling operations.
+mainModule, preludeModule, handlersModule :: Text
+mainModule     = "Main"
+preludeModule  = "Prelude"
+handlersModule = "Handlers"
+
+-- | The modules that come with the compiler. A program can't have one of these names.
+compilerModules :: [Text]
+compilerModules = [ preludeModule, handlersModule ]
 
 -- | Constructors start with an upper-case letter; constructor operators start
 -- with @:@ (like the list constructor @::@).

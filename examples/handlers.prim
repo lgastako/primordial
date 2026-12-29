@@ -4,6 +4,10 @@
 --   primordial run examples/handlers.prim --bindings FILE
 --
 -- where FILE binds a console named "Out" and a language model named "Chat".
+--
+-- Handlers see the handles in the requests they handle, so using them takes an import.
+
+import Handlers (Clause, handling, on)
 
 main : Resolver -> Eff {Console, Llm} ()
 main res = do

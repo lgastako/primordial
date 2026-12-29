@@ -114,7 +114,7 @@ with hosts, ports, URLs, credentials or file paths.
 10. **Programs run in a web page** (done, v0), served by `primordial serve`. See "In a
    browser" below.
 11. **Modules** (done): export lists, qualified imports and several files. See "Modules" below.
-   Next is making the platform's types abstract (git-bug a5e1735).
+   The platform's types are abstract, and handlers are a module (git-bug a5e1735).
 
 Keeping versions in IndexedDB waits until the page has to work without a server.
 
@@ -420,8 +420,8 @@ Until then, follow `app/Main.hs`:
 The pipeline is: source text → `Parser` → AST with flat operator sequences →
 `Fixity` → `Resolve` (which definition each name stands for) → `Scope` check → type checker
 (which infers `Deps.bindingGroups` in order) → exhaustiveness → code generation.
-`Primordial.Compile` runs all of it: up to the scope check for the prelude and each module of the
-program separately, and then for all together. `Primordial.Join` has made one text of the program's
+`Primordial.Compile` runs all of it: up to the scope check for the prelude, `Handlers` (if it is imported)
+and each module of the program separately, and then for all together. `Primordial.Join` has made one text of the program's
 files before that.
 
 | Module                         | Role                                                                 |
@@ -542,7 +542,8 @@ files, and `examples/chat.prim` is the chat bot.
 - An alias can stand for one module only, and modules can't import each other in a circle.
 - **`Shapes.area` has no spaces around the dot**; with a space on either side it is composition. So
   `Just.f` is a qualified name. The error says what to do.
-- **A module is a file**: `Shapes.prim`, in the directory of the program's file. Names are a single
+- **A module is a file**: `Shapes.prim`, in the directory of the program's file (with that exact case, also
+  where the file system ignores it). Names are a single
   word for now. The file holds that module and nothing else.
 - **The files are joined into one text** (`Primordial.Join`): the program's own file first, so that its
   lines keep their numbers, then the modules by name. That text is the program for everything else:
@@ -556,6 +557,11 @@ files, and `examples/chat.prim` is the chat bot.
     `showLine`.
   - Headers have to start at the left margin, with the rest of the header indented. The approval screen
     and `merge` in the chat bot find modules by that, without parsing.
+- **Two modules come with the compiler**, in `prelude/`: the prelude and `Handlers` (`compilerModules` in
+  `AST`). They are embedded and never part of the program's text. `Handlers` is only compiled with
+  programs that import it, and it can use everything the prelude defines, also what is private. A
+  module of a program can't have one of these names, and a file with the name is an error where the
+  module is imported, because it would silently not be used.
 - **The program is the first module of the text**, whatever it is called. Its `main` and `resume` count.
 - Every program is parsed twice, once to find its imports. This is some tens of milliseconds for the
   chat bot.
@@ -650,9 +656,9 @@ pattern-matrix algorithm; an error shows one value that no equation matches.
 Not to be confused with `Primordial.Prelude` (the Haskell one). It is source in the
 language itself, embedded in the compiler with file-embed and compiled with every program,
 as **a module of its own: nothing in a program can change it**. (A program that defines one of
-its names has to hide it to use that; see "Design decisions".) **So a new name in the prelude can
-break programs that define and use the same name**, also stored versions when they are
-recompiled; prefer specific names. It holds the booleans, `Maybe`, `Result`, list and string
+its names has to hide it to use that; see "Design decisions".) Its header lists what it exports, and
+helpers stay out of it. **A new name in that list can break programs that define and use the same
+name**, also stored versions when they are recompiled; prefer specific names. It holds the booleans, `Maybe`, `Result`, list and string
 functions, and the whole platform interface: `Wire`, `Eff`, `Resolver`, `Handle`,
 and the typed wrappers for the console, LLM and terminal endpoints. Anything that
 *can* be written in the language is written there; only what can't (integer and
@@ -731,9 +737,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ## Effects and the host (`host/`, `Primordial.Host`)
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
-  `data Eff r a = Done a | Perform String Wire (Wire -> Eff r a) | Fork (Eff r Wire) (String -> Eff r a)`
-  (the kernel knows the order of these), with `pure`,
-  `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
+  `data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)`
+  (the host knows the order of these; `evaluate.mjs` still accepts the one of older versions, with
+  the function last), with `pure`, `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
   perform the request, resume the program with the response. Reading a request forces
   all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
   module is async, so no JSPI is needed.
@@ -741,7 +747,17 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   uses (see "The type checker"). Using an endpoint is an effect (`consolePrint : Handle Console ->
   String -> Eff {Console} ()`); resolving one, waiting for a task and `narrow` are not (`Eff r`).
   Write wrappers with closed rows. `Stream` has a row as well, because it contains an `Eff`.
-  Rows find mistakes but guarantee nothing, because `perform` has any row; the handles do.
+  Without `Handlers` a program can't get around the rows; with it, it can (`interpreting`). What enforces
+  authority are the handles.
+- **`Eff`, `Op`, `Task`, `Resolver` and `Handle` are abstract**, and `perform` and the codecs with tokens in them
+  are private. The rule for what the prelude and `Handlers` export: no program may get at the
+  request in an `Eff` other than by handling it, or send the host a request that no `Op` of the prelude
+  describes. `Wire`, `Codec`, `Iface`, `Artifact` and `LlmReply` are open.
+  - **`==` and `<` look into abstract types.** So the function comes first in `Perform` and `Fork`: comparing
+    functions traps, and that way a comparison never gets to the request. Otherwise code that is
+    given an `Eff` finds the token in it by comparing it with effects of its own. Keep that order, and
+    remember this for any new type that has something to hide.
+  - Handles can be compared. That shows nothing to anybody who doesn't hold them already.
 - **Operations are typed.** `Op r req res` is the name of an operation with a `Codec` for its
   request and one for its response, and `call : Op r req res -> req -> Eff r (Result OpError res)`
   performs it. Each wrapper in the prelude is made from an `Op` (`consolePrint` from
@@ -755,6 +771,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     more (`llmNextOp`). `responseCodec`, `answerCodec`, `maybeCodec` and `doneCodec` do that.
   - The state in `selfSwapOp` stays a plain `Wire`: the host reads it apart from the rest and exactly.
   - Only the requests about tasks (`task.*`) are performed without an `Op`.
+  - Programs can't make an `Op`, except with `ownOp` (see "Handlers").
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
   that crosses the boundary in both directions, so the host needs no knowledge of
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
@@ -769,13 +786,11 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   enforces authority, so the host still checks every handle.
 - **Capabilities are tokens** (`host/grants.mjs`). A `Resolver`, `Handle` or `Task` holds a
   random token; only the host knows what it stands for, and it checks every request.
-  So code can use only what it was given, even though the constructors and `perform`
-  are public, and anything that creates or narrows authority has to be an effect.
-  There must be no global that holds a token. One gap is left: code handed an `Eff`
-  can take it apart and read the token inside, or run it under `handling` and be given the handle.
-  Modules with abstract types will only close the first; handlers are to move to a module
-  of their own, so that using them shows (git-bug afb0c17). So the unit that can be
-  contained is a function given a narrowed resolver, not a source file.
+  So code can use only what it was given, whatever it makes up, and anything that creates or
+  narrows authority has to be an effect. There must be no global that holds a token.
+  **Handing over an `Eff` hands over its handles** to code that imports `Handlers`: it can run the `Eff`
+  under `handling` and use the handles that its clauses are given. That is why handlers are a module:
+  the import shows, also on the approval screen, and profiles can forbid it later.
 - **Bindings** (`host/bindings.mjs`) map names to real resources in a JSON file kept
   outside the program: provider, base URL, model, and the *name of an environment
   variable* holding the key (never the key). See `examples/bindings.json`.
@@ -829,7 +844,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     then takes keys from the new version. They carry on after a rollback, and are
     cancelled when the new version confirms. A state with a fork in it is refused.
   - A fork can't swap, confirm or decline.
-- **Handlers** carry out operations in the program itself: `handling : [Clause r] -> Eff r a -> Eff r a`,
+- **Handlers** (`prelude/Handlers.prim`, `import Handlers (...)`) carry out operations in the program itself: `handling : [Clause r] -> Eff r a -> Eff r a`,
   with clauses made by `on : Op s req res -> (req -> Eff r (Result OpError res)) -> Clause r`. See
   `examples/handlers.prim`.
   - What a clause does isn't handled by the same handler, so it passes an operation on with `call`.
@@ -840,9 +855,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     cover them; `implementConsole` and `implementLlm` do, for all operations of the interface.
     **An operation that is added to one of these interfaces has to be added there as well.**
   - Clauses are for an operation, not a handle. The request has the handle in it, so a clause can tell
-    them apart, and a program can make handles up for endpoints of its own (and give them
-    names by handling `resolveOp`). The host refuses such a handle if it ever gets there. `llmNextOp` has
-    only the token of a reply.
+    them apart (with `==`), and a program can make handles for endpoints of its own with `ownHandle` (and
+    give them names by handling `resolveOp`). `llmNextOp` has only the token of a reply.
+  - `ownOp` makes operations that only handlers know. Both put `own.` in front of the name, so they are
+    never taken for one of the host's, and the host refuses them.
   - Clauses have no state from one operation to the next.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
@@ -976,7 +992,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 `stack test` also runs `node --test` over `host/test/` (layout, key decoding, the
 ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, wire
 round trips), and the Haskell specs run whole programs under the headless host with
-the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). The headless
+the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To test the prelude's private parts, or
+send the host a request that no program can make, use `runMainInside` and `runProgramInside`: there
+nothing of the prelude is private (`Access` in `Primordial.Compile`; the executable doesn't offer it). The headless
 terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
 faster and doesn't depend on timing, but the text has to stay on the screen for some
 milliseconds), its `answers` are the keys for the approval screen (used up across approvals),

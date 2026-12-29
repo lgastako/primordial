@@ -80,7 +80,7 @@ builtinExports = Exports
   , exFixities = defaultFixities
   }
 
--- | What programs get of the prelude's names: not what is only for the prelude.
+-- | What programs get of the built-in names: not what is only for the prelude.
 withoutPrims :: Exports -> Exports
 withoutPrims ex = ex { exValues = Map.filterWithKey (\n _ -> not (onlyForPrelude n)) (exValues ex) }
 

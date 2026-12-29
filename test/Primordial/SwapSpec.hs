@@ -177,7 +177,7 @@ spec_swap = describe "hot swapping" $ do
         , "_ <- awaitAny [t]"
         , "pure ()" ])) >>= (`shouldBe` Right "old: the new version ended before it confirmed")
   describe "under a handler" $ do
-    let under op = T.replace "(\\c -> go res out self c)" ("(\\c -> handling [on " <> op <> " (call " <> op <> ")] (go res out self c))")
+    let under op = "import Handlers (handling, on)\n" <> T.replace "(\\c -> go res out self c)" ("(\\c -> handling [on " <> op <> " (call " <> op <> ")] (go res out self c))")
           (swapWith askFirst "taskToWire task" [] (version ([ "selfConfirm self" ] <> collect "new: ")))
     it "hands over a task for an operation that isn't handled" $
       runs (under "consoleReadLineOp") >>= (`shouldBe` Right "new: the reply")
@@ -213,14 +213,21 @@ spec_swap = describe "hot swapping" $ do
       , "  Err _ -> pure End"
       , "task <- case stream of"
       , "  Wait next -> next"
-      , "  _ -> pure (Task \"\" (\\_ -> End))" ]
+      , "  _ -> mapEff (mapTask (\\_ -> End)) (spawn consoleReadLineOp out)" ]
     -- The new version gets the task, but not the stream it is for.
     collectPiece =
       [ "text <- textOf (case taskFromWire llmNextOp state of"
-      , "  Just t -> Wait (pure (mapTask (arrivedStream (LlmReply \"made up\")) t))"
+      , "  Just t -> Wait (pure (mapTask arrived t))"
       , "  Nothing -> End)" ]
     textOf =
-      [ "textOf : Stream {Llm} LlmError Piece -> Eff {Llm} String"
+      [ "-- What is next is asked for with a reply that this version doesn't have."
+      , "arrived : Result OpError LlmArrival -> Stream {Llm} LlmError Piece"
+      , "arrived (Err (OpError e)) = Failed (LlmError e)"
+      , "arrived (Ok (LlmArrival pieces ending)) = foldr Next (case ending of"
+      , "  LlmMore -> Wait (mapEff (mapTask arrived) (spawn llmNextOp (LlmReply \"made up\")))"
+      , "  LlmFinished -> End"
+      , "  LlmCutOff e -> Failed (LlmError e)) pieces"
+      , "textOf : Stream {Llm} LlmError Piece -> Eff {Llm} String"
       , "textOf s = case s of"
       , "  End -> pure \"\""
       , "  Failed (LlmError e) -> pure (\", then \" <> (if e == \"not a valid stream\" then \"no stream\" else e))"
@@ -236,7 +243,7 @@ spec_swap = describe "hot swapping" $ do
       [ "slow <- resolve res llm \"Slow\""
       , "task <- case slow of"
       , "  Ok llm -> llmCompleteTask llm [Message User \"hi\"]"
-      , "  Err _ -> pure (Task \"\" (\\_ -> Err (LlmError \"no model\")))" ]
+      , "  Err _ -> mapEff (mapTask (\\_ -> Err (LlmError \"no model\"))) (spawn consoleReadLineOp out)" ]
     collect prefix =
       [ "reply <- awaitAny (case taskFromWire llmCompleteOp state of"
       , "  Just t -> [t]"

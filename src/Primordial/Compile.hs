@@ -5,18 +5,23 @@
 {-# LANGUAGE TupleSections     #-}
 
 -- | The whole pipeline from source text to checked syntax and to a WASM
--- module: parse, resolve names and check the scope, for the prelude and each
--- module of the program separately; then, for all together, type check,
+-- module: parse, resolve names and check the scope, for the modules that come with the
+-- compiler and each module of the program separately; then, for all together, type check,
 -- exhaustiveness check and code generation. "Primordial.Join" makes the text of a
 -- program that has several files.
+--
+-- Two modules come with the compiler: the prelude, which is part of every program, and
+-- @Handlers@, which is part of those that import it. Neither is in the program's text.
 module Primordial.Compile
-  ( Checked(..)
+  ( Access(..)
+  , Checked(..)
   , checkProgram
   , checkedDefinitions
   , compileModule
+  , compileModuleWith
   , compileProgram
+  , compileProgramWith
   , parseWithPrelude
-  , preludeSource
   ) where
 
 import Primordial.Prelude hiding ( TypeError )
@@ -69,13 +74,22 @@ import Primordial.Typecheck       ( Scheme
                                   , typeCheck
                                   )
 
--- | The prelude's source text.
-preludeSource :: Text
-preludeSource = either (panic . show) identity (decodeUtf8' $(embedFile "prelude/Prelude.prim"))
+-- | What a program can use of the prelude: what it exports, or everything it defines. The
+-- latter is for testing the prelude and the host, for example with requests that no
+-- program can make. Nothing outside of the tests should offer it.
+data Access = Exported | Everything
+  deriving (Eq, Show)
+
+preludeSource, handlersSource :: Text
+preludeSource  = provided $(embedFile "prelude/Prelude.prim")
+handlersSource = provided $(embedFile "prelude/Handlers.prim")
+
+provided :: ByteString -> Text
+provided = either (panic . show) identity . decodeUtf8'
 
 -- | A program that passed every check.
 data Checked = Checked
-  { checkedModule  :: Module               -- ^ the definitions of the prelude and of all modules together
+  { checkedModule  :: Module               -- ^ the definitions of all modules together, with the prelude
   , checkedMain    :: Text                 -- ^ the name of the first module, which is the program itself
   , checkedPrelude :: Exports              -- ^ what every module can use
   , checkedTypes   :: Map Name Scheme
@@ -89,67 +103,113 @@ resolveModule others flat = do
   let (errs, m) = resolveNames others fixed
   pure (errs <> checkModule (scopeOf others) m, m)
 
--- | The prelude's definitions, and what other modules can use of them and of what is
--- built in.
-loadPrelude :: Either Text ([Decl], Exports)
-loadPrelude = do
-  flat <- first (renderSyntaxError preludeFile) (parseFlat (rootFile preludeFile) preludeSource)
-  -- The prelude has no header, because it exports everything.
-  let named = flat { moduleHeader = Just (Header noSpan preludeModule []) }
-  (errs, m) <- first (renderSyntaxError preludeFile) (resolveModule (openly builtinExports) named)
-  unless (null errs) $ Left (renderScopeErrors preludeFile errs)
-  pure (moduleDecls m, withoutPrims (definitionsOf named `overriding` builtinExports))
+-- | A module that comes with the compiler: its definitions, and what it exports.
+data Provided = Provided
+  { providedDecls   :: [Decl]
+  , providedExports :: Exports
+  }
 
-preludeFile :: Files
-preludeFile = "Prelude.prim"
+-- | Load a module that comes with the compiler, given what is in scope in it. Also gives
+-- everything that it defines.
+loadModule :: Files -> Text -> InScope -> Either Text (Provided, Exports)
+loadModule file src scope = do
+  flat <- first (renderSyntaxError file) (parseFlat (rootFile file) src)
+  (errs, m) <- first (renderSyntaxError file) (resolveModule scope flat)
+  let (exportErrors, exports) = exportsOf flat
+  case exportErrors <> errs of
+    []    -> pure (Provided (moduleDecls m) exports, definitionsOf flat)
+    wrong -> Left (renderScopeErrors file wrong)
 
--- | Parse the text of a program, and find what is in scope in each of its modules,
--- with the errors in what they import and export.
-parseModules :: Files -> Text -> Exports -> Either Text ([ScopeError], NonEmpty (Module, InScope))
-parseModules files src prelude = do
+-- | The prelude, which exports what is built in as well, and all that can be used where
+-- nothing of it is private.
+loadPrelude :: Access -> Either Text (Provided, Exports)
+loadPrelude access = do
+  (prelude, definitions) <- loadModule preludeFile preludeSource (openly builtinExports)
+  let everything = definitions `overriding` builtinExports
+      exports    = case access of
+        Exported   -> providedExports prelude `overriding` builtinExports
+        Everything -> everything
+  pure (prelude { providedExports = withoutPrims exports }, everything)
+
+-- | The module @Handlers@, given all that the prelude defines, which it can use.
+loadHandlers :: Exports -> Either Text Provided
+loadHandlers everything = fst <$> loadModule handlersFile handlersSource (onlyPrelude everything)
+
+preludeFile, handlersFile :: Files
+preludeFile  = "Prelude.prim"
+handlersFile = "Handlers.prim"
+
+-- | A program that has been parsed, before its names are resolved.
+data Parsed = Parsed
+  { parsedPrelude  :: Provided
+  , parsedHandlers :: Maybe Provided                 -- ^ if the program imports it
+  , parsedErrors   :: [ScopeError]                   -- ^ in what its modules import and export
+  , parsedModules  :: NonEmpty (Module, InScope)     -- ^ with what is in scope in each
+  }
+
+-- | Parse the text of a program, and load what it uses of what comes with the compiler.
+parseModules :: Access -> Files -> Text -> Either Text Parsed
+parseModules access files src = do
+  (prelude, everything) <- loadPrelude access
   ms <- first (renderSyntaxError files) (parseFlatModules (rootFile files) src)
-  let exports = Map.fromList [ (nameOfModule m, exportsOf m) | m <- toList ms ]
-      scoped m = (,) m <$> imported prelude (snd <$> exports) (moduleImports m)
-      errs     = foldMap fst exports <> importCycles (toList ms) <> misnamed Set.empty (toList ms)
-  pure (first (errs <>) (traverse scoped ms))
+  let handled = or [ n == handlersModule | m <- toList ms, Import _ n _ _ <- moduleImports m ]
+  handlers <- if handled then Just <$> loadHandlers everything else pure Nothing
+  let own      = Map.fromList [ (nameOfModule m, exportsOf m) | m <- toList ms ]
+      exports  = maybe identity (Map.insert handlersModule . providedExports) handlers (snd <$> own)
+      scoped m = (,) m <$> imported (providedExports prelude) exports (moduleImports m)
+      (importErrors, inScope) = traverse scoped ms
+  pure Parsed
+    { parsedPrelude  = prelude
+    , parsedHandlers = handlers
+    , parsedErrors   = foldMap fst own <> importCycles (toList ms) <> misnamed Set.empty (toList ms) <> importErrors
+    , parsedModules  = inScope
+    }
   where
     misnamed seen = \case
       [] -> []
       m : rest ->
-        [ ScopeError s ("there is already a module '" <> n <> "'")
+        [ ScopeError s ("there is already a module '" <> n <> "'" <> comesWith n)
         | Just (Header s n _) <- [moduleHeader m]
-        , n `Set.member` Set.insert preludeModule seen
+        , n `Set.member` seen || n `elem` compilerModules
         ] <> misnamed (Set.insert (nameOfModule m) seen) rest
+    comesWith n = if n `elem` compilerModules then ", which comes with the compiler" else ""
 
 -- | Parse a program to show its syntax. Its names aren't resolved; what its modules
 -- import only matters for the fixities of its operators.
 parseWithPrelude :: Files -> Text -> Either Text (NonEmpty Module)
 parseWithPrelude files src = do
-  (_, prelude) <- loadPrelude
-  (_, ms) <- parseModules files src prelude
-  first (renderSyntaxError files) (traverse (\(m, scope) -> fixProgram (inFixities scope) m) ms)
+  parsed <- parseModules Exported files src
+  first (renderSyntaxError files) $
+    traverse (\(m, scope) -> fixProgram (inFixities scope) m) (parsedModules parsed)
 
 -- | Parse and check a program, with the prelude in scope. Errors come back
 -- rendered, in the order the checks run.
 checkProgram :: Files -> Text -> Either Text Checked
-checkProgram files src = do
-  (preDs, prelude) <- loadPrelude
-  (importErrors, scoped) <- parseModules files src prelude
+checkProgram = checkProgramWith Exported
+
+checkProgramWith :: Access -> Files -> Text -> Either Text Checked
+checkProgramWith access files src = do
+  parsed <- parseModules access files src
   (scopeErrors, ms) <- first (renderSyntaxError files) $
-    sequenceA <$> traverse (\(m, scope) -> resolveModule scope m) scoped
-  case importErrors <> scopeErrors of
+    sequenceA <$> traverse (\(m, scope) -> resolveModule scope m) (parsedModules parsed)
+  case parsedErrors parsed <> scopeErrors of
     []   -> pass
     errs -> Left (renderScopeErrors files (sortOn (spanStart . errorSpan) errs))
-  let m = Module Nothing [] (preDs <> foldMap moduleDecls ms)
-  -- The prelude doesn't depend on the program, so if both together have errors, those
-  -- it has by itself come first, with its name.
+  let preDs     = providedDecls (parsedPrelude parsed)
+      handlerDs = foldMap providedDecls (parsedHandlers parsed)
+      m         = Module Nothing [] (preDs <> handlerDs <> foldMap moduleDecls ms)
+  -- What comes with the compiler doesn't depend on the program, so if all together has
+  -- errors, those it has by itself come first, with its name.
   types <- case checkTypes files m of
-    Left errs -> checkTypes preludeFile (Module Nothing [] preDs) >> Left errs
+    Left errs -> do
+      void (checkTypes preludeFile (Module Nothing [] preDs))
+      void (checkTypes handlersFile (Module Nothing [] (preDs <> handlerDs)))
+      Left errs
     ok        -> ok
   pure Checked
     { checkedModule  = m
     , checkedMain    = nameOfModule (NE.head ms)
-    , checkedPrelude = prelude
+    , checkedPrelude = providedExports (parsedPrelude parsed)
     , checkedTypes   = types
     }
 
@@ -169,14 +229,20 @@ checkedDefinitions c = [ (n, t) | (Global m n, t) <- Map.toList (checkedTypes c)
 
 -- | Compile a module of definitions, whatever the type of its @main@.
 compileModule :: Files -> Text -> Either Text ByteString
-compileModule files src = checkProgram files src >>= generate
+compileModule = compileModuleWith Exported
+
+compileModuleWith :: Access -> Files -> Text -> Either Text ByteString
+compileModuleWith access files src = checkProgramWith access files src >>= generate
 
 -- | Compile a program for the host to run. Its @main@, and its @resume@ if
 -- it has one (where it takes over from an earlier version of itself), must
 -- have the types the host relies on.
 compileProgram :: Files -> Text -> Either Text ByteString
-compileProgram files src = do
-  c <- checkProgram files src
+compileProgram = compileProgramWith Exported
+
+compileProgramWith :: Access -> Files -> Text -> Either Text ByteString
+compileProgramWith access files src = do
+  c <- checkProgramWith access files src
   when (isNothing (typeOfMine c "main")) . Left $
     file' <> ": a program needs a definition of 'main : " <> mainType <> "'"
   for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff r ()") ] $ \(name, ty) ->

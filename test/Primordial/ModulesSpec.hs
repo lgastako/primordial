@@ -140,6 +140,42 @@ spec_modules = do
       [ "main = Prelude.primStrLen \"a\"" ] `rejected` "the prelude has no 'primStrLen'"
       [ "primStrLen s = 7", "main = primStrLen \"a\" + stringLength \"b\"" ] `gives` "8"
 
+    it "keeps what would show a token or make up a request to itself" $ do
+      for_ [ "perform", "wireError", "taskId", "handleCodec", "resolverCodec", "endpointCodec", "endpointAnd", "llmReplyCodec", "promptCodec" ] $ \name -> do
+        [ "main = " <> name ] `rejected` ("variable not in scope: '" <> name <> "'")
+        [ "main = Prelude." <> name ] `rejected` ("the prelude has no '" <> name <> "'")
+      for_ [ "Done", "Perform", "Fork", "Resolver", "Handle", "Task", "Op" ] $ \name -> do
+        [ "main = " <> name ] `rejected` ("data constructor not in scope: '" <> name <> "'")
+        [ "f x = case x of", "  Prelude." <> name <> " -> 1", "main = 1" ] `rejected` ("the prelude has no '" <> name <> "'")
+      accepted [ "f : Resolver -> Handle i -> Task a -> Op r req res -> Eff r ()", "f _ _ _ _ = pure ()", "main = 1" ]
+    it "leaves the names of its helpers to programs" $
+      [ "digit = 1", "decodeAt = 2", "main = digit + decodeAt" ] `gives` "3"
+
+  describe "the module Handlers" $ do
+    let handled imports = imports <> [ "main : Resolver -> Eff r ()", "main _ = Handlers.handling [] (pure ())" ]
+        clashes = "there is already a module 'Handlers', which comes with the compiler"
+    it "is there for programs and modules that import it" $ do
+      accepted (handled [ "import Handlers" ])
+      handled [] `rejected` "no module is imported as 'Handlers'"
+      [ "main = handling" ] `rejected` "variable not in scope: 'handling'"
+      accepted [ "import A", "main = A.f", "module A (f) where", "import Handlers as H (Clause)", "f : [Clause r]", "f = []", "g = H.on" ]
+      [ "on = 1", "main = on" ] `gives` "1"
+    it "has private definitions, and gives no access to those of the prelude" $ do
+      [ "import Handlers", "main = Handlers.handled" ] `rejected` "the module 'Handlers' exports no 'handled'"
+      [ "import Handlers (Clause(..))", "main = 1" ] `rejected` "the module 'Handlers' exports no constructors of 'Clause'"
+      [ "import Handlers", "main = perform" ] `rejected` "variable not in scope: 'perform'"
+      [ "import Handlers", "main = Handlers.perform" ] `rejected` "the module 'Handlers' exports no 'perform'"
+    it "can't be replaced by one of the program's, in the text or in a file" $ do
+      let fake = [ "module Handlers (handling) where", "handling _ e = e" ]
+      handled [ "import Handlers" ] <> fake `rejected` clashes
+      [ "main = 1" ] <> fake `rejected` clashes
+      [ ("p.prim", [ "", "import Handlers", "main = 1" ]), ("Handlers.prim", fake) ]
+        `says` "p.prim:2:1: error:\n  the module 'Handlers' comes with the compiler, so the file d/Handlers.prim would not be used"
+      [ ("p.prim", [ "import A", "main = 1" ]), ("A.prim", [ "module A () where", "import Handlers" ]), ("Handlers.prim", fake) ]
+        `says` "d/A.prim:2:1: error:\n  the module 'Handlers' comes with the compiler"
+    it "is not part of the program's text" $
+      fst <$> joined [("p.prim", handled [ "import Handlers" ])] `shouldBe` Right (T.unlines (handled [ "import Handlers" ]))
+
   describe "a module" $ do
     it "is separate from others, which can define the same names" $
       [ "import A", "import B", "f = 1", "data T = C", "main = (f, A.f, B.f A.C)", "module A (f, T(..)) where", "f = 2", "data T = C | D"
@@ -210,6 +246,22 @@ spec_modules = do
       [ ("p.prim", uses "A"), ("A.prim", has "A" <> has "B") ] `says` why
 
   describe "primordial" $ do
+    it "checks the examples" $
+      for_ [ "basics", "chat", "handlers", "modules", "swap" ] $ \name ->
+        primordial [ "check", "examples/" <> name <> ".prim" ] >>= (`shouldBe` Right "ok")
+    it "finds the file of a module by its exact name, whatever the file system thinks" $ do
+      tmp  <- getTemporaryDirectory
+      uuid <- nextRandom
+      let dir = tmp </> ("primordial-names-" <> show uuid)
+          write name = BS.writeFile (dir </> name) . encodeUtf8 . T.unlines
+      (do createDirectory dir
+          write "handlers.prim" [ "import Handlers", "main = 1" ]
+          write "p.prim" [ "import Shapes", "main = 1" ]
+          write "shapes.prim" [ "module Shapes () where" ]
+          primordial [ "check", dir </> "handlers.prim" ] >>= (`shouldBe` Right "ok")
+          r <- primordial [ "check", dir </> "p.prim" ]
+          r `shouldSatisfy` either (T.isInfixOf "there is no module 'Shapes'") (const False))
+        `finally` removePathForcibly dir
     it "runs the example, which has two files" $ do
       r <- primordial [ "run", "examples/modules.prim", "--bindings", "examples/bindings.swap.json" ]
       r `shouldBe` Right "3x3 and 2x5: 19"

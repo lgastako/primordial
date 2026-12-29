@@ -5,7 +5,9 @@
 module Primordial.Run
   ( runMain
   , runMainInStack
+  , runMainInside
   , runProgram
+  , runProgramInside
   , runProgramWith
   , runNode
   , withWasm
@@ -24,8 +26,11 @@ import System.Process      ( readProcessWithExitCode )
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( compileModule
+import Primordial.Compile ( Access(..)
+                          , compileModule
+                          , compileModuleWith
                           , compileProgram
+                          , compileProgramWith
                           )
 import Primordial.Syntax.Files ( Files )
 
@@ -56,24 +61,36 @@ runNode script args = do
 -- | Compile a program and show the value of its @main@ (integers, strings
 -- and @[tag, fields...]@ for constructors).
 runMain :: Text -> IO (Either Text Text)
-runMain = runMainWith []
+runMain = runMainWith compileModule []
+
+-- | The same for a program that can use what is private in the prelude.
+runMainInside :: Text -> IO (Either Text Text)
+runMainInside = runMainWith (compileModuleWith Everything) []
 
 -- | The same, with a stack of this many megabytes.
 runMainInStack :: Int -> Text -> IO (Either Text Text)
-runMainInStack mb = runMainWith [show mb]
+runMainInStack mb = runMainWith compileModule [show mb]
 
-runMainWith :: [[Char]] -> Text -> IO (Either Text Text)
-runMainWith args src =
-  join . first identity <$> withWasm compileModule src (\p -> runNode "host/show.mjs" (p : args))
+runMainWith :: (Files -> Text -> Either Text ByteString) -> [[Char]] -> Text -> IO (Either Text Text)
+runMainWith compile args src =
+  join . first identity <$> withWasm compile src (\p -> runNode "host/show.mjs" (p : args))
 
 -- | Compile a program and run it under the host with the given bindings
 -- (JSON), returning what it printed.
 runProgram :: Text -> Text -> IO (Either Text Text)
 runProgram = runProgramWith []
 
--- | The same, with more arguments for the host.
+-- | The same for a program that can use what is private in the prelude, so that it can
+-- ask the host for things that no real program can.
+runProgramInside :: Text -> Text -> IO (Either Text Text)
+runProgramInside = runCompiled (compileProgramWith Everything) []
+
+-- | 'runProgram' with more arguments for the host.
 runProgramWith :: [[Char]] -> Text -> Text -> IO (Either Text Text)
-runProgramWith args src bindings = do
+runProgramWith = runCompiled compileProgram
+
+runCompiled :: (Files -> Text -> Either Text ByteString) -> [[Char]] -> Text -> Text -> IO (Either Text Text)
+runCompiled compile args src bindings = do
   dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
   createDirectoryIfMissing True dir
   name <- show <$> nextRandom
@@ -81,7 +98,7 @@ runProgramWith args src bindings = do
   BS.writeFile bpath (encodeUtf8 bindings)
   let spath = dir </> (name <> ".prim")
   BS.writeFile spath (encodeUtf8 src)
-  r <- withWasm compileProgram src $ \p ->
+  r <- withWasm compile src $ \p ->
     runNode "host/main.mjs" ([p, "--bindings", bpath, "--source", spath] <> args)
   removeFile bpath
   removeFile spath

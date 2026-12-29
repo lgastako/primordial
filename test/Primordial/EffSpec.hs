@@ -31,8 +31,10 @@ import Primordial.Compile ( compileModule
                           , compileProgram
                           )
 import Primordial.Run     ( runMain
+                          , runMainInside
                           , runNode
                           , runProgram
+                          , runProgramInside
                           )
 
 console :: Text
@@ -57,6 +59,10 @@ withOut body = T.unlines $
 printed :: [Text] -> Text -> IO (Either Text Text)
 printed body = runProgram (withOut body)
 
+-- | The same, but the program can use what is private in the prelude.
+printedInside :: [Text] -> Text -> IO (Either Text Text)
+printedInside body = runProgramInside (withOut body)
+
 shows' :: Text -> Text -> IO ()
 shows' src expected = runMain src >>= (`shouldBe` Right expected)
 
@@ -79,9 +85,10 @@ spec_do = describe "do notation" $ do
       ] console >>= (`shouldBe` Right "3")
   it "loops without growing the stack" $
     runProgram (T.unlines
-      [ "count : Handle Console -> Int -> Eff {Console} ()"
+      [ "import Handlers (ownOp)"
+      , "count : Handle Console -> Int -> Eff {Console} ()"
       , "count out n = if n == 0 then consolePrint out \"done\" else do"
-      , "  _ <- perform \"nothing\" WNull"
+      , "  _ <- call (ownOp \"nothing\" wireCodec wireCodec) WNull"
       , "  count out (n - 1)"
       , "main : Resolver -> Eff {Console, Llm} ()"
       , "main res = do"
@@ -145,7 +152,7 @@ spec_endpoints = describe "endpoints" $ do
       , "consolePrint out (outcome allowed)"
       ] console >>= (`shouldBe` Right "access to Out is not allowed here\naccess to Out is not allowed here\nresolved")
   it "gives nothing to code that makes up its own handles and resolvers" $
-    printed
+    printedInside
       [ "consolePrint (Handle \"Out\") \"forged\""
       , "_ <- perform \"console.print\" (WObj [(\"endpoint\", WStr \"Out\"), (\"text\", WStr \"forged\")])"
       , "forged <- resolve (Resolver \"*\") console \"Out\""
@@ -169,7 +176,7 @@ spec_endpoints = describe "endpoints" $ do
     compileProgram "t" (T.replace "{Console, Llm}" "{Llm}" (withOut ["consolePrint out \"hi\""]))
       `shouldSatisfy` either (T.isInfixOf "the effect Console is not allowed here") (const False)
   it "still checks a handle whose type was made up" $
-    printed
+    printedInside
       [ "model <- resolve res llm \"Chat\""
       , "case model of"
       , "  Err _ -> consolePrint out \"no model\""
@@ -182,7 +189,7 @@ spec_endpoints = describe "endpoints" $ do
 spec_operations :: Spec
 spec_operations = describe "typed operations" $ do
   it "read back every request and response they write" $
-    shows' (T.unlines $
+    (>>= (`shouldBe` Right "[0]")) . runMainInside . T.unlines $
       [ "main : [String]"
       , "main = concat"
       , "  [ keeps consolePrintOp [(h, \"x\")] [()], keeps consoleReadLineOp [h] [Nothing, Just \"l\"]"
@@ -202,7 +209,7 @@ spec_operations = describe "typed operations" $ do
       , "keeps : Op r req res -> [req] -> [res] -> [String]"
       , "keeps (Op name request response) xs ys = if all (same request) xs && all (same response) ys then [] else [name]"
       , "same : Codec a -> a -> Bool"
-      , "same codec x = decodeWith codec (encodeWith codec x) == Ok x" ]) "[0]"
+      , "same codec x = decodeWith codec (encodeWith codec x) == Ok x" ]
   it "give the response, or the host's reason why there is none" $
     telling
       [ "ok <- call consolePrintOp (out, \"hi\")"
@@ -241,7 +248,7 @@ spec_operations = describe "typed operations" $ do
     compileProgram "t" (withOut [ "_ <- call consolePrintOp (out, 1)", "pure ()" ])
       `shouldSatisfy` either (T.isInfixOf "type mismatch") (const False)
   where
-    telling body = runProgram (withOut body <> T.unlines
+    telling body = runProgramInside (withOut body <> T.unlines
       [ "told : Result OpError () -> String"
       , "told (Ok _) = \"done\""
       , "told (Err (OpError e)) = e"
@@ -430,7 +437,7 @@ spec_streams = describe "streams" $ do
     runProgram (reads' "llmStream llm []") (model "[\"b\", {\"error\": \"cut off\"}]")
       >>= (`shouldBe` Right "writing b\nfailed: cut off")
   it "fail when the endpoint is not one for language models" $
-    runProgram (reads' "llmStream ((\\(Handle token) -> Handle token) out) []") (model "\"a\"")
+    runProgramInside (reads' "llmStream ((\\(Handle token) -> Handle token) out) []") (model "\"a\"")
       >>= (`shouldBe` Right "failed: a handle for console, not llm")
   it "can be folded, up to the end or a failure" $ do
     let folded = T.replace "readOn out (mapStream label s)" "bindEff (foldStream (mapFoldInput label (bothFolds (\\t n -> t <> showInt n) foldText foldCount)) s) (\\r -> consolePrint out (told r))" (reads' "llmStream llm []")

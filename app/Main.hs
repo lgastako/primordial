@@ -32,6 +32,7 @@ import Options.Applicative ( Parser
 
 import System.Directory ( doesFileExist
                         , getTemporaryDirectory
+                        , listDirectory
                         , removeFile
                         )
 import System.Environment ( getExecutablePath
@@ -275,8 +276,11 @@ readProgram file = readSource file >>= joinProgram locate file >>= either die pu
   where
     locate :: Text -> IO (Maybe (FilePath, Text))
     locate name = do
-      let path = takeDirectory file </> cs name <> ".prim"
-      exists <- doesFileExist path
+      let dir  = takeDirectory file
+          path = dir </> cs name <> ".prim"
+      -- Some file systems ignore case, but a program should be the same everywhere, and
+      -- handlers.prim isn't the module Handlers.
+      exists <- (&&) <$> doesFileExist path <*> ((takeFileName path `elem`) <$> listDirectory dir)
       if exists then Just . (path,) <$> readSource path else pure Nothing
 
 -- | Source files are an untrusted boundary: decode strictly.

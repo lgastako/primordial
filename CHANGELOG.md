@@ -8,6 +8,15 @@ and this project adheres to the
 
 ## Unreleased
 
+- **Changed:** `Eff`, `Op`, `Task`, `Resolver` and `Handle` are abstract. Programs can't take them apart
+  or make them up, and `perform` and the codecs that show tokens are private. So are helpers of
+  the prelude such as `digit` and `decodeAt`, whose names programs can now use freely.
+- **Changed:** handlers have to be imported: `import Handlers (Clause, handling, on)`. The module comes with
+  the compiler, and no module or file of a program can have its name. `ownHandle` and `ownOp` are for
+  endpoints and operations that a program provides itself; the host never takes them for its own.
+- **Changed:** comparing two effects that ask for something stops the program, as comparing functions does
+  (which now says so). Code that was given an effect could find out the handles in it that way.
+  Versions that were compiled before still run.
 - Modules: `module Shapes (Shape(..), area) where` in a file `Shapes.prim` next to the program, with an
   export list that can keep the constructors of a type private. `import Shapes`, `import Shapes as S` and
   `import Shapes (area)`. The files are joined into one text, which is what a program sees as its

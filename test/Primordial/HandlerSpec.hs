@@ -30,7 +30,8 @@ bindings = T.unlines
 -- and @long@ (models), and the definitions here.
 program :: [Text] -> Text
 program body = T.unlines $
-  [ "main : Resolver -> Eff {Console, Llm} ()"
+  [ "import Handlers (Clause, handling, implementLlm, on, ownHandle, ownOp)"
+  , "main : Resolver -> Eff {Console, Llm} ()"
   , "main res = do"
   , "  a <- resolve res console \"Out\""
   , "  b <- resolve res llm \"Chat\""
@@ -69,14 +70,35 @@ spec_handlers = describe "handlers" $ do
     [ "let answer = on llmCompleteOp (\\(_, ms) -> pure (case ms of"
     , "      [Message _ \"fail\"] -> Err (OpError \"no\")"
     , "      _ -> Ok (showInt (length ms))))"
-    , "a <- handling [answer] (ask (Handle \"made up\") \"x\")"
+    , "a <- handling [answer] (ask (ownHandle \"made up\") \"x\")"
     , "b <- handling [answer] (ask chat \"fail\")"
     , "consolePrint out (a <> \", \" <> b)" ]
       `prints` "1, error: no"
   it "give an error for a request that they can't read" $
-    [ "r <- handling (around \"!\") (perform \"llm.complete\" (WObj [(\"endpoint\", WStr \"x\")]))"
-    , "consolePrint out (wireError r)" ]
-      `prints` "there is no 'messages'"
+    [ "r <- handling [on asked (\\n -> pure (Ok n))] (call asking (WStr \"x\"))"
+    , "consolePrint out (case r of"
+    , "  Ok w -> fromMaybe \"no error\" (wireField \"error\" w `andThen` wireString)"
+    , "  Err _ -> \"refused\")"
+    , "where"
+    , "  asked : Op r Int Int"
+    , "  asked = ownOp \"number\" intCodec intCodec"
+    , "  asking : Op r Wire Wire"
+    , "  asking = ownOp \"number\" wireCodec wireCodec" ]
+      `prints` "expected a number"
+  it "can't pass for the host's: neither their handles nor their operations" $
+    [ "a <- call consolePrintOp (ownHandle \"Out\", \"forged\")"
+    , "consolePrint out (said a)"
+    , "b <- call printing (WObj [])"
+    , "consolePrint out (said b)"
+    , "c <- handling [on printing (\\_ -> pure (Err (OpError \"handled\")))] (call consolePrintOp (out, \"hi\"))"
+    , "consolePrint out (said c)"
+    , "where"
+    , "  printing : Op {Console} Wire ()"
+    , "  printing = ownOp \"console.print\" wireCodec doneCodec"
+    , "  said r = case r of"
+    , "    Ok _ -> \"done\""
+    , "    Err (OpError e) -> e" ]
+      `prints` "not a valid handle\nunknown operation own.console.print\nhi\ndone"
   it "handle operations that are started as tasks, which then hold up nothing" $
     [ "handling (around \"!\") (do"
     , "  t <- llmCompleteTask long [Message User \"\"]"
@@ -107,9 +129,9 @@ spec_handlers = describe "handlers" $ do
       `prints` "echo: !hi!"
   it "can provide endpoints of their own, by name" $
     [ "let named = on resolveOp (\\(r, (iface, name)) ->"
-    , "      if name == \"Mine\" then pure (Ok (Handle \"mine\")) else call resolveOp (r, (iface, name)))"
+    , "      if name == \"Mine\" then pure (Ok (ownHandle \"mine\")) else call resolveOp (r, (iface, name)))"
     , "let mine = on consolePrintOp (\\(h, text) ->"
-    , "      call consolePrintOp (if h == Handle \"mine\" then (out, \"mine: \" <> text) else (h, text)))"
+    , "      call consolePrintOp (if h == ownHandle \"mine\" then (out, \"mine: \" <> text) else (h, text)))"
     , "handling [named, mine] (do"
     , "  a <- resolve res console \"Mine\""
     , "  b <- resolve res console \"Out\""
@@ -125,7 +147,7 @@ spec_handlers = describe "handlers" $ do
           , "where"
           , "  alone : Eff " <> effects <> " String"
           , "  alone = implementLlm (\\_ -> pure (Ok \"a\")) (\\_ -> pure (Ok (LlmReply \"b\")))"
-          , "    (\\(LlmReply t) -> pure (Ok (LlmArrival [Writing t] LlmFinished))) (use (Handle \"\") (Handle \"\"))" ]
+          , "    (\\(LlmReply t) -> pure (Ok (LlmArrival [Writing t] LlmFinished))) (use (ownHandle \"\") (ownHandle \"\"))" ]
           <> T.unlines
           [ "use : Handle Llm -> Handle Console -> Eff {Llm} String"
           , "use h _ = do"
@@ -146,14 +168,15 @@ spec_handlers = describe "handlers" $ do
     , "consolePrint out (showInt n)"
     , "where"
     , "  tick : Op r Int Int"
-    , "  tick = Op \"tick\" intCodec intCodec"
+    , "  tick = ownOp \"tick\" intCodec intCodec"
     , "  count n = if n == 200000 then pure n else bindEff (call tick n) (\\r -> count (fromOk 0 r))" ]
       `prints` "200000"
   it "don't freeze the chat bot, whichever of its operations they change" $ do
     chat <- decodeUtf8 <$> BS.readFile "examples/chat.prim"
     let src = T.replace "main res = do\n" "main res = handling shouting (bot res)\n\nshouting : [Clause {Llm}]\nshouting = [on llmNextOp (\\r -> mapEff (mapOk (\\(LlmArrival ps e) -> LlmArrival (map loud ps) e)) (call llmNextOp r))]\n\nloud : Piece -> Piece\nloud _ = Writing \"HELLO\"\n\nbot : Resolver -> Eff Powers ()\nbot res = do\n" chat
+        importing = "import Handlers (Clause, handling, on)\n"
         model = "\"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [[{\"wait\": 150}, \"hello\"], [{\"wait\": 60000}, \"never\"]] } }"
-    r <- runProgram src $ T.unlines
+    r <- runProgram (importing <> src) $ T.unlines
       [ "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"printFrames\": \"all\", \"width\": 70, \"height\": 12,"
       , "  \"script\": [ {\"text\": \"hi\"}, \"Enter\", {\"text\": \"typed\"}, {\"until\": \"bot: HELLO\"}, {\"until\": \"\\n\\n> typed\"}, \"Enter\", {\"text\": \"more\"}, \"Escape\", {\"until\": \"cancelled\"}, \"Ctrl-C\" ] },"
       , "  " <> model ]

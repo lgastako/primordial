@@ -25,17 +25,18 @@ bindings = T.unlines
   , "  \"Short\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 60, \"replies\": [\"a\"] },"
   , "  \"Long\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 250, \"replies\": [\"a\"] } }" ]
 
--- | A program given the body of main, which can use @out@, @say text@, and
+-- | A program given the body of main, which can use @res@, @say text@, and
 -- @short@ and @long@, which wait.
 program :: [Text] -> Text
 program body = T.unlines $
-  [ "main : Resolver -> Eff {Console, Llm} ()"
+  [ "import Handlers (ownOp)"
+  , "main : Resolver -> Eff {Console, Llm} ()"
   , "main res = do"
   , "  a <- resolve res console \"Out\""
   , "  b <- resolve res llm \"Short\""
   , "  c <- resolve res llm \"Long\""
   , "  case (a, b, c) of"
-  , "    (Ok out, Ok s, Ok l) -> go (consolePrint out) (pause s) (pause l)"
+  , "    (Ok out, Ok s, Ok l) -> go res (consolePrint out) (pause s) (pause l)"
   , "    _ -> pure ()"
   , "pause : Handle Llm -> Eff {Llm} ()"
   , "pause h = mapEff (\\_ -> ()) (llmComplete h [])"
@@ -43,8 +44,8 @@ program body = T.unlines $
   , "collect t = mapEff (\\r -> r `andThen` (\\x -> fromOk Nothing (mapOk Just x))) (awaitAny [t])"
   , "told : Maybe String -> String"
   , "told = fromMaybe \"nothing\""
-  , "go : (String -> Eff {Console} ()) -> Eff {Llm} () -> Eff {Llm} () -> Eff {Console, Llm} ()"
-  , "go say short long = do" ] <> map ("  " <>) body
+  , "go : Resolver -> (String -> Eff {Console} ()) -> Eff {Llm} () -> Eff {Llm} () -> Eff {Console, Llm} ()"
+  , "go res say short long = do" ] <> map ("  " <>) body
 
 runs :: [Text] -> IO (Either Text Text)
 runs body = runProgram (program body) bindings
@@ -107,9 +108,9 @@ spec_forks = describe "forks" $ do
       , "  short"
       , "  say \"other\""
       , "  pure \"\")"
-      , "_ <- resolve (Resolver \"\") console \"\""   -- gives the forks a turn
-      , "_ <- resolve (Resolver \"\") console \"\""
-      , "_ <- resolve (Resolver \"\") console \"\""
+      , "_ <- resolve res console \"\""   -- gives the forks a turn
+      , "_ <- resolve res console \"\""
+      , "_ <- resolve res console \"\""
       , "cancelTask t"
       , "long"
       , "r <- collect t"
@@ -122,7 +123,7 @@ spec_forks = describe "forks" $ do
       , "  say \"inner\""
       , "  pure \"from inner\")))"
       , "r <- collect t"
-      , "case r `andThen` taskFromWire (Op \"\" wireCodec stringCodec) of"
+      , "case r `andThen` taskFromWire (ownOp \"\" wireCodec stringCodec) of"
       , "  Nothing -> say \"no task\""
       , "  Just inner -> bindEff (collect inner) (\\x -> say (told x))" ]
       >>= (`shouldBe` Right "inner\nfrom inner")
@@ -145,7 +146,7 @@ spec_forks = describe "forks" $ do
       , "r <- collect t"
       , "say (showInt (fromMaybe 0 r))"
       , "where"
-      , "  count n = if n == 0 then pure 7 else bindEff (perform \"nothing\" WNull) (\\_ -> count (n - 1))" ]
+      , "  count n = if n == 0 then pure 7 else bindEff (call (ownOp \"nothing\" wireCodec wireCodec) WNull) (\\_ -> count (n - 1))" ]
       >>= (`shouldBe` Right "7")
   it "let a program go on reading keys while they perform several requests" $ do
     r <- runProgram typing (T.replace "{ \"Out\": { \"interface\": \"console\" }," (T.unlines

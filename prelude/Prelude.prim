@@ -1,7 +1,54 @@
 -- The prelude: definitions every program can use without importing anything.
 -- It is a module of its own, compiled with each program. A program that defines a
--- name that is defined here too has to hide this one to use its own:
+-- name that is exported here too has to hide this one to use its own:
 -- import Prelude hiding (name).
+--
+-- What isn't in this list is private, except that the module Handlers can use all of it.
+-- That is what makes the types Eff, Op, Task, Resolver and Handle abstract: programs can
+-- use them, but not see the tokens in them. Everything that would show a token, or send
+-- the host a request that no Op describes, has to stay out of the list, and so do names
+-- that programs have no use for, because a new one can break programs that define it too.
+-- What is built in is exported as well, but for what begins with prim.
+
+module Prelude
+  ( -- booleans and functions
+    not, otherwise, (&&), (||), identity, (.), ($), ($!)
+    -- Maybe and Result
+  , Maybe(..), Result(..), fromMaybe, andThen, mapMaybe, fromOk, mapOk, mapErr, bindResult
+    -- lists
+  , map, filter, foldr, foldl, (++), concat, concatMap, length, null, reverse, take, drop, last, zip
+  , replicate, any, all, elem, lookup, isPrefixOf
+    -- folds
+  , Fold(..), makeFold, stepFold, foldResult, foldList, bothFolds, mapFold, mapFoldInput, mapMaybeFold
+  , foldSum, foldCount, foldLast, foldText
+    -- strings
+  , (<>), stringLength, unpack, pack, charToString, concatStrings, intercalate, showInt, splitLines, splitOn
+    -- effects
+  , Wire(..), wireField, wireString, wireInt, Eff, pure, bindEff, mapEff
+    -- codecs and operations
+  , Codec(..), encodeWith, decodeWith, mapCodec, wireCodec, stringCodec, intCodec, listCodec
+  , ObjectFields(..), oneField, bothFields, objectCodec, responseCodec, doneCodec, answerCodec, maybeCodec
+  , Op, OpError(..), call
+    -- tasks and streams
+  , Task, mapTask, spawn, forkTask, awaitAny, cancelTask, taskToWire, taskFromWire
+  , Stream(..), mapStream, foldStream, stopStream
+    -- endpoints
+  , Resolver, Handle, Iface(..), ResolveError(..), narrowOp, narrow, resolveOp, resolve
+  , Console, Llm, Tui, Compiler, Self, console, llm, tui, compiler, self
+    -- the console
+  , consolePrintOp, consolePrint, consoleReadLineOp, consoleReadLine
+    -- language models
+  , Role(..), Message(..), encodeMessage, decodeMessage, LlmError(..), Piece(..)
+  , llmCompleteOp, llmComplete, llmCompleteTask
+  , LlmReply(..), LlmArrival(..), LlmEnding(..), llmStreamOp, llmNextOp, llmStream
+    -- terminals
+  , Widget(..), Style(..), Event(..), tuiDrawOp, tuiDraw, tuiNextEventOp, tuiNextEvent, tuiNextEventTask
+    -- the compiler
+  , Artifact(..), CompileError(..), compileSourceOp, compileSource, compileSourceTask
+    -- the program itself
+  , SwapError(..), Version(..), selfSourceOp, selfSource, selfSwapOp, selfSwap, selfSwapNoted
+  , selfConfirmOp, selfConfirm, selfDeclineOp, selfDecline, selfVersionsOp, selfVersions
+  ) where
 
 infixr 9 .
 infixr 6 <>
@@ -310,15 +357,16 @@ data Wire
 -- endpoint is an effect; asking for one (resolve) or waiting for a task is not. A
 -- computation can be used wherever at least its effects are allowed.
 --
--- The rows find mistakes and tell a reader what to expect. They don't enforce anything,
--- because perform can be given any row; handles do that (see Endpoints).
+-- The rows find mistakes and tell a reader what to expect. A program can't get around them
+-- with what the prelude exports, but it can with the module Handlers. What enforces who
+-- may use an endpoint are handles (see Endpoints).
 
 -- A Fork has something computed in the background; what follows is given an id for it (see
 -- forkTask).
 --
 -- What follows comes first in both, because comparing functions stops the program. If == or <
 -- could look at the request, code that is given an Eff could find out the tokens in it by
--- comparing it with others.
+-- comparing it with others, although the constructors are private.
 data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
 
 pure : a -> Eff r a
@@ -329,6 +377,7 @@ bindEff (Done a) f = f a
 bindEff (Perform k op w) f = Perform (\r -> bindEff (k r) f) op w
 bindEff (Fork k body) f = Fork (\i -> bindEff (k i) f) body
 
+-- Private: a request that no Op describes can have any effects.
 perform : String -> Wire -> Eff r Wire
 perform op w = Perform Done op w
 
@@ -419,8 +468,10 @@ objectCodec (ObjectFields encode decode) = Codec (\x -> WObj (encode x)) decode
 
 -- Operations: what the host can be asked to do. An Op has the name of one, the types of
 -- its request and its response, and the codecs for them; its row says which effects
--- using it has, like that of an Eff (and is as little enforced). A Wire is only seen here,
--- where a request leaves the program, so everything else can work with proper types.
+-- using it has, like that of an Eff. A Wire is only seen here, where a request leaves the
+-- program, so everything else can work with proper types. Programs can't make an Op for the
+-- host, nor take one apart, because the codecs would show them the tokens in a request; for
+-- operations of their own they have ownOp (in Handlers).
 
 data Op r req res = Op String (Codec req) (Codec res)
 
@@ -519,59 +570,6 @@ taskFromWire (Op _ _ response) w = case w of
   WStr i -> Just (Task i (decodeResponse response))
   _ -> Nothing
 
--- Handlers: operations carried out by the program itself. A clause says what to do in
--- place of an operation, given its request. What it does isn't handled by the same
--- handler, so it can pass the operation on with call.
-
-data Clause r = Clause String (Wire -> Result String (Eff r Wire))
-
-on : Op s req res -> (req -> Eff r (Result OpError res)) -> Clause r
-on (Op name request response) run =
-  Clause name (\w -> mapOk (\x -> mapEff (encodeResponse response) (run x)) (decodeWith request w))
-
-encodeResponse : Codec res -> Result OpError res -> Wire
-encodeResponse _ (Err (OpError e)) = WObj [("error", WStr e)]
-encodeResponse codec (Ok x) = encodeWith codec x
-
--- Do something with these operations handled, also where they are started as a task or
--- performed in a fork. Other operations go on to the host, or to a handler around this one.
---
--- A task for an operation that is handled is a fork. So it holds up nothing while it waits, but
--- it can't be handed over when the program is replaced.
-handling : [Clause r] -> Eff r a -> Eff r a
-handling = interpreting
-
--- The same, but the effects of what is handled needn't be those that are left. Nothing
--- checks that the clauses cover the difference: an operation without one still goes
--- to the host. Functions like implementLlm are for that.
-interpreting : [Clause r] -> Eff s a -> Eff r a
-interpreting _ (Done a) = Done a
-interpreting clauses (Fork k body) = Fork (\i -> interpreting clauses (k i)) (interpreting clauses body)
-interpreting clauses (Perform k op w) = case handledTask clauses op w of
-  Just body -> Fork (\i -> next (WObj [("id", WStr i)])) body
-  Nothing -> case handled clauses op w of
-    Just body -> bindEff body next
-    Nothing -> Perform next op w
-  where
-    next r = interpreting clauses (k r)
-
--- What to do for an operation, if there is a clause for it.
-handled : [Clause r] -> String -> Wire -> Maybe (Eff r Wire)
-handled [] _ _ = Nothing
-handled (Clause name run :: rest) op w = if name == op
-  then Just (case run w of
-    Ok body -> body
-    Err e -> pure (WObj [("error", WStr e)]))
-  else handled rest op w
-
--- The same for a request to start an operation as a task.
-handledTask : [Clause r] -> String -> Wire -> Maybe (Eff r Wire)
-handledTask clauses op w = if op == "task.spawn"
-  then case (wireField "op" w, wireField "request" w) of
-    (Just (WStr name), Just request) -> handled clauses name request
-    _ -> Nothing
-  else Nothing
-
 -- Streams: values that arrive over time. What comes next is there already
 -- (Next), or has to be waited for with a task (Wait), so a program can wait for
 -- other things as well. A stream can fail, but only at its end; everything that
@@ -612,7 +610,11 @@ stopStream _ = pure ()
 -- Endpoints. A program reaches the world only through named, typed endpoints.
 -- A resolver is a capability: it says which names its holder may resolve, and
 -- can only be narrowed. Resolvers and handles hold tokens that the host gave
--- out and checks on every request, so making one up achieves nothing.
+-- out and checks on every request, so making one up would achieve nothing.
+--
+-- Programs can't see the tokens. So code that is given an Eff can run it but not get at the
+-- handles in it, unless it handles its operations (see Handlers): whoever hands an Eff
+-- to code that imports Handlers hands over its handles, too.
 
 data Resolver = Resolver String
 
@@ -699,13 +701,6 @@ consoleReadLineOp = Op "console.readLine" endpointCodec (maybeCodec "line" strin
 
 consoleReadLine : Handle Console -> Eff {Console} (Maybe String)
 consoleReadLine h = mapEff (fromOk Nothing) (call consoleReadLineOp h)
-
--- Do something with a console that the program provides: how to print a line, and how to
--- read one. It is used for every handle, also ones that the program made up.
-implementConsole : (Handle Console -> String -> Eff r ()) -> (Handle Console -> Eff r (Maybe String)) -> Eff {Console | r} a -> Eff r a
-implementConsole write read = interpreting
-  [ on consolePrintOp (\(h, text) -> mapEff Ok (write h text))
-  , on consoleReadLineOp (\h -> mapEff Ok (read h)) ]
 
 -- Language models: text completion over a conversation.
 
@@ -813,18 +808,6 @@ decodePiece w = case (wireField "thinking" w, wireField "text" w) of
   (Just (WStr text), _) -> Ok (Thinking text)
   (_, Just (WStr text)) -> Ok (Writing text)
   _ -> Err "expected a piece of a reply"
-
--- Do something with a language model that the program provides. It is used for every handle,
--- also ones that the program made up. The functions are for llmCompleteOp, llmStreamOp and
--- llmNextOp. Starting a reply should return at once, because programs don't expect to wait for
--- it; the time to wait is when they ask for what is next.
-implementLlm
-  : ((Handle Llm, [Message]) -> Eff r (Result OpError String))
-  -> ((Handle Llm, [Message]) -> Eff r (Result OpError LlmReply))
-  -> (LlmReply -> Eff r (Result OpError LlmArrival))
-  -> Eff {Llm | r} a -> Eff r a
-implementLlm complete start next =
-  interpreting [on llmCompleteOp complete, on llmStreamOp start, on llmNextOp next]
 
 -- Terminals: a screen described as a tree of widgets, and a stream of events.
 
