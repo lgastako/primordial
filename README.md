@@ -33,6 +33,10 @@ at `http://host.docker.internal:11434`, because `localhost` there is the contain
 If the container reaches the network through a proxy, Node needs
 `NODE_USE_ENV_PROXY=1` to honour it.
 
+The model can also be a program of your own, in any language: `examples/bindings.provider.json`
+uses a small one in Python that needs no model at all, and [docs/providers.md](docs/providers.md)
+says how to write one.
+
 ```
 primordial run examples/swap.prim --bindings examples/bindings.swap.json
 ```

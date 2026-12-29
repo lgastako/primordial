@@ -25,6 +25,10 @@ try {
       name: program.name,
     });
   }
+  // Endpoints can have processes of their own, which should end with the server.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => host.close().finally(() => process.exit(signal === 'SIGINT' ? 130 : 143)));
+  }
   const { server, token } = createPageServer(host, program);
   const port = await listen(server, Number(option('--port')), address);
   console.log(`Open http://${address === '127.0.0.1' ? address : 'localhost'}:${port}/${token}/`);

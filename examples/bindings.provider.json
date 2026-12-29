@@ -1,0 +1,11 @@
+{
+  "Terminal": { "interface": "tui", "implementation": "ansi" },
+  "Chat": {
+    "interface": "llm",
+    "provider": "process",
+    "command": ["python3", "provider.py"],
+    "options": { "delay": 0.05 }
+  },
+  "Self": { "interface": "self", "approve": "Terminal", "versions": ".versions/chat" },
+  "Compiler": { "interface": "compiler" }
+}

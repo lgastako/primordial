@@ -15,6 +15,9 @@ import { Reply, wholeText } from './reply.mjs';
 import { memoryStore } from './store.mjs';
 import { Versions } from './versions.mjs';
 
+// How many lines of the log of an endpoint are held back while a terminal is drawn on.
+const KEPT_LINES = 100;
+
 // The directory that versions of the program are kept in, if a "self" binding
 // names one with "versions". There is one program, so there can be only one.
 function versionsDir(bindings) {
@@ -81,10 +84,17 @@ export class Host {
 
   // Messages for whoever runs the host. They would garble a terminal that a
   // program is drawing on, so they wait until it is closed.
-  log(msg) {
+  // Of what an endpoint has to say (`from`) only the last lines are kept.
+  log(msg, from = null) {
     const drawing = [...this.endpoints.keys()].some((n) => this.bindings[n].interface === 'tui');
-    if (drawing) this.held.push(msg);
-    else this.write(msg);
+    if (!drawing) {
+      this.write(msg);
+      return;
+    }
+    this.held.push({ msg, from });
+    if (from !== null && this.held.filter((h) => h.from === from).length > KEPT_LINES) {
+      this.held.splice(this.held.findIndex((h) => h.from === from), 1);
+    }
   }
 
   // Whether the new version may replace the old one, for a "self" endpoint.
@@ -210,7 +220,7 @@ export class Host {
     if (!this.endpoints.has(name)) {
       const make = Object.hasOwn(this.makers, iface) ? this.makers[iface] : null;
       if (!make) throw new Error(`unknown interface ${iface}`);
-      this.endpoints.set(name, make(binding, this.io));
+      this.endpoints.set(name, make(binding, { ...this.io, log: (msg) => this.log(`${name}: ${msg}`, name) }));
     }
     return this.endpoints.get(name);
   }
@@ -283,7 +293,7 @@ export class Host {
     for (const ep of this.endpoints.values()) {
       if (ep.close) await ep.close();
     }
-    for (const msg of this.held.splice(0)) this.write(msg);
+    for (const { msg } of this.held.splice(0)) this.write(msg);
   }
 }
 

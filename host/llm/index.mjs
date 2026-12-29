@@ -8,13 +8,14 @@ import { ollama } from './ollama.mjs';
 import { openai } from './openai.mjs';
 import { anthropic } from './anthropic.mjs';
 import { fake } from './fake.mjs';
+import { provider as process } from './process.mjs';
 
-const providers = { ollama, openai, anthropic, fake };
+const providers = { ollama, openai, anthropic, fake, process };
 
-export function createLlm(binding) {
+export function createLlm(binding, io) {
   const make = Object.hasOwn(providers, binding.provider) ? providers[binding.provider] : null;
   if (!make) throw new Error(`unknown llm provider ${binding.provider}`);
-  const adapter = make(binding);
+  const adapter = make(binding, io);
   return {
     async* stream(messages, signal) {
       let answered = false;
@@ -25,5 +26,6 @@ export function createLlm(binding) {
       }
       if (!answered) throw new Error('the model sent no text');
     },
+    close: () => adapter.close?.(),
   };
 }

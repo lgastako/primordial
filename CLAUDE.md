@@ -871,6 +871,17 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   operation, `stream(messages, signal)`, an async iterable of `{ thinking }` and `{ text }`
   pieces. It must throw if the reply was cut off (a limit of tokens, a lost connection), so
   that half a reply is never taken for a whole one.
+- **Models in other languages** (`host/llm/process.mjs`; `docs/providers.md` is for those who write one, and
+  `examples/provider.py` is one). The provider `process` runs a `command`, in the directory of the bindings file, and exchanges
+  lines of JSON with it. The design is in git-bug c8c76d4. **Change `PROTOCOL` with anything that breaks existing providers.**
+  - One process for each binding: started by the first request, kept, and started again after it has ended.
+  - Only `end` completes a reply. The process ending, or anything on stdout that isn't part of the protocol, fails all
+    replies under way.
+  - It never gets a token, only the messages. But it has the host's environment, with the API keys.
+  - An endpoint can have a `close`, which ends its process. So whatever ends a host has to call `Host.close`; a provider also has to
+    exit when its stdin ends, for a host that was killed.
+  - Endpoints write to the host's log with `io.log`, which adds their name. While a terminal is drawn on, the last 100 lines
+    of each are kept.
 - **Streaming** (`host/reply.mjs`, `Stream` in the prelude). `llmStream` starts a reply
   (`llm.stream`) and gives `data Stream r e a = End | Failed e | Next a (Stream r e a) | Wait
   (Eff r (Task (Stream r e a)))`. `Wait` is a task, so `awaitAny` can wait for keys as well; it runs

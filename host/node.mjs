@@ -28,13 +28,15 @@ export function nodeHost(bindings, io) {
   return new Host(bindings, platform, io);
 }
 
-// Read a bindings file. The directories it names are relative to it.
+// Read a bindings file. The directories it names are relative to it, and it is where the
+// commands of providers run.
 export function loadBindings(file) {
   const bindings = JSON.parse(fs.readFileSync(file, 'utf8'));
   for (const binding of Object.values(bindings)) {
     if (binding.interface === 'self' && typeof binding.versions === 'string') {
       binding.versions = path.resolve(path.dirname(file), binding.versions);
     }
+    if (binding.provider === 'process') binding.directory = path.resolve(path.dirname(file));
   }
   return bindings;
 }
