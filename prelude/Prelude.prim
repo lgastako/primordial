@@ -315,18 +315,22 @@ data Wire
 
 -- A Fork has something computed in the background; what follows is given an id for it (see
 -- forkTask).
-data Eff r a = Done a | Perform String Wire (Wire -> Eff r a) | Fork (Eff r Wire) (String -> Eff r a)
+--
+-- What follows comes first in both, because comparing functions stops the program. If == or <
+-- could look at the request, code that is given an Eff could find out the tokens in it by
+-- comparing it with others.
+data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
 
 pure : a -> Eff r a
 pure x = Done x
 
 bindEff : Eff r a -> (a -> Eff r b) -> Eff r b
 bindEff (Done a) f = f a
-bindEff (Perform op w k) f = Perform op w (\r -> bindEff (k r) f)
-bindEff (Fork body k) f = Fork body (\i -> bindEff (k i) f)
+bindEff (Perform k op w) f = Perform (\r -> bindEff (k r) f) op w
+bindEff (Fork k body) f = Fork (\i -> bindEff (k i) f) body
 
 perform : String -> Wire -> Eff r Wire
-perform op w = Perform op w Done
+perform op w = Perform Done op w
 
 mapEff : (a -> b) -> Eff r a -> Eff r b
 mapEff f m = bindEff m (\a -> pure (f a))
@@ -485,7 +489,7 @@ spawn (Op name request response) x = do
 -- while it waits for an answer to that.
 forkTask : Codec a -> Eff r a -> Eff r (Task (Result OpError a))
 forkTask codec body =
-  Fork (mapEff (encodeWith codec) body) (\i -> Done (Task i (decodeResponse codec)))
+  Fork (\i -> Done (Task i (decodeResponse codec))) (mapEff (encodeWith codec) body)
 
 -- Nothing if a listed task does not exist (or was already consumed).
 awaitAny : [Task a] -> Eff r (Maybe a)
@@ -542,12 +546,12 @@ handling = interpreting
 -- to the host. Functions like implementLlm are for that.
 interpreting : [Clause r] -> Eff s a -> Eff r a
 interpreting _ (Done a) = Done a
-interpreting clauses (Fork body k) = Fork (interpreting clauses body) (\i -> interpreting clauses (k i))
-interpreting clauses (Perform op w k) = case handledTask clauses op w of
-  Just body -> Fork body (\i -> next (WObj [("id", WStr i)]))
+interpreting clauses (Fork k body) = Fork (\i -> interpreting clauses (k i)) (interpreting clauses body)
+interpreting clauses (Perform k op w) = case handledTask clauses op w of
+  Just body -> Fork (\i -> next (WObj [("id", WStr i)])) body
   Nothing -> case handled clauses op w of
     Just body -> bindEff body next
-    Nothing -> Perform op w next
+    Nothing -> Perform next op w
   where
     next r = interpreting clauses (k r)
 

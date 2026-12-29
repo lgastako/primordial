@@ -152,6 +152,11 @@ spec_endpoints = describe "endpoints" $ do
       , "consolePrint out (outcome forged)"
       ] console >>= (`shouldBe` Right "not a valid resolver")
 
+  it "doesn't let effects be compared, which would give away the handles in them" $
+    for_ [ "consolePrint out \"a\" < consolePrint out \"b\"", "resolve res console \"a\" == resolve res console \"b\""
+         , "forkTask intCodec (pure 1) == forkTask intCodec (pure 2)" ] $ \test ->
+      printed [ "consolePrint out (if " <> test <> " then \"yes\" else \"no\")" ] console
+        >>= (`shouldBe` Left "primordial: runtime error: functions can't be compared")
   it "rejects a handle for another interface when compiling" $ do
     let program iface = compileProgram "t" (withOut
           [ "other <- resolve res " <> iface <> " \"Out\""

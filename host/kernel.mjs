@@ -4,8 +4,8 @@
 //
 // Running. An Eff value is either
 //   Done a                       (tag 0)
-//   Perform op request resume    (tag 1)
-//   Fork body resume             (tag 2)
+//   Perform resume op request    (tag 1)
+//   Fork resume body             (tag 2)
 // so the kernel loops: perform the request, resume the program with the
 // response, until it is done. The program computes in a thread of its own
 // (program.mjs), so the kernel and every endpoint stay responsive meanwhile, and

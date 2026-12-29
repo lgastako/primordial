@@ -108,6 +108,9 @@ spec_codegen = describe "generated code, run under Node" $ do
         [ "main : (Bool, (Bool, Bool))"
         , "main = ([1, 2] == [1, 2], ((1, 2) < (1, 3), \"abc\" == \"abd\"))" ]
         `evalsTo` "[0,[1],[0,[1],[0]]]"
+    it "refuses to compare functions" $
+      runMain "main : Bool\nmain = (1, \\x -> x) == (1, \\x -> x)\n"
+        >>= (`shouldBe` Left "runtime error: functions can't be compared")
     it "short-circuits && and ||" $
       T.unlines
         [ "main : Int"

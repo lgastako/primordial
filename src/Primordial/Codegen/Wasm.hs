@@ -270,6 +270,7 @@ runtimeFuncs = do
       con = [castTo tCon]
       forced = [LocalGet 0, Call fForce]
   loopMsg <- strLit "a value depends on itself"
+  funMsg  <- strLit "functions can't be compared"
   pure
     [ -- 0: apply
       fn tEE_E [RefNull (HIdx tClo)]
@@ -306,6 +307,8 @@ runtimeFuncs = do
                 , LocalGet 12, ArrayLen, LocalGet 13, ArrayLen, i32gtS
                 , LocalGet 12, ArrayLen, LocalGet 13, ArrayLen, i32ltS
                 , i32sub, Return ] ) []
+          , LocalGet 0, RefTest False (HIdx tClo)
+          , If BtEmpty (funMsg <> [GlobalSet gErr, Unreachable]) []
           , LocalGet 0 ] <> con <> [ LocalSet 8, LocalGet 1 ] <> con <> [ LocalSet 9
           , LocalGet 8, StructGet tCon 0, LocalGet 9, StructGet tCon 0, i32ne
           , If BtEmpty
