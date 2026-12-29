@@ -46,11 +46,9 @@
 -- @Shapes.area@, @Shapes.Shape@, @x Shapes.<+> y@. In an expression, a dot without spaces
 -- after anything else is the access to a field: @m.text@.
 --
--- A @do@ block is desugared as it is parsed, into applications of the
--- prelude's @bindEff@ (see "Primordial.Syntax.Parser.desugarDo"); there is no
--- @do@ node in the tree. Statements are sequenced with @bindEff@ and a lambda,
--- so a refutable pattern in a bind is a non-exhaustive lambda, which the
--- exhaustiveness check rejects.
+-- A @do@ block is a node of its own ('EDo'), which ends in an expression. The type checker
+-- replaces it by applications of @>>=@ to lambdas, so a refutable pattern in a bind is a
+-- non-exhaustive lambda, which the exhaustiveness check rejects.
 --
 -- In the condition of a case alternative's guard, the type in an unparenthesised
 -- annotation is a @btype@: a @->@ there ends the guard.
@@ -417,7 +415,7 @@ lexp ann = MP.choice [lambda, letE, ifE, caseE, doE, fexp]
       stmts <- block stmt
       case reverse stmts of
         []            -> fail "empty do block"
-        SExpr _ _ : _ -> pure (\sp -> desugarDo sp stmts)
+        SExpr _ _ : _ -> pure (\sp -> EDo sp stmts)
         _             -> fail "the last statement of a do block must be an expression"
     stmt = MP.choice [letStmt, bindStmt, exprStmt]
     letStmt = try . withSpan $ do
@@ -462,28 +460,6 @@ lexp ann = MP.choice [lambda, letE, ifE, caseE, doE, fexp]
       p <- pat
       r <- rhs btype (reservedOp "->")
       pure (\s -> CaseAlt s p r)
-
--- | One statement of a @do@ block.
-data Stmt
-  = SBind Span Pat Expr
-  | SLet Span [Decl]
-  | SExpr Span Expr
-
--- | @do@ without the sugar: @e; rest@ is @bindEff e (\_ -> rest)@, @p <- e;
--- rest@ is @bindEff e (\p -> rest)@ and @let ds; rest@ is @let ds in rest@.
--- The last statement is the result. Until there is a class for monads this is
--- specific to the effect type; the name is the prelude's, whatever the
--- program defines.
-desugarDo :: Span -> [Stmt] -> Expr
-desugarDo whole = go
-  where
-    go = \case
-      [SExpr _ e]      -> e
-      SExpr s e : rest -> bindE s e (ELam s [PWild s] (go rest))
-      SBind s p e : rest -> bindE s e (ELam s [p] (go rest))
-      SLet s ds : rest -> ELet s ds (go rest)
-      _                -> ETuple whole []  -- unreachable: the parser checks the last statement
-    bindE s m k = EApp s (EApp s (EVar s (Global preludeModule "bindEff")) m) k
 
 -- | Function application.
 fexp :: Parser Expr

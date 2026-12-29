@@ -169,6 +169,38 @@ spec_classes = do
     it "never takes a row of effects for a type" $
       [ "g : m a b -> a", "g x = g x", "f h = g (llmComplete h [])" ] `rejected` "type mismatch"
 
+  describe "do" $ do
+    it "works for every monad" $ do
+      [ "main = show (do", "  x <- [1, 2]", "  let y = x * 10", "  z <- [x, y]", "  pure (z + 1))" ] `gives` "[2, 11, 3, 21]"
+      [ "add : Maybe Int -> Maybe Int -> Maybe Int", "add a b = do", "  x <- a", "  y <- b", "  Just (x + y)"
+        , "main = show (add (Just 1) (Just 2), add (Just 1) Nothing)" ] `gives` "(Just 3, Nothing)"
+      [ "both a b = do", "  x <- a", "  y <- b", "  pure (x, y)"
+        , "main = show (both [1] ['a', 'b'], both (Just 1) (Just 2), both (Err \"e\" : Result String Int) (Ok 1))" ]
+        `gives` "([(1, 'a'), (1, 'b')], Just (1, 2), Err \"e\")"
+    it "works for a program's own monad" $
+      [ "data State s a = State (s -> (a, s))", "run (State f) s = f s"
+        , "instance Functor (State s) where", "  map f m = State (\\s -> case run m s of", "    (a, t) -> (f a, t))"
+        , "instance Pointed (State s) where", "  pure a = State (\\s -> (a, s))"
+        , "instance Applicative (State s) where", "  mf <*> m = mf >>= \\f -> map f m"
+        , "instance Monad (State s) where", "  m >>= f = State (\\s -> case run m s of", "    (a, t) -> run (f a) t)"
+        , "next = State (\\n -> (n, n + 1))"
+        , "main = show (run (do", "  a <- next", "  next", "  b <- next", "  pure [a, b]) 5)" ] `gives` "([5, 7], 8)"
+    it "is just its expression if there is nothing to sequence" $
+      [ "main = do", "  let x = 1", "  show x" ] `gives` "1"
+    it "always means the prelude's >>=" $
+      [ "import Prelude hiding ((>>=))", "a >>= b = 1", "main = show (do", "  x <- Just 1", "  pure (x + (x >>= x)))" ] `gives` "Just 2"
+    it "keeps to the scope of each statement" $ do
+      [ "f x = do", "  x <- Just (x + 1)", "  let y = x * 2", "  x <- Just (x + y)", "  pure (x, y)", "main = show (f 1)" ] `gives` "Just (6, 4)"
+      [ "f = do", "  y <- Just x", "  x <- Just 1", "  pure y", "main = \"\"" ] `rejected` "variable not in scope: 'x'"
+    it "reports the statement that doesn't fit" $ do
+      [ "f : Handle Console -> Handle Llm -> Eff {Console} ()", "f out h = do", "  consolePrint out \"a\"", "  llmComplete h []", "  consolePrint out \"b\"" ]
+        `rejected` "t:4:3: error:\n  the effect Llm is not allowed here"
+      [ "f : Handle Console -> Bool -> Eff {} ()", "f out b = case b of", "  True -> pure ()", "  False -> do", "    consolePrint out \"a\"", "    pure ()" ]
+        `rejected` "t:5:5: error:\n  the effect Console is not allowed here"
+      [ "f : Maybe Int -> Result String Int -> Maybe Int", "f m r = do", "  x <- m", "  y <- r", "  pure (x + y)" ] `rejected` "t:4:8: error:\n  type mismatch"
+    it "needs patterns that always match" $
+      [ "f = do", "  Just x <- Just (Just 1)", "  Just x", "main = show f" ] `rejected` "non-exhaustive"
+
   describe "deriving" $ do
     let shape = [ "data Shape a = Circle a | Rect Int (Shape a) | Empty | a :+ Int deriving (Eq, Ord, Show)" ]
     it "compares constructors in their order, and then what is in them" $

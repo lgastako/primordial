@@ -10,6 +10,7 @@
 --
 -- * Which record @m.text@ and @m { text = x }@ mean depends on the type of @m@. They are
 --   replaced by a @case@ with the record's constructor.
+-- * A @do@ block becomes applications of @>>=@, for the monad it turned out to be in.
 -- * An instance of a class becomes a value, its dictionary: a constructor with the
 --   dictionaries of the superclasses and the methods. A function whose type has constraints
 --   gets a parameter for each of them, and whoever uses it passes the dictionaries. A method
@@ -24,6 +25,7 @@ module Primordial.Typecheck.Elaborate
   , Place
   , Record(..)
   , Use(..)
+  , bindName
   , elaborate
   , moduleOf
   , noEvidence
@@ -81,6 +83,10 @@ data Evidence = Evidence
 noEvidence :: Evidence
 noEvidence = Evidence Map.empty Map.empty Map.empty IntMap.empty IntMap.empty [] [] Map.empty []
 
+-- | What sequences the statements of a @do@ block, whatever the program calls so.
+bindName :: Name
+bindName = Global preludeModule ">>="
+
 -- | The constructor of a class's dictionaries. No program can write such a name.
 dictName :: Name -> Name
 dictName c = Global (moduleOf c) ("dictionary of " <> unName c)
@@ -121,6 +127,7 @@ elaborate ev (Module header is ds) = Module header is . concat $
              (apply s (ECon s c) [ Map.findWithDefault (EVar s (old f)) f given | f <- fs ])
       EVar s n     -> used m s n
       EOp s n l r | not (isConName n), Map.member (m, s) (ev ^. #uses) -> apply s (used m s n) [l, r]
+      EDo s ss     -> desugarDo (\s' x k -> apply s' (used m s bindName) [x, k]) ss
       EAnn s x t   ->
         let x' = case Map.lookup (m, s) (ev ^. #abstracts) of
               Just ps@(_ : _) -> ELam s (map (PVar s) ps) x

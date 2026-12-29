@@ -61,6 +61,7 @@ import Primordial.Typecheck.Elaborate ( Dict(..)
                                       , DictType( DictType )
                                       , Record( Record )
                                       , Use(..)
+                                      , bindName
                                       , moduleOf
                                       , superName
                                       )
@@ -567,7 +568,68 @@ inferFor expected = \case
     result <- for expected $ expectParams (zip ps pts)
     tb <- local (extendValues (monoBinds binds)) (inferOpen result b)
     pure (foldr tyFun tb pts)
+  ELet _ ds b -> do
+    schemes <- inferBlock ds
+    local (extendValues schemes) (inferFor expected b)
+  EIf _ c t e -> do
+    tc <- infer c
+    unify (exprSpan c) tyBool tc
+    tt <- inferOpen expected t
+    te <- inferOpen expected e
+    unify (exprSpan e) tt te
+    pure tt
+  ECase _ scrutinee alts -> do
+    ts     <- infer scrutinee
+    result <- freshMeta
+    for_ alts $ \(CaseAlt _ p rhs@(Rhs rsp _ _)) -> do
+      (tp, binds) <- inferPat p
+      unify (patSpan p) ts tp
+      tr <- local (extendValues (monoBinds binds)) (inferRhs expected rhs)
+      unify rsp result tr
+    pure result
+  EDo sp stmts -> inferDo expected sp stmts
   e -> infer e
+
+-- | The type of a @do@ block. All of its statements are in the same monad, @m@, which has the
+-- effects of all of them. If the type that the block should have is known, so is @m@, and
+-- a statement that doesn't fit is reported by itself.
+inferDo :: Maybe Ty -> Span -> [Stmt] -> Infer Ty
+inferDo expected sp stmts
+  | null [ () | SBind{} <- stmts ], length [ () | SExpr{} <- stmts ] == 1 = do
+      -- There is nothing to sequence, so this can be of any type.
+      let only = \case
+            SLet _ ds : rest -> inferBlock ds >>= \schemes -> local (extendValues schemes) (only rest)
+            SExpr _ e : _    -> inferFor expected e
+            _                -> freshMeta
+      only stmts
+  | otherwise = do
+      t <- valueType sp bindName >>= zonk
+      m <- case unwindApp t of
+        (TyCon (Name "->"), TyApp m _ : _) -> pure m
+        _                                  -> throwError (TypeError sp "internal error: the type of >>=")
+      for_ expected $ zonk >=> \case
+        TyApp m' _ -> unify sp m' m
+        _          -> pass
+      go m stmts
+  where
+    go m = \case
+      [SExpr _ e]        -> statement m e (Just expected)
+      SExpr _ e : rest   -> statement m e Nothing >> go m rest
+      SBind _ p e : rest -> do
+        t <- statement m e Nothing
+        a <- zonk t >>= \case
+          TyApp _ a -> pure a
+          _         -> freshMeta
+        (tp, binds) <- inferPat p
+        unify (patSpan p) a tp
+        local (extendValues (monoBinds binds)) (go m rest)
+      SLet _ ds : rest   -> inferBlock ds >>= \schemes -> local (extendValues schemes) (go m rest)
+      []                 -> freshMeta
+    statement m e hint = do
+      want' <- TyApp m <$> freshMeta
+      te    <- inferFor (join hint <|> Just want') e >>= openFor want'
+      unify (exprSpan e) want' te
+      pure want'
 
 infer :: Expr -> Infer Ty
 infer = \case
@@ -590,25 +652,10 @@ infer = \case
       unify (exprSpan x) t tx
     pure te
   e@ELam{} -> inferFor Nothing e
-  ELet _ ds b -> do
-    schemes <- inferBlock ds
-    local (extendValues schemes) (infer b)
-  EIf _ c t e -> do
-    tc <- infer c
-    unify (exprSpan c) tyBool tc
-    tt <- inferOpen Nothing t
-    te <- inferOpen Nothing e
-    unify (exprSpan e) tt te
-    pure tt
-  ECase _ scrutinee alts -> do
-    ts     <- infer scrutinee
-    result <- freshMeta
-    for_ alts $ \(CaseAlt _ p rhs@(Rhs rsp _ _)) -> do
-      (tp, binds) <- inferPat p
-      unify (patSpan p) ts tp
-      tr <- local (extendValues (monoBinds binds)) (inferRhs Nothing rhs)
-      unify rsp result tr
-    pure result
+  e@ELet{}  -> inferFor Nothing e
+  e@EIf{}   -> inferFor Nothing e
+  e@ECase{} -> inferFor Nothing e
+  e@EDo{}   -> inferFor Nothing e
   ETuple _ es -> tyTuple <$> traverse (inferOpen Nothing) es
   EList _ es -> do
     element <- freshMeta
@@ -1036,7 +1083,7 @@ checkInstance i@(Instance s m c n t body) = local (#envModule .~ m) $ do
         Just (sp, clauses) -> do
           _ <- recording (checkSigned sp (methodAt inst sch) clauses)
           evidence $ #functions %~ (DFun sp own clauses :)
-          pure (f, fromMaybe own (standsFor inst clauses))
+          pure (f, fromMaybe own (standsFor (env ^. #envValues) inst clauses))
         Nothing -> do
           let e = EApp noSpan (EVar noSpan (defaultName c f)) (foldl' (EApp noSpan) (EVar noSpan self) (map (EVar noSpan) names))
           evidence $ #functions %~ (DFun noSpan own [Clause noSpan (map (PVar noSpan) names) (Rhs noSpan (Unguarded e) [])] :)
@@ -1044,11 +1091,12 @@ checkInstance i@(Instance s m c n t body) = local (#envModule .~ m) $ do
     evidence $ (#instances %~ ((self, names, c, fold supers, map snd fs) :))
       . (#methods %~ Map.union (Map.fromList [ ((self, f), g) | (f, g) <- fs ]))
   where
-    -- A method that is just another function, like the primitives for Int.
-    standsFor inst = \case
-      [Clause _ [] (Rhs _ (Unguarded (EVar _ g@Global{})) [])] | null (instContext inst), unName g `Set.member` primitives -> Just g
+    -- A method that is just another function, like the primitives for Int. If it needs no
+    -- dictionaries, it can be used directly.
+    standsFor values inst = \case
+      [Clause _ [] (Rhs _ (Unguarded (EVar _ g@Global{})) [])]
+        | null (instContext inst), Just (Forall _ [] _) <- Map.lookup g values -> Just g
       _ -> Nothing
-    primitives = Set.fromList [ unName g | (g, _) <- builtinSigs, "prim" `T.isPrefixOf` unName g ]
 
     -- The type of a method in this instance. Its other variables may have the same names as
     -- those of the instance.

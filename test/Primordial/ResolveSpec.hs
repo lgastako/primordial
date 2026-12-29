@@ -77,7 +77,7 @@ spec_resolve = do
   describe "syntax" $ do
     it "always means what the prelude and the language define" $ do
       [ "import Prelude hiding (bindEff, Bool(..))", "data Bool = Yes | No", "bindEff = 1"
-        , "f = do", "  x <- pure 1", "  pure (x + bindEff)"
+        , "f : Eff r Int", "f = do", "  x <- pure 1", "  pure (x + bindEff)"
         , "main = if 1 < 2 then f else pure 3" ] `gives` "[0,2]"
     it "doesn't take the program's otherwise for a catch-all" $ do
       [ "import Prelude hiding (otherwise)", "otherwise = 1 < 2", "f x", "  | otherwise = x" ] `rejected` "non-exhaustive"

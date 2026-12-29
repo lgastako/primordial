@@ -8,6 +8,9 @@ and this project adheres to the
 
 ## Unreleased
 
+- `do` works for every monad, also a program's own. `primordial parse` shows it as it was written, and a statement
+  that has the wrong type, or an effect that isn't allowed, is reported where it is.
+- **Changed:** a `do` block without a signature or parameters needs a use that says which monad it is for.
 - Classes of type constructors: `Functor` (`map`), `Pointed` (`pure`), `Applicative` (`<*>`) and `Monad` (`>>=`), each with
   the one before as its superclass, with instances for lists, `Maybe`, `Result e` and `Eff r`. `Fold a`, `Task` and
   `Stream r e` are functors. Programs can declare such classes, too, and types with constructors as parameters.

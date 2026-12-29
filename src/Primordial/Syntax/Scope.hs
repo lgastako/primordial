@@ -265,12 +265,20 @@ checkExpr scope = go
         in checkDecls scope' ds <> checkExpr scope' b
       EIf _ c t e    -> go c <> go t <> go e
       ECase _ e as   -> go e <> concatMap alternative as
+      EDo _ ss       -> statements scope ss
       ETuple _ es    -> concatMap go es
       EList _ es     -> concatMap go es
       EAnn _ e t     -> go e <> checkType scope Nothing t
       ENeg _ e       -> go e
       EOp s n l r    -> operator s n <> go l <> go r
       EOpSeq _ _     -> unresolved "operator sequence"
+    -- What a statement binds is in scope after it.
+    statements sc = \case
+      []                 -> []
+      SExpr _ e : rest   -> checkExpr sc e <> statements sc rest
+      SBind _ p e : rest -> checkExpr sc e <> checkPats sc [p] <> statements (bindPats [p] sc) rest
+      SLet _ ds : rest   -> let sc' = bindValues (map snd (declBinders ds)) sc
+                            in checkDecls sc' ds <> statements sc' rest
     alternative (CaseAlt _ p r) =
       checkPats scope [p] <> checkRhs (bindPats [p] scope) r
     operator s n

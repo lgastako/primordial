@@ -116,7 +116,7 @@ with hosts, ports, URLs, credentials or file paths.
 11. **Modules** (done): export lists, qualified imports and several files. See "Modules" below.
    The platform's types are abstract, and handlers are a module (git-bug a5e1735).
 12. **Type classes** (done): `Eq`, `Ord`, `Show`, `Semigroup`, `deriving`, and `Functor` -> `Pointed` (`pure`) ->
-   `Applicative` -> `Monad` (git-bug fa69a2d). Next is `do` for every monad (6d772a6).
+   `Applicative` -> `Monad` (git-bug fa69a2d), and `do` for every monad (6d772a6).
 
 Keeping versions in IndexedDB waits until the page has to work without a server.
 
@@ -500,7 +500,7 @@ files, and `examples/chat.prim` is the chat bot.
     type and a constructor of that name, `T(..)` the type and all its constructors. `Prelude.f` always
     works, also for what is hidden.
   - Syntax always means the prelude's or the built-in definitions, also if they are hidden: `do`
-    is parsed to `Global "Prelude" "bindEff"`. Only the prelude's `otherwise` is a catch-all.
+    uses `Global "Prelude" ">>="` (`bindName`). Only the prelude's `otherwise` is a catch-all.
   - `Resolve` keys what is in scope by the way it is written (`Name "area"`, `Qualified "S" "area"`), and
     so do fixities, so qualified operators need nothing special.
   - `parseProgram` does no resolving, because most tests of the front end use undefined names or no
@@ -523,12 +523,11 @@ files, and `examples/chat.prim` is the chat bot.
   `:` alone is not an operator. Identifiers become operators with backticks.
   `(op)` is an operator used as a value.
 
-- **`do` notation desugars at parse time** to applications of the prelude's
-  `bindEff` (`e; r` is `bindEff e (\_ -> r)`, `p <- e; r` is `bindEff e (\p -> r)`,
-  `let ds; r` is `let ds in r`). There is no `do` node, so `parse` shows the
-  desugared form. It is specific to `Eff` until there is a class `Monad`; then it should
-  target `>>=` (and become a real node). A refutable pattern in a bind is a
-  non-exhaustive lambda, so the exhaustiveness check rejects it.
+- **`do` is a node of its own (`EDo`)**, for every monad. The type checker infers it as a whole (`inferDo`): all statements
+  share one `m`, which comes from the expected type if there is one, so that a statement that doesn't fit is reported by
+  itself. `Elaborate` then makes applications of the prelude's `>>=` of it (`desugarDo`), so later passes never see it.
+  A refutable pattern in a bind is a non-exhaustive lambda, so the exhaustiveness check rejects it. A statement may
+  throw away a result that isn't `()`.
 
 ### Modules
 
@@ -606,8 +605,8 @@ in git-bug fa69a2d.
   is used with and which parameters a definition gets; `Elaborate` writes them into the module. An instance is a value of
   a constructor with the superclasses and methods; names with spaces in them (`== of Eq Shape`) can't clash.
   So **no two names with constraints may have the same span.**
-  - A method at a known type is a direct call of its function, and a method that is just a primitive (`(==) = primEq`)
-    is replaced by that. So comparing `Int`s costs nothing extra; keep such instances in this form.
+  - A method at a known type is a direct call of its function, and a method that is just another function without
+    constraints (`(==) = primEq`, `(>>=) = bindEff`) is replaced by that. So comparing `Int`s costs nothing extra; keep such instances in this form.
   - What is wanted is solved in `settle`, when a type is about to be generalised, as with records.
   - Definitions that refer to each other all get the same constraints.
 - **`Typecheck.Deriving`** makes the methods as syntax, with spans of their own (negative ends), which `tidySpan` hides in errors.

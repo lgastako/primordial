@@ -170,6 +170,8 @@ prettyExprAt lvl = \case
     "if" <+> prettyExpr c <+> "then" <+> prettyExpr t <+> "else" <+> prettyExpr e
   ECase _ e as -> wrapIf (lvl > 0) . align $
     "case" <+> prettyExpr e <+> "of" <> nest 2 (mconcat (map ((hardline <>) . prettyAlt) as))
+  EDo _ ss     -> wrapIf (lvl > 0) . align $
+    "do" <> nest 2 (mconcat (map ((hardline <>) . prettyStmt) ss))
   ETuple _ es  -> parens (hsep (punctuate comma (map prettyExpr es)))
   EList _ es   -> brackets (hsep (punctuate comma (map prettyExpr es)))
   EAnn _ e t   -> parens (prettyExprAt 1 e <+> ":" <+> prettyType t)
@@ -181,6 +183,12 @@ prettyExprAt lvl = \case
     operand = \case
       ECon _ n | not (isOperatorName n) -> parens (prettyName n)
       e                                 -> prettyExprAt 2 e
+    prettyStmt = \case
+      SBind _ p e -> prettyPat p <+> "<-" <+> prettyExpr e
+      SLet _ ds   -> "let" <+> align (vsep (map prettyDecl ds))
+      -- Its 'in' would be a statement of its own.
+      SExpr _ e@ELet{} -> prettyExprAt 1 e
+      SExpr _ e   -> prettyExpr e
     prettyAlt (CaseAlt _ p r) = prettyPat p <> prettyRhs "->" r
     opItem = \case
       OpOperand e    -> prettyExprAt 1 e

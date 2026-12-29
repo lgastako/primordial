@@ -236,6 +236,8 @@ checkExpr env = go
         in go e
              <> checkMatch env sp "case expression" 1 live (length live /= length as)
              <> concat [ checkRhs env r | CaseAlt _ _ r <- as ]
+      -- The type checker has replaced these; this is for modules that it hasn't seen.
+      EDo _ ss      -> go (desugarDo (\s x k -> ETuple s [x, k]) ss)
       ETuple _ es   -> concatMap go es
       EList _ es    -> concatMap go es
       EAnn _ e _    -> go e

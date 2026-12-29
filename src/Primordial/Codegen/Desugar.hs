@@ -227,6 +227,7 @@ expr env = \case
   ERecord{}      -> failWith "unresolved record"
   EField{}       -> failWith "unresolved access to a field"
   EUpdate{}      -> failWith "unresolved record update"
+  EDo{}          -> failWith "unresolved do block"
   EOpSeq _ _     -> failWith "unresolved operator sequence"
   where
     opHead n = if isConName n then ECon noSpan n else EVar noSpan n

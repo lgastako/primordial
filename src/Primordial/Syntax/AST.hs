@@ -17,6 +17,7 @@ module Primordial.Syntax.AST
   ( -- * Source locations
     Pos(..)
   , Span(..)
+  , Stmt(..)
   , noSpan
   , joinSpan
   , stripSpans
@@ -63,6 +64,7 @@ module Primordial.Syntax.AST
   , typeVars
     -- * Traversals
   , declParts
+  , desugarDo
   , exprParts
   ) where
 
@@ -176,6 +178,13 @@ data Type
     -- without constraints
   deriving (Eq, Generic, Show)
 
+-- | A statement of a @do@ block.
+data Stmt
+  = SBind Span Pat Expr -- ^ @p <- e@
+  | SLet Span [Decl]    -- ^ @let ds@, for the statements after it
+  | SExpr Span Expr
+  deriving (Eq, Generic, Show)
+
 -- | @Eq a@: that a type has an instance of a class.
 data Pred = Pred Span Name Type
   deriving (Eq, Generic, Show)
@@ -215,6 +224,9 @@ data Expr
   | ELet Span [Decl] Expr
   | EIf Span Expr Expr Expr
   | ECase Span Expr [CaseAlt]
+  | EDo Span [Stmt]
+    -- ^ The last statement is an expression. The type checker makes applications of '>>=' of it
+    -- ('desugarDo').
   | ETuple Span [Expr]        -- ^ @()@ is the empty tuple; never one element
   | EList Span [Expr]
   | EAnn Span Expr Type       -- ^ @e : t@
@@ -335,6 +347,7 @@ exprSpan = \case
   ELet s _ _   -> s
   EIf s _ _ _  -> s
   ECase s _ _  -> s
+  EDo s _      -> s
   ETuple s _   -> s
   EList s _    -> s
   EAnn s _ _   -> s
@@ -403,12 +416,29 @@ exprParts d f = \case
   ELet s ds b      -> ELet s <$> traverse d ds <*> f b
   EIf s c t e      -> EIf s <$> f c <*> f t <*> f e
   ECase s e as     -> ECase s <$> f e <*> traverse (\(CaseAlt s' p r) -> CaseAlt s' p <$> rhsParts d f r) as
+  EDo s ss         -> EDo s <$> traverse (stmtParts d f) ss
   ETuple s es      -> ETuple s <$> traverse f es
   EList s es       -> EList s <$> traverse f es
   EAnn s e t       -> (\e' -> EAnn s e' t) <$> f e
   ENeg s e         -> ENeg s <$> f e
   EOp s n l r      -> EOp s n <$> f l <*> f r
   EOpSeq s is      -> EOpSeq s <$> traverse (traverse f) is
+
+stmtParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Stmt -> f Stmt
+stmtParts d f = \case
+  SBind s p e -> SBind s p <$> f e
+  SLet s ds   -> SLet s <$> traverse d ds
+  SExpr s e   -> SExpr s <$> f e
+
+-- | @do@ without the sugar, given what sequences two parts: @e; rest@ is @e >>= \_ -> rest@,
+-- @p <- e; rest@ is @e >>= \p -> rest@ and @let ds; rest@ is @let ds in rest@.
+desugarDo :: (Span -> Expr -> Expr -> Expr) -> [Stmt] -> Expr
+desugarDo bind = \case
+  [SExpr _ e]        -> e
+  SExpr s e : rest   -> bind s e (ELam s [PWild s] (desugarDo bind rest))
+  SBind s p e : rest -> bind s e (ELam s [p] (desugarDo bind rest))
+  SLet s ds : rest   -> ELet s ds (desugarDo bind rest)
+  []                 -> panic "Primordial.Syntax.AST: a do block without a result"
 
 -- | The outermost declarations and expressions inside a declaration.
 declParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Decl -> f Decl

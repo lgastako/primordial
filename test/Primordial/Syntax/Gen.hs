@@ -161,6 +161,7 @@ genExpr = sized go
           , (1, ELet noSpan <$> smaller (genDecls localDecl) <*> sub)
           , (1, EIf noSpan <$> sub <*> sub <*> sub)
           , (1, ECase noSpan <$> sub <*> upTo 3 (smaller genAlt))
+          , (1, (\ss e -> EDo noSpan (ss <> [SExpr noSpan e])) <$> upTo 2 (genStmt sub) <*> sub)
           , (1, ETuple noSpan <$> tupleOf sub)
           , (1, EList noSpan <$> upTo 3 sub)
           , (1, EAnn noSpan <$> sub <*> smaller genSigType)
@@ -175,6 +176,13 @@ genExpr = sized go
       , ECon noSpan <$> used (conIds <> conOps)
       , ELit noSpan <$> genLit
       ]
+
+genStmt :: Gen Expr -> Gen Stmt
+genStmt sub = oneof
+  [ SExpr noSpan <$> sub
+  , SBind noSpan <$> smaller genPat <*> sub
+  , SLet noSpan <$> smaller (genDecls localDecl)
+  ]
 
 genAlt :: Gen CaseAlt
 genAlt = CaseAlt noSpan <$> smaller genPat <*> genRhs

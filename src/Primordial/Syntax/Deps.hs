@@ -127,6 +127,7 @@ freeVars = \case
   ELet _ ds b    -> (foldMap declFreeVars ds <> freeVars b) `Set.difference` declNames ds
   EIf _ c t e    -> freeVars c <> freeVars t <> freeVars e
   ECase _ e as   -> freeVars e <> foldMap altFreeVars as
+  EDo _ ss       -> stmtsFreeVars ss
   ETuple _ es    -> foldMap freeVars es
   EList _ es     -> foldMap freeVars es
   EAnn _ e _     -> freeVars e
@@ -137,6 +138,11 @@ freeVars = \case
     operator n
       | isConName n = mempty
       | otherwise   = Set.singleton n
+    stmtsFreeVars = \case
+      []                 -> mempty
+      SExpr _ e : rest   -> freeVars e <> stmtsFreeVars rest
+      SBind _ p e : rest -> freeVars e <> (stmtsFreeVars rest `Set.difference` bindersOf [p])
+      SLet _ ds : rest   -> (foldMap declFreeVars ds <> stmtsFreeVars rest) `Set.difference` declNames ds
     altFreeVars (CaseAlt _ p r) = rhsFreeVars r `Set.difference` bindersOf [p]
 
 -- | The free variables of a declaration: for a function, its own name too

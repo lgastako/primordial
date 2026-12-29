@@ -116,6 +116,7 @@ resolveExpr env = go
         ELet s <$> traverse (resolveDecl env') ds <*> resolveExpr env' body
       EIf s c t e     -> EIf s <$> go c <*> go t <*> go e
       ECase s e alts  -> ECase s <$> go e <*> traverse resolveAlt alts
+      EDo s ss        -> EDo s <$> statements env ss
       ETuple s es     -> ETuple s <$> traverse go es
       EList s es      -> EList s <$> traverse go es
       EAnn s e t      -> EAnn s <$> go e <*> pure t
@@ -124,6 +125,13 @@ resolveExpr env = go
       EOpSeq _ items  -> do
         items' <- traverse (traverse go) items
         resolveOps env (\s n l r -> EOp s n l r) (Just ENeg) exprSpan items'
+    statements env' = \case
+      []                 -> pure []
+      SExpr s e : rest   -> (:) <$> (SExpr s <$> resolveExpr env' e) <*> statements env' rest
+      SBind s p e : rest -> (:) <$> (SBind s <$> resolvePat env' p <*> resolveExpr env' e) <*> statements env' rest
+      SLet s ds : rest   -> do
+        env'' <- withDecls ds env'
+        (:) <$> (SLet s <$> traverse (resolveDecl env'') ds) <*> statements env'' rest
     resolveAlt (CaseAlt s p r) =
       CaseAlt s <$> resolvePat env p <*> resolveRhs env r
 

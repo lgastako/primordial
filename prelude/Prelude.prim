@@ -208,7 +208,7 @@ instance Ord a => Ord [a] where
     o -> o
 
 instance Show Int where
-  show n = showInt n
+  show = showInt
   showArg n = if n < 0 then "(" <> showInt n <> ")" else showInt n
 
 instance Show Char where
@@ -331,10 +331,10 @@ instance Applicative Maybe where
   _ <*> _ = Nothing
 
 instance Monad Maybe where
-  m >>= f = andThen m f
+  (>>=) = andThen
 
 instance Functor (Result e) where
-  map f r = mapOk f r
+  map = mapOk
 
 instance Pointed (Result e) where
   pure x = Ok x
@@ -345,7 +345,7 @@ instance Applicative (Result e) where
   Ok f <*> r = mapOk f r
 
 instance Monad (Result e) where
-  r >>= f = bindResult r f
+  (>>=) = bindResult
 
 mapMaybe : (a -> Maybe b) -> [a] -> [b]
 mapMaybe _ [] = []
@@ -480,7 +480,7 @@ mapFold : (b -> c) -> Fold a b -> Fold a c
 mapFold f (Fold step r) = Fold (\x -> mapFold f (step x)) (f r)
 
 instance Functor (Fold a) where
-  map f fold = mapFold f fold
+  map = mapFold
 
 -- Change the values before they are folded.
 mapFoldInput : (a -> c) -> Fold c b -> Fold a b
@@ -626,7 +626,7 @@ mapEff : (a -> b) -> Eff r a -> Eff r b
 mapEff f m = bindEff m (\a -> Done (f a))
 
 instance Functor (Eff r) where
-  map f m = mapEff f m
+  map = mapEff
 
 instance Pointed (Eff r) where
   pure x = Done x
@@ -635,7 +635,7 @@ instance Applicative (Eff r) where
   mf <*> m = bindEff mf (\f -> mapEff f m)
 
 instance Monad (Eff r) where
-  m >>= f = bindEff m f
+  (>>=) = bindEff
 
 wireField : String -> Wire -> Maybe Wire
 wireField k (WObj kvs) = lookup k kvs
@@ -775,7 +775,7 @@ mapTask : (a -> b) -> Task a -> Task b
 mapTask f (Task i decode) = Task i (\w -> f (decode w))
 
 instance Functor Task where
-  map f task = mapTask f task
+  map = mapTask
 
 taskId : Task a -> String
 taskId (Task i _) = i
@@ -842,7 +842,7 @@ mapStream f (Next x rest) = Next (f x) (mapStream f rest)
 mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
 
 instance Functor (Stream r e) where
-  map f stream = mapStream f stream
+  map = mapStream
 
 -- Fold a stream to its end, waiting for nothing else meanwhile. A program that has
 -- more to wait for takes the stream apart itself and uses stepFold. Like awaitAny,

@@ -460,6 +460,7 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
                       in ELet s <$> traverse (local' vars') ds' <*> expr vars' b
       EIf s c t e  -> EIf s <$> go c <*> go t <*> go e
       ECase s e as -> ECase s <$> go e <*> traverse alternative as
+      EDo s ss     -> EDo s <$> statements vars ss
       ETuple s es  -> ETuple s <$> traverse go es
       EList s es   -> EList s <$> traverse go es
       EAnn s e t   -> EAnn s <$> go e <*> type' t
@@ -471,6 +472,12 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
         variable s n
           | n `Set.member` vars = pure n
           | otherwise           = value s n
+        statements vs = \case
+          []                 -> pure []
+          SExpr s e : rest   -> (:) <$> (SExpr s <$> expr vs e) <*> statements vs rest
+          SBind s p e : rest -> (:) <$> (flip (SBind s) <$> expr vs e <*> pat p) <*> statements (bindPats [p] vs) rest
+          SLet s ds' : rest  -> let vs' = bindDecls ds' vs
+                                in (:) <$> (SLet s <$> traverse (local' vs') ds') <*> statements vs' rest
         alternative (CaseAlt s p r) = CaseAlt s <$> pat p <*> rhs (bindPats [p] vars) r
 
     pat :: Pat -> Resolved Pat
