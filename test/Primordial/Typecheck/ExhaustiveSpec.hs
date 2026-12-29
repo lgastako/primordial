@@ -113,6 +113,15 @@ spec_exhaustive = do
     it "reports a refutable lambda pattern" $
       messagesOf (maybeT <> "f = \\(Just x) -> x\n") `shouldBe`
         ["non-exhaustive patterns in lambda: not matched: Nothing"]
+    it "reports a refutable pattern before <- in a do block, at the pattern" $
+      case programOf (maybeT <> "f m = do\n  (x, Just y) <- m\n  g x y\n") of
+        Left err -> err `shouldBe` ""
+        Right m  -> renderExhaustiveErrors "t.prim" (checkExhaustive (Name "otherwise") m) `shouldBe`
+          "t.prim:3:3: error:\n  non-exhaustive patterns in a '<-' of a do block: not matched: (_, Nothing)\n\
+          \  (give the result a name, and use 'case' to tell its forms apart)\n"
+    it "reports a lambda in a do block as one" $
+      messagesOf (maybeT <> "f m = do\n  x <- m\n  g (\\(Just y) -> y)\n") `shouldBe`
+        ["non-exhaustive patterns in lambda: not matched: Nothing"]
     it "reports guards that can fall through" $
       messagesOf "f n\n  | n < 0 = 1\n" `shouldBe`
         [ "non-exhaustive patterns in 'f': not matched: _\n"

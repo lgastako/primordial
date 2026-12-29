@@ -66,6 +66,7 @@ module Primordial.Syntax.AST
   , declParts
   , desugarDo
   , exprParts
+  , isBindLambda
   ) where
 
 import Primordial.Prelude
@@ -431,14 +432,22 @@ stmtParts d f = \case
   SExpr s e   -> SExpr s <$> f e
 
 -- | @do@ without the sugar, given what sequences two parts: @e; rest@ is @e >>= \_ -> rest@,
--- @p <- e; rest@ is @e >>= \p -> rest@ and @let ds; rest@ is @let ds in rest@.
+-- @p <- e; rest@ is @e >>= \p -> rest@ and @let ds; rest@ is @let ds in rest@. The function
+-- for a @<-@ has the span of its pattern, which 'isBindLambda' recognises.
 desugarDo :: (Span -> Expr -> Expr -> Expr) -> [Stmt] -> Expr
 desugarDo bind = \case
   [SExpr _ e]        -> e
   SExpr s e : rest   -> bind s e (ELam s [PWild s] (desugarDo bind rest))
-  SBind s p e : rest -> bind s e (ELam s [p] (desugarDo bind rest))
+  SBind s p e : rest -> bind s e (ELam (patSpan p) [p] (desugarDo bind rest))
   SLet s ds : rest   -> ELet s ds (desugarDo bind rest)
   []                 -> panic "Primordial.Syntax.AST: a do block without a result"
+
+-- | Whether a function with this span and these patterns was made of a @<-@ in a @do@
+-- block. One that was written as such begins with its backslash, before the pattern.
+isBindLambda :: Span -> [Pat] -> Bool
+isBindLambda s = \case
+  [p] -> patSpan p == s
+  _   -> False
 
 -- | The outermost declarations and expressions inside a declaration.
 declParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Decl -> f Decl

@@ -199,7 +199,7 @@ spec_classes = do
         `rejected` "t:5:5: error:\n  the effect Console is not allowed here"
       [ "f : Maybe Int -> Result String Int -> Maybe Int", "f m r = do", "  x <- m", "  y <- r", "  pure (x + y)" ] `rejected` "t:4:8: error:\n  type mismatch"
     it "needs patterns that always match" $
-      [ "f = do", "  Just x <- Just (Just 1)", "  Just x", "main = show f" ] `rejected` "non-exhaustive"
+      [ "f = do", "  Just x <- Just (Just 1)", "  Just x", "main = show f" ] `rejected` "t:2:3: error:\n  non-exhaustive patterns in a '<-' of a do block: not matched: Nothing"
 
   describe "deriving" $ do
     let shape = [ "data Shape a = Circle a | Rect Int (Shape a) | Empty | a :+ Int deriving (Eq, Ord, Show)" ]

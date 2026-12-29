@@ -526,7 +526,8 @@ files, and `examples/chat.prim` is the chat bot.
 - **`do` is a node of its own (`EDo`)**, for every monad. The type checker infers it as a whole (`inferDo`): all statements
   share one `m`, which comes from the expected type if there is one, so that a statement that doesn't fit is reported by
   itself. `Elaborate` then makes applications of the prelude's `>>=` of it (`desugarDo`), so later passes never see it.
-  A refutable pattern in a bind is a non-exhaustive lambda, so the exhaustiveness check rejects it. A statement may
+  A refutable pattern in a bind becomes a non-exhaustive lambda, so the exhaustiveness check rejects it; it knows such a
+  lambda by its span, which is that of the pattern (`isBindLambda`), and says that it was a `<-`. A statement may
   throw away a result that isn't `()`.
 
 ### Modules

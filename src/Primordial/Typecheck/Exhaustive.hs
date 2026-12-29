@@ -228,7 +228,9 @@ checkExpr env = go
       ERecord _ _ fs -> concatMap (foldMap go) fs
       EField _ e _ _ -> go e
       EUpdate _ e fs _ -> go e <> concatMap (foldMap go) fs
-      ELam sp ps b  -> checkMatch env sp "lambda" (length ps) [ps] False <> go b
+      ELam sp ps b
+        | isBindLambda sp ps -> map ofBind (checkMatch env sp "a '<-' of a do block" 1 [ps] False) <> go b
+        | otherwise          -> checkMatch env sp "lambda" (length ps) [ps] False <> go b
       ELet _ ds b   -> concatMap (checkDecl env) ds <> go b
       EIf _ c t e   -> go c <> go t <> go e
       ECase sp e as ->
@@ -244,3 +246,5 @@ checkExpr env = go
       ENeg _ e      -> go e
       EOp _ _ l r   -> go l <> go r
       EOpSeq _ _    -> []
+    ofBind (ExhaustiveError sp msg) = ExhaustiveError sp $
+      msg <> "\n  (give the result a name, and use 'case' to tell its forms apart)"
