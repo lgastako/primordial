@@ -266,7 +266,7 @@ streaming script replies = T.unlines
 
 spec_chat_streaming :: Spec
 spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
-  it "shows the thinking, then the text, and keeps only the text" $ do
+  it "shows the thinking, then the text below it, and keeps both on the screen" $ do
     src <- chatSource
     -- the status line is empty when the reply is complete
     r <- runProgram src $ streaming
@@ -277,8 +277,8 @@ spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
         end = lastDef "" frames
     showing "(thinking) hmm" `shouldSatisfy` any (T.isInfixOf " thinking... 3 characters (Esc cancels)")
     showing "bot: Hel\n" `shouldSatisfy` any (T.isInfixOf " writing... 3 characters (Esc cancels)")
-    showing "bot: Hel" `shouldSatisfy` all (not . T.isInfixOf "(thinking)")
-    end `shouldSatisfy` T.isInfixOf "bot: Hello\n"
+    showing "bot: Hel" `shouldSatisfy` all (T.isInfixOf "(thinking) hmm\n\nbot: ")
+    end `shouldSatisfy` T.isInfixOf "(thinking) hmm\n\nbot: Hello\n"
     end `shouldSatisfy` (not . T.isInfixOf "characters")
   it "cancels a reply that is half written, and gives the question back" $ do
     src <- chatSource

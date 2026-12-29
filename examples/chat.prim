@@ -30,8 +30,8 @@ data Job
 -- What the model has been asked for: an answer, or a change to the bot.
 data Purpose = AnAnswer | AChange Change
 
--- What has arrived of a reply: what the model thought, which is only shown until
--- it starts to write, and what it wrote, each with its length.
+-- What has arrived of a reply: what the model thought and what it wrote, each
+-- with its length.
 data Draft = Draft (String, Int) (String, Int)
 
 -- A change to the bot in the making: the endpoints for it (the bot itself and
@@ -46,9 +46,13 @@ data Ends = Ends Resolver Handle Handle
 -- one takes over again if this one fails.
 data Stage = Settled | OnTrial Handle
 
+-- A message of the conversation, and what the model thought before it wrote it.
+-- That is only for the screen: the model doesn't get it back.
+data Turn = Turn String Message
+
 -- Everything the bot knows: its endpoints, the conversation, the text being
 -- typed, a line of status, the task waiting for the next key, and the above.
-data Chat = Chat Ends [Message] String String (Task Msg) Job Stage
+data Chat = Chat Ends [Turn] String String (Task Msg) Job Stage
 
 withInput : String -> Chat -> Chat
 withInput input (Chat ends history _ status keys job stage) = Chat ends history input status keys job stage
@@ -56,7 +60,7 @@ withInput input (Chat ends history _ status keys job stage) = Chat ends history 
 withStatus : String -> Chat -> Chat
 withStatus status (Chat ends history input _ keys job stage) = Chat ends history input status keys job stage
 
-withHistory : [Message] -> Chat -> Chat
+withHistory : [Turn] -> Chat -> Chat
 withHistory history (Chat ends _ input status keys job stage) = Chat ends history input status keys job stage
 
 withKeys : Task Msg -> Chat -> Chat
@@ -107,17 +111,27 @@ showFatal tui message = do
   pure ()
 
 -- What a new version is given: the conversation and the task that is waiting
--- for a key. The two functions belong together; change both or neither.
+-- for a key. This and readState belong together; change both or neither.
 showState : Chat -> Wire
 showState (Chat _ history _ _ keys _ _) =
-  WObj [("history", WList (map encodeMessage history)), ("keys", taskToWire keys)]
+  WObj [("history", WList (map showTurn history)), ("keys", taskToWire keys)]
 
-readState : Wire -> Maybe ([Message], Task Msg)
+showTurn : Turn -> Wire
+showTurn (Turn thought message) = case encodeMessage message of
+  WObj fields -> WObj (("thinking", WStr thought) :: fields)
+  other -> other
+
+readState : Wire -> Maybe ([Turn], Task Msg)
 readState state = case (wireField "history" state, wireField "keys" state) of
   (Just (WList messages), Just keys) -> case taskFromWire (\w -> Ev (decodeEvent w)) keys of
-    Just task -> Just (mapMaybe readMessage messages, task)
+    Just task -> Just (mapMaybe readTurn messages, task)
     Nothing -> Nothing
   _ -> Nothing
+
+readTurn : Wire -> Maybe Turn
+readTurn w = case readMessage w of
+  Nothing -> Nothing
+  Just message -> Just (Turn (fromMaybe "" (wireField "thinking" w `andThen` wireString)) message)
 
 readMessage : Wire -> Maybe Message
 readMessage w = case (wireField "role" w, wireField "content" w) of
@@ -262,8 +276,8 @@ versionNumber (Version number _ _ _) = showInt number
 ask : Chat -> String -> Eff ()
 ask chat input = case chat of
   Chat ends history _ status keys job stage -> do
-    let asked = history ++ [Message User input]
-    request (Chat ends asked "" "" keys job stage) AnAnswer asked
+    let asked = history ++ [Turn "" (Message User input)]
+    request (Chat ends asked "" "" keys job stage) AnAnswer (map (\(Turn _ message) -> message) asked)
 
 -- Have the model reply to a conversation.
 request : Chat -> Purpose -> [Message] -> Eff ()
@@ -283,7 +297,7 @@ readOn chat purpose draft stream = case stream of
     AnAnswer -> loop (withStatus ("error: " <> e) chat)
     AChange change -> loop (abandon ("error: " <> e) change chat)
   End -> case (purpose, foldResult draft) of
-    (AnAnswer, Draft _ (text, _)) -> gotAnswer chat text
+    (AnAnswer, Draft (thought, _) (text, _)) -> gotAnswer chat thought text
     (AChange change, Draft _ (text, _)) -> gotProposal chat change text
 
 -- Collects a reply and measures it, in one pass.
@@ -309,16 +323,16 @@ progress purpose (Draft (_, n) (_, m)) = doing <> "... " <> count <> "(Esc cance
 
 -- An answer arrived for the conversation as it stands (history already ends
 -- with the question).
-gotAnswer : Chat -> String -> Eff ()
-gotAnswer chat text = case chat of
-  Chat _ history _ _ _ _ _ -> loop (withStatus "" (withHistory (history ++ [Message Assistant text]) chat))
+gotAnswer : Chat -> String -> String -> Eff ()
+gotAnswer chat thought text = case chat of
+  Chat _ history _ _ _ _ _ -> loop (withStatus "" (withHistory (history ++ [Turn thought (Message Assistant text)]) chat))
 
-dropLastMessage : [Message] -> [Message]
+dropLastMessage : [Turn] -> [Turn]
 dropLastMessage ms = reverse (drop 1 (reverse ms))
 
-lastQuestion : [Message] -> String
+lastQuestion : [Turn] -> String
 lastQuestion ms = case reverse ms of
-  Message _ text :: _ -> text
+  Turn _ (Message _ text) :: _ -> text
   [] -> ""
 
 -- Changing
@@ -400,8 +414,8 @@ guide = intercalate "\n"
   , "  zip, replicate, any, all, elem, lookup, fromMaybe, mapMaybe, not, stringLength, splitLines, div, mod;"
   , "  `intercalate : String -> [String] -> String` joins strings with a separator;"
   , "  `splitOn : Char -> [Char] -> [[Char]]` splits a list of characters."
-  , "- The screen is drawn from `data Widget = Lines [String] | Input String String | Rule | Status String | Column [Widget]`."
-  , "  There is no colour or other styling."
+  , "- The screen is drawn from `data Widget = Lines [String] | StyledLines [(Style, String)] | Input String String | Rule | Status String | Column [Widget]`."
+  , "  `data Style = Plain | Dim`; there is no colour or other styling."
   , "- A reply of the language model arrives as a `Stream LlmError Piece`: `data Piece = Thinking String | Writing String`,"
   , "  `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))`."
   , "- A `Fold a b` takes in values of type a one at a time (`stepFold : Fold a b -> a -> Fold a b`) and has a result"
@@ -493,29 +507,30 @@ dropLast s = pack (reverse (drop 1 (reverse (unpack s))))
 
 -- The screen
 
-screen : [String] -> String -> String -> Widget
-screen lines input status = Column [Lines lines, Rule, Status status, Input "> " input]
+screen : [(Style, String)] -> String -> String -> Widget
+screen lines input status = Column [StyledLines lines, Rule, Status status, Input "> " input]
 
 -- The conversation and what is being written, or the versions while one is
 -- being chosen.
-shownLines : [Message] -> Job -> [String]
+shownLines : [Turn] -> Job -> [(Style, String)]
 shownLines history job = case job of
-  Choosing _ versions -> map showVersion versions
-  Replying _ draft _ -> concatMap showMessage history ++ showDraft (foldResult draft)
-  _ -> concatMap showMessage history
+  Choosing _ versions -> map (\v -> (Plain, showVersion v)) versions
+  Replying _ draft _ -> concatMap turnLines history ++ showDraft (foldResult draft)
+  _ -> concatMap turnLines history
 
 -- Nothing is shown before the first piece.
-showDraft : Draft -> [String]
-showDraft (Draft (thought, n) (text, m))
-  | m > 0 = showMessage (Message Assistant text)
-  | n > 0 = ["(thinking) " <> thought, ""]
-  | otherwise = []
+showDraft : Draft -> [(Style, String)]
+showDraft (Draft (thought, _) (text, m)) =
+  if m > 0 then turnLines (Turn thought (Message Assistant text)) else thoughtLines thought
 
 showVersion : Version -> String
 showVersion (Version number _ when note) = showInt number <> ". " <> when <> "  " <> note
 
-showMessage : Message -> [String]
-showMessage (Message role text) = [speaker role <> text, ""]
+turnLines : Turn -> [(Style, String)]
+turnLines (Turn thought (Message role text)) = thoughtLines thought ++ [(Plain, speaker role <> text), (Plain, "")]
+
+thoughtLines : String -> [(Style, String)]
+thoughtLines thought = if thought == "" then [] else [(Dim, "(thinking) " <> thought), (Plain, "")]
 
 speaker : Role -> String
 speaker System = "system: "

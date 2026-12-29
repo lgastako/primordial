@@ -3,7 +3,8 @@
 // implementations share it.
 //
 // Widgets (mirroring the prelude's Widget type, as the program sends them):
-//   { type: 'lines', lines: [String] }     a pane showing the tail of its lines
+//   { type: 'lines', lines: [Line] }       a pane showing the tail of its lines; a
+//                                          line is a String or { text, style: 'dim' }
 //   { type: 'input', prompt, text }        one line, with the cursor at the end
 //   { type: 'rule' }                       a horizontal line
 //   { type: 'status', text }               one highlighted line
@@ -62,10 +63,14 @@ export function layout(widget, width, height) {
   const draw = (w, h) => {
     switch (w.type) {
       case 'lines': {
-        const visual = (w.lines ?? []).flatMap((l) => String(l).split('\n').flatMap((p) => wrap(p, width)));
+        const visual = (w.lines ?? []).flatMap((l) => {
+          const { text, style } = typeof l === 'object' && l !== null ? l : { text: l };
+          return String(text).split('\n').flatMap((p) => wrap(p, width))
+            .map((piece) => ({ piece, style: style === 'dim' ? 'dim' : '' }));
+        });
         const shown = visual.slice(Math.max(0, visual.length - h));
         for (let i = 0; i < h - shown.length; i++) emit('');
-        shown.forEach((l) => emit(l));
+        shown.forEach(({ piece, style }) => emit(piece, style));
         break;
       }
       case 'input': {

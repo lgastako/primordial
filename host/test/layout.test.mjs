@@ -33,6 +33,11 @@ test('anchors the history at the bottom and drops the oldest lines', () => {
   assert.equal(out[5], '>');
 });
 
+test('a line can be dim, on every row it takes, and nothing else', () => {
+  const { rows } = layout({ type: 'lines', lines: ['a', { text: 'bcd\ne', style: 'dim' }, { text: 'f', style: 'inverse' }] }, 2, 5);
+  assert.deepEqual(rows.map((r) => [r.text.trim(), r.style]), [['a', ''], ['bc', 'dim'], ['d', 'dim'], ['e', 'dim'], ['f', '']]);
+});
+
 test('splits embedded newlines and wraps them', () => {
   const out = plain(layout(chat(['ab\ncdefgh'], ''), 4, 7));
   assert.deepEqual(out.slice(0, 4), ['', 'ab', 'cdef', 'gh']);

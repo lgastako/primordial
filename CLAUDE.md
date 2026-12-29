@@ -706,8 +706,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - **A stream belongs to the version of the program that opened it** (its token is in that
   version's grants) and can't be handed over in a swap. It goes on arriving during a trial;
   confirming stops it, and after a rollback the old version reads on.
-- **Terminals** (`host/tui/`): the program sends a widget tree (`Lines`, `Input`,
-  `Rule`, `Status`, `Column`) and reads events (`Key`, `Resize`, `Closed`).
+- **Terminals** (`host/tui/`): the program sends a widget tree (`Lines`,
+  `StyledLines` (plain or dim), `Input`, `Rule`, `Status`, `Column`) and reads events (`Key`, `Resize`, `Closed`).
   `layout.mjs` is the device-independent part; `headless.mjs` records frames and plays
   a script (tests, no terminal); `ansi.mjs` drives a real terminal directly with
   escape sequences (raw mode, alternate screen, diffing renderer, `keys.mjs` input
@@ -808,8 +808,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   **When the language changes, update `guide`.**
 - The new version stays on trial until the next message is sent, which is what makes
   `/undo` and recovery from a crash work. `/versions` goes back further.
-- Thinking is shown while it arrives and then dropped: it is not kept in the conversation or
-  sent back to the model. A reply that fails is dropped as a whole.
+- Thinking stays on the screen, dim, above the answer it led to (`Turn`), and is handed over in a
+  swap, but it is never sent back to the model. A reply that fails is dropped as a whole.
 - `gpt-oss` (20B) manages small changes in about 20 seconds; `qwen3-vl:4b-instruct` failed
   the simplest one tried. The bindings set Ollama's `num_ctx`, because its default
   context silently cuts off the source, and `num_predict`, because the small model can repeat

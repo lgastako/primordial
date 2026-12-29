@@ -85,6 +85,9 @@ test('a reply is shown while it arrives, and Escape stops it', async (t) => {
   await page.until('thinking... 3 characters');
   await page.until('bot: Hel');
   await page.until('writing... 3 characters');
+  const dim = '[...document.querySelectorAll(".row.dim")].map((row) => row.textContent).join("")';
+  assert.match(await page.evaluate(dim), /\(thinking\) hmm/);
+  assert.doesNotMatch(await page.evaluate(dim), /bot:/);
   await page.key('Escape');
   await page.until('cancelled');
 });

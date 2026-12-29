@@ -36,14 +36,22 @@ chat = chatWith identity Nothing []
 -- | The same, after an edit to the source, with a directory to keep versions in
 -- and more arguments for the host.
 chatWith :: (Text -> Text) -> Maybe FilePath -> [[Char]] -> [Text] -> [Text] -> [Text] -> IO Text
-chatWith edit versions args script answers replies = do
+chatWith edit versions args script answers replies =
+  chatJson edit versions args script answers (map quoted replies)
+
+-- | The same as 'chat', with the replies in JSON, so that they can be in pieces.
+chatReplying :: [Text] -> [Text] -> [Text] -> IO Text
+chatReplying = chatJson identity Nothing []
+
+chatJson :: (Text -> Text) -> Maybe FilePath -> [[Char]] -> [Text] -> [Text] -> [Text] -> IO Text
+chatJson edit versions args script answers replies = do
   src   <- edit . decodeUtf8 <$> BS.readFile "examples/chat.prim"
   build <- takeDirectory . takeDirectory <$> getExecutablePath
   r <- runProgramWith args src $ T.unlines
     [ "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"width\": 110, \"height\": 40,"
     , "  \"printFrames\": \"all\", \"script\": [" <> T.intercalate "," script <> "],"
     , "  \"answers\": [" <> T.intercalate "," (map quoted answers) <> "] },"
-    , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> T.intercalate "," (map quoted replies) <> "] },"
+    , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> T.intercalate "," replies <> "] },"
     , "  \"Self\": { \"interface\": \"self\", \"approve\": \"Terminal\"" <> kept <> " },"
     , "  \"Compiler\": { \"interface\": \"compiler\", \"command\": [" <> show (build </> "primordial" </> "primordial") <> "] } }" ]
   pure (either ("FAILED: " <>) identity r)
@@ -98,6 +106,10 @@ spec_chat_change = describe "the chat bot changing itself" $ do
     shows' end "bot: Hello!"
     shows' end "john: more"
     shows' end "bot: Of course."
+  it "keeps what the model thought on the screen, too" $ do
+    out <- chatReplying (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
+      [ "[{\"thinking\": \"hmm\"}, \"Hello!\"]", quoted (relabel "john: ") ]
+    shows' (lastFrame out) "john: hi\n\n(thinking) hmm\n\nbot: Hello!"
   it "can change itself again afterwards" $ do
     out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "john: hi" <> say "/change call me jo" "jo: hi" <> [ key "Ctrl-C" ]) (yes <> yes)
       [ "Hello!", relabel "john: ", relabel "jo: " ]

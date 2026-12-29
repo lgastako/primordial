@@ -504,10 +504,13 @@ decodePiece w = case (wireField "thinking" w, wireField "text" w) of
 
 data Widget
   = Lines [String]
+  | StyledLines [(Style, String)]
   | Input String String
   | Rule
   | Status String
   | Column [Widget]
+
+data Style = Plain | Dim
 
 data Event
   = Key String
@@ -516,11 +519,16 @@ data Event
 
 encodeWidget : Widget -> Wire
 encodeWidget (Lines ls) = WObj [("type", WStr "lines"), ("lines", WList (map WStr ls))]
+encodeWidget (StyledLines ls) = WObj [("type", WStr "lines"), ("lines", WList (map encodeLine ls))]
 encodeWidget (Input prompt text) =
   WObj [("type", WStr "input"), ("prompt", WStr prompt), ("text", WStr text)]
 encodeWidget Rule = WObj [("type", WStr "rule")]
 encodeWidget (Status text) = WObj [("type", WStr "status"), ("text", WStr text)]
 encodeWidget (Column ws) = WObj [("type", WStr "column"), ("children", WList (map encodeWidget ws))]
+
+encodeLine : (Style, String) -> Wire
+encodeLine (Plain, text) = WStr text
+encodeLine (Dim, text) = WObj [("text", WStr text), ("style", WStr "dim")]
 
 tuiDraw : Handle -> Widget -> Eff ()
 tuiDraw (Handle token) widget = do
