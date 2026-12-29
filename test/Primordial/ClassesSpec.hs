@@ -129,6 +129,10 @@ spec_classes = do
       [ "class C a where", "  c : a -> Int", "type I = Int", "instance C I where", "  c _ = 1" ] `rejected` "can't be for a type synonym"
       [ "data T = T deriving (Eq)", "instance Eq T where", "  _ == _ = True" ] `rejected` "there is already an instance of 'Eq' for the type 'T'"
 
+  it "shows every Int, also the smallest one" $
+    [ "main = show [0, 7, -1, -9, -10, -11, -100, -305, 9223372036854775807, -9223372036854775807, -9223372036854775808]" ] `gives`
+      "[0, 7, -1, -9, -10, -11, -100, -305, 9223372036854775807, -9223372036854775807, -9223372036854775808]"
+
   describe "a class of type constructors" $ do
     it "has instances for those that lack an argument" $ do
       [ "main = show (map (\\n -> n + 1) [1, 2], map not (Just True), map showInt (Ok 1 : Result Char Int))" ] `gives` "([2, 3], Just False, Ok \"1\")"

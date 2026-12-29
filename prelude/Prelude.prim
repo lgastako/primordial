@@ -558,9 +558,16 @@ intercalate sep (x :: xs) = foldl (\acc s -> acc <> sep <> s) x xs
 
 showInt : Int -> String
 showInt n
-  | n < 0 = "-" <> showInt (negate n)
+  | n < 0 = "-" <> showNegative n
   | n < 10 = digit n
   | otherwise = showInt (n `div` 10) <> digit (n `mod` 10)
+
+-- The digits of a negative number. The smallest one can't be negated, so the last digit is
+-- taken off first.
+showNegative : Int -> String
+showNegative n = if n > negate 10 then digit d else showInt (negate ((n + d) `div` 10)) <> digit d
+  where
+    d = (10 - n `mod` 10) `mod` 10
 
 digit : Int -> String
 digit d = primStrFromList [48 + d]
