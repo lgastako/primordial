@@ -82,3 +82,32 @@ test('delivers resize events with the new size', async () => {
   assert.deepEqual(await tui.nextEvent(), { type: 'resize', width: 50, height: 10 });
   tui.close();
 });
+
+test('keys go to whoever has taken the terminal over, and then to the program again', async () => {
+  const t = fakeTerminal();
+  const tui = ansi({}, t);
+  const program = tui.nextEvent();
+  const taken = tui.takeOver();
+  const answer = taken.next();
+  t.stdin.emit('data', '\x19q');
+  assert.deepEqual(await answer, { type: 'key', key: 'Ctrl-Y' });
+  assert.deepEqual(await taken.next(), { type: 'key', key: 'q' });
+  taken.release();
+  t.stdin.emit('data', 'p');
+  assert.deepEqual(await program, { type: 'key', key: 'p' });
+  tui.close();
+});
+
+test('cancelling an answered request leaves a later one alone', async () => {
+  const t = fakeTerminal();
+  const tui = ansi({}, t);
+  const abort = new AbortController();
+  const first = tui.nextEvent(abort.signal);
+  t.stdin.emit('data', 'a');
+  await first;
+  const second = tui.nextEvent();
+  abort.abort();
+  t.stdin.emit('data', 'b');
+  assert.deepEqual(await second, { type: 'key', key: 'b' });
+  tui.close();
+});

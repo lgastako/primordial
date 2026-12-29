@@ -8,6 +8,11 @@ and this project adheres to the
 
 ## Unreleased
 
+- The chat bot can rewrite itself: `/change <what you want>`, and `/undo`.
+- The kernel shows the diff and asks for approval before a new version runs. A
+  `self` binding has to say on which terminal, or that nobody is asked (`approve`).
+- Text drawn on a terminal can no longer contain control characters.
+- Ollama bindings accept `options`, such as `num_ctx`.
 - Hot swap: a program can compile a new version of itself (`compileSource`) and be
   replaced by it (`selfSwap`), handing over its state. The old version carries on if
   the new one fails before `selfConfirm`. See `examples/swap.prim`.

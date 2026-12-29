@@ -6,8 +6,9 @@ import { layout, plain } from './layout.mjs';
 
 // A script is a list of key names ("a", "Enter"), {text: "hello"} for a run
 // of ordinary characters, {wait: 20} to pause that many milliseconds before
-// the next event (so that background requests can finish), or complete
-// event objects.
+// the next event (so that background requests can finish), {until: "text"} to
+// wait for the screen to show something, or complete event objects. What is typed while the kernel has the terminal (see
+// takeOver) is scripted separately, in the binding's `answers`.
 export function scriptEvents(script = []) {
   return script.flatMap((item) => {
     if (typeof item === 'string') return [{ type: 'key', key: item }];
@@ -21,16 +22,35 @@ export function headless(binding, io = {}) {
   const height = binding.height ?? 14;
   const events = scriptEvents(binding.script);
   const frames = [];
-  return {
+  const appears = async (text, signal) => {
+    const deadline = Date.now() + 30000;
+    while (!frames.at(-1)?.join('\n').includes(text)) {
+      if (Date.now() > deadline) throw new Error(`the screen never showed: ${text}`);
+      await pause(5, signal);
+    }
+  };
+  const terminal = {
     frames,
     draw(widget) {
       frames.push(plain(layout(widget, width, height)));
     },
     async nextEvent(signal) {
-      while (events.length && events[0].wait !== undefined) {
-        await pause(events.shift().wait, signal);
+      while (events.length && (events[0].wait ?? events[0].until) !== undefined) {
+        const { wait, until } = events[0];
+        if (until === undefined) await pause(wait, signal);
+        else await appears(until, signal);
+        events.shift();
       }
       return events.length ? events.shift() : { type: 'closed' };
+    },
+    takeOver() {
+      const answers = scriptEvents(binding.answers);
+      return {
+        size: () => ({ width, height }),
+        draw: terminal.draw,
+        next: async () => answers.shift() ?? { type: 'closed' },
+        release() {},
+      };
     },
     close() {
       const out = io.stdout ?? process.stdout;
@@ -38,6 +58,7 @@ export function headless(binding, io = {}) {
       for (const f of shown) out.write(f.join('\n') + '\n' + (shown.length > 1 ? '=====\n' : ''));
     },
   };
+  return terminal;
 }
 
 function pause(ms, signal) {

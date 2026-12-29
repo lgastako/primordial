@@ -29,7 +29,7 @@ bindings :: IO Text
 bindings = do
   build <- takeDirectory . takeDirectory <$> getExecutablePath
   pure $ T.unlines
-    [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\" },"
+    [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
     , "  \"Slow\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 100, \"replies\": [\"the reply\"] },"
     , "  \"Compiler\": { \"interface\": \"compiler\", \"command\": ["
         <> show (build </> "primordial" </> "primordial") <> "] } }" ]

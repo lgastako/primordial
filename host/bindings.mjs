@@ -13,6 +13,7 @@ import { createLlm } from './llm/index.mjs';
 import { createTui } from './tui/index.mjs';
 import { createConsole } from './console.mjs';
 import { createCompiler } from './compiler.mjs';
+import { approve } from './approve.mjs';
 import { matchesName } from './grants.mjs';
 
 export function loadBindings(path) {
@@ -24,8 +25,20 @@ const makers = {
   tui: createTui,
   console: createConsole,
   compiler: createCompiler,
-  self: () => ({}),   // the kernel handles its requests; see kernel.mjs
+  self: createSelf,
 };
+
+// The program itself. The kernel handles its requests (kernel.mjs); all there is
+// here is who has to agree to a new version. That has to be stated, so that
+// doing without is a decision and not an oversight.
+function createSelf(binding) {
+  const { approve } = binding;
+  if (approve !== false && typeof approve !== 'string') {
+    throw new Error('the binding must say who approves changes: '
+      + '"approve" is the name of a terminal endpoint to ask on, or false for nobody');
+  }
+  return { approve };
+}
 
 // Every request comes with the grants of the program version that made it
 // (grants.mjs): a name can only be reached through a resolver that allows it,
@@ -35,10 +48,25 @@ export class Host {
     this.bindings = bindings;
     this.io = io;
     this.endpoints = new Map();
-    this.log = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
+    this.write = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
+    this.held = [];
     this.tasks = new Map();
     this.artifacts = new Map();   // compiled programs, by hash
     this.trial = null;
+  }
+
+  // Messages for whoever runs the host. They would garble a terminal that a
+  // program is drawing on, so they wait until it is closed.
+  log(msg) {
+    const drawing = [...this.endpoints.keys()].some((n) => this.bindings[n].interface === 'tui');
+    if (drawing) this.held.push(msg);
+    else this.write(msg);
+  }
+
+  // Whether the new version may replace the old one, for a "self" endpoint.
+  async approves(name, before, after) {
+    const { approve: terminal } = this.endpoint(name, 'self');
+    return terminal === false || approve(this.endpoint(terminal, 'tui'), before, after);
   }
 
   // Tasks: a request started in the background. The program spawns one,
@@ -175,5 +203,6 @@ export class Host {
     for (const ep of this.endpoints.values()) {
       if (ep.close) await ep.close();
     }
+    for (const msg of this.held.splice(0)) this.write(msg);
   }
 }

@@ -4,6 +4,9 @@
     "interface": "llm",
     "provider": "ollama",
     "baseUrl": "http://localhost:11434",
-      "model": "gpt-oss:latest"
-  }
+    "model": "gpt-oss:latest",
+    "options": { "num_ctx": 32768 }
+  },
+  "Self": { "interface": "self", "approve": "Terminal" },
+  "Compiler": { "interface": "compiler" }
 }

@@ -21,10 +21,22 @@ export function ansi(binding, io = {}) {
   let previous = [];
   let closed = false;
   let waiting = false;
+  let taken = null;   // { queue, waiter } while the kernel has the terminal
 
   const size = () => ({ width: out.columns || 80, height: out.rows || 24 });
 
   const push = (event) => {
+    if (taken) {
+      if (taken.waiter) {
+        const w = taken.waiter;
+        taken.waiter = null;
+        w(event);
+      } else {
+        taken.queue.push(event);
+      }
+      // The program needs to know the new size too, later.
+      if (event.type !== 'resize') return;
+    }
     if (waiter) {
       const w = waiter;
       waiter = null;
@@ -46,7 +58,7 @@ export function ansi(binding, io = {}) {
     for (const event of parser.feed(chunk)) {
       // Ctrl-C always works, even while the program is busy and not reading
       // events (a stuck request, say).
-      if (event.key === 'Ctrl-C' && !waiting) {
+      if (event.key === 'Ctrl-C' && !waiting && !taken) {
         restore();
         process.exit(130);
       }
@@ -62,7 +74,7 @@ export function ansi(binding, io = {}) {
   out.write(`${ESC}[?1049h${ESC}[?2004h${ESC}[2J`);
   process.on('exit', restore);
 
-  return {
+  const terminal = {
     draw(widget) {
       const { width, height } = size();
       const { rows, cursor } = layout(widget, width, height);
@@ -94,8 +106,22 @@ export function ansi(binding, io = {}) {
         }, { once: true });
       });
     },
+    // Take the terminal away from the program for a while: it gets no keys
+    // until the release, and must not be drawing.
+    takeOver() {
+      taken = { queue: [], waiter: null };
+      return {
+        size,
+        draw: terminal.draw,
+        next: () => (taken.queue.length
+          ? Promise.resolve(taken.queue.shift())
+          : new Promise((resolve) => { taken.waiter = resolve; })),
+        release() { taken = null; },
+      };
+    },
     close() {
       restore();
     },
   };
+  return terminal;
 }

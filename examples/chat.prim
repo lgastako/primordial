@@ -1,58 +1,148 @@
--- A chat bot. The screen is a history pane over an input line. It talks to a
--- language model only through the endpoint named "Chat", and draws only
--- through the endpoint named "Terminal"; which model and which terminal
--- those are is decided by the bindings file, not here.
+-- A chat bot that can rewrite itself. The screen is a history pane over an
+-- input line. It talks to a language model only through the endpoint named
+-- "Chat", and draws only through the endpoint named "Terminal"; which model
+-- and which terminal those are is decided by the bindings file, not here.
 --
 -- The bot waits for the keyboard and for the model at the same time, so you
--- can keep typing while it thinks, and Escape cancels a reply in flight.
+-- can keep typing while it thinks, and Escape cancels what it is doing.
+--
+-- "/change <what you want>" has the model edit this source. The bot compiles
+-- the result, lets the model fix what doesn't compile, and is replaced by it,
+-- conversation and all. Who approves that is not up to the bot: the host asks.
+-- "/undo" goes back, until the next message is sent.
 
 -- What the bot can be woken by.
-data Msg = Ev Event | Reply (Result LlmError String)
+data Msg
+  = Ev Event
+  | Answer (Result LlmError String)
+  | Proposal (Result LlmError String)
+  | Built (Result CompileError Artifact)
 
--- Everything the bot knows: the two endpoints, the conversation, the text
--- being typed, a line of status, the task waiting for the next key, and the
--- request in flight (with the conversation as it was when it was sent).
-data Chat = Chat Handle Handle [Message] String String (Task Msg) (Maybe (Task Msg))
+-- What is going on in the background, and the task that will finish it.
+data Job
+  = Idle
+  | Answering (Task Msg)
+  | Writing Change (Task Msg)
+  | Building Change (Task Msg)
+
+-- A change to the bot in the making: the endpoints for it (the bot itself and
+-- the compiler), what was asked for, the source it starts from, the
+-- conversation with the model about it, and how many attempts are left.
+data Change = Change Handle Handle String String [Message] Int
+
+-- The way to other endpoints, the terminal and the model.
+data Ends = Ends Resolver Handle Handle
+
+-- Whether this version has yet to prove itself. While it is on trial, the old
+-- one takes over again if this one fails.
+data Stage = Settled | OnTrial Handle
+
+-- Everything the bot knows: its endpoints, the conversation, the text being
+-- typed, a line of status, the task waiting for the next key, and the above.
+data Chat = Chat Ends [Message] String String (Task Msg) Job Stage
+
+withInput : String -> Chat -> Chat
+withInput input (Chat ends history _ status keys job stage) = Chat ends history input status keys job stage
+
+withStatus : String -> Chat -> Chat
+withStatus status (Chat ends history input _ keys job stage) = Chat ends history input status keys job stage
+
+withHistory : [Message] -> Chat -> Chat
+withHistory history (Chat ends _ input status keys job stage) = Chat ends history input status keys job stage
+
+withKeys : Task Msg -> Chat -> Chat
+withKeys keys (Chat ends history input status _ job stage) = Chat ends history input status keys job stage
+
+withJob : Job -> Chat -> Chat
+withJob job (Chat ends history input status keys _ stage) = Chat ends history input status keys job stage
+
+-- Starting, and taking over from an earlier version
 
 main : Resolver -> Eff ()
 main res = do
+  opened <- openEnds res
+  case opened of
+    Nothing -> pure ()
+    Just ends -> do
+      keys <- nextKey ends
+      loop (Chat ends [] "" "Enter sends, Esc cancels, Ctrl-C quits. /change <what> rewrites me." keys Idle Settled)
+
+resume : Resolver -> Wire -> Eff ()
+resume res state = do
+  opened <- openEnds res
+  self <- resolve res "self" "Self"
+  case self of
+    Err _ -> pure ()
+    Ok me -> case (opened, readState state) of
+      (Just ends, Just (history, keys)) ->
+        loop (Chat ends history "" "I have changed. /undo goes back, until you send a message." keys Idle (OnTrial me))
+      _ -> selfDecline me "it could not take over the conversation"
+
+openEnds : Resolver -> Eff (Maybe Ends)
+openEnds res = do
   terminal <- resolve res "tui" "Terminal"
   model <- resolve res "llm" "Chat"
   case terminal of
-    Err _ -> pure ()
+    Err _ -> pure Nothing
     Ok tui -> case model of
-      Err (ResolveError e) -> showFatal tui ("cannot reach the model: " <> e)
-      Ok llm -> do
-        keys <- nextKey tui
-        loop (Chat tui llm [] "" "Type a message and press Enter. Esc cancels a reply. Ctrl-C quits." keys Nothing)
+      Ok llm -> pure (Just (Ends res tui llm))
+      Err (ResolveError e) -> do
+        showFatal tui ("cannot reach the model: " <> e)
+        pure Nothing
 
 -- With no model there is nothing to do but say so, until a key is pressed.
 showFatal : Handle -> String -> Eff ()
 showFatal tui message = do
-  tuiDraw tui (screen [] "" message)
+  tuiDraw tui (Column [Lines [], Status message])
   _ <- tuiNextEvent tui
   pure ()
 
-nextKey : Handle -> Eff (Task Msg)
-nextKey tui = do
+-- What a new version is given: the conversation and the task that is waiting
+-- for a key. The two functions belong together; change both or neither.
+showState : Chat -> Wire
+showState (Chat _ history _ _ keys _ _) =
+  WObj [("history", WList (map encodeMessage history)), ("keys", taskToWire keys)]
+
+readState : Wire -> Maybe ([Message], Task Msg)
+readState state = case (wireField "history" state, wireField "keys" state) of
+  (Just (WList messages), Just keys) -> case taskFromWire (\w -> Ev (decodeEvent w)) keys of
+    Just task -> Just (mapMaybe readMessage messages, task)
+    Nothing -> Nothing
+  _ -> Nothing
+
+readMessage : Wire -> Maybe Message
+readMessage w = case (wireField "role" w, wireField "content" w) of
+  (Just (WStr "user"), Just (WStr text)) -> Just (Message User text)
+  (Just (WStr "assistant"), Just (WStr text)) -> Just (Message Assistant text)
+  (Just (WStr "system"), Just (WStr text)) -> Just (Message System text)
+  _ -> Nothing
+
+-- The event loop
+
+nextKey : Ends -> Eff (Task Msg)
+nextKey (Ends _ tui _) = do
   t <- tuiNextEventTask tui
   pure (mapTask Ev t)
 
--- One turn of the event loop: draw, wait for a key or a reply, react.
+-- One turn: draw, wait for a key or for the job to finish, react.
 loop : Chat -> Eff ()
-loop (Chat tui llm history input status keys pending) = do
-  tuiDraw tui (screen history input status)
-  woken <- awaitAny (keys :: pendingTasks pending)
-  case woken of
-    Nothing -> pure ()
-    Just (Reply result) -> gotReply (Chat tui llm history input status keys Nothing) result
-    Just (Ev event) -> do
-      keys2 <- nextKey tui
-      onEvent (Chat tui llm history input status keys2 pending) event
+loop chat = case chat of
+  Chat ends history input status keys job _ -> case ends of
+    Ends _ tui _ -> do
+      tuiDraw tui (screen history input status)
+      woken <- awaitAny (keys :: jobTasks job)
+      case woken of
+        Nothing -> stop chat
+        Just (Ev event) -> do
+          keys2 <- nextKey ends
+          onEvent (withKeys keys2 chat) event
+        Just done -> onDone (withJob Idle chat) job done
 
-pendingTasks : Maybe (Task Msg) -> [Task Msg]
-pendingTasks Nothing = []
-pendingTasks (Just t) = [t]
+jobTasks : Job -> [Task Msg]
+jobTasks Idle = []
+jobTasks (Answering t) = [t]
+jobTasks (Writing _ t) = [t]
+jobTasks (Building _ t) = [t]
 
 onEvent : Chat -> Event -> Eff ()
 onEvent chat event = case event of
@@ -60,50 +150,91 @@ onEvent chat event = case event of
   Resize _ _ -> loop chat
   Key key -> onKey chat key
 
--- Leave, abandoning any request still in flight.
+onDone : Chat -> Job -> Msg -> Eff ()
+onDone chat job msg = case (job, msg) of
+  (_, Answer result) -> gotAnswer chat result
+  (Writing change _, Proposal result) -> gotProposal chat change result
+  (Building change _, Built result) -> gotBuilt chat change result
+  _ -> loop chat
+
+-- Leave, abandoning whatever is still going on. Leaving is no reason to go
+-- back to an old version, so settle first.
 stop : Chat -> Eff ()
-stop (Chat _ _ _ _ _ _ Nothing) = pure ()
-stop (Chat _ _ _ _ _ _ (Just t)) = cancelTask t
+stop (Chat _ _ _ _ _ job stage) = do
+  cancelTasks (jobTasks job)
+  settle stage
+
+cancelTasks : [Task a] -> Eff ()
+cancelTasks [] = pure ()
+cancelTasks (t :: ts) = do
+  cancelTask t
+  cancelTasks ts
+
+settle : Stage -> Eff ()
+settle Settled = pure ()
+settle (OnTrial me) = selfConfirm me
 
 onKey : Chat -> String -> Eff ()
-onKey (Chat tui llm history input status keys pending) key
-  | key == "Ctrl-C" = stop (Chat tui llm history input status keys pending)
-  | key == "Ctrl-D" = stop (Chat tui llm history input status keys pending)
-  | key == "Escape" = cancelReply tui llm history input keys pending
-  | key == "Enter" = enter tui llm history input status keys pending
-  | key == "Ctrl-U" = loop (Chat tui llm history "" status keys pending)
-  | key == "Backspace" = loop (Chat tui llm history (dropLast input) status keys pending)
-  | stringLength key == 1 = loop (Chat tui llm history (input <> key) status keys pending)
-  | otherwise = loop (Chat tui llm history input status keys pending)
+onKey chat key = case chat of
+  Chat ends history input status keys job stage
+    | key == "Ctrl-C" -> stop chat
+    | key == "Ctrl-D" -> stop chat
+    | key == "Escape" -> cancelJob chat
+    | key == "Enter" -> enter chat
+    | key == "Ctrl-U" -> loop (withInput "" chat)
+    | key == "Backspace" -> loop (withInput (dropLast input) chat)
+    | stringLength key == 1 -> loop (withInput (input <> key) chat)
+    | otherwise -> loop chat
 
--- Send what has been typed, unless it is empty or a reply is still awaited.
-enter : Handle -> Handle -> [Message] -> String -> String -> Task Msg -> Maybe (Task Msg) -> Eff ()
-enter tui llm history input status keys pending = case pending of
-  Just _ -> loop (Chat tui llm history input "still waiting for the reply (Esc cancels)" keys pending)
-  Nothing -> if input == ""
-    then loop (Chat tui llm history input status keys pending)
-    else send tui llm history input keys
+-- Act on what has been typed, unless it is empty or the bot is busy.
+enter : Chat -> Eff ()
+enter chat = case chat of
+  Chat ends history input status keys job stage -> case job of
+    Idle
+      | input == "" -> loop chat
+      | input == "/undo" -> undo (withInput "" chat) stage
+      | otherwise -> do
+          settle stage
+          act (Chat ends history "" "" keys job Settled) input
+    _ -> loop (withStatus "still busy (Esc cancels)" chat)
 
-send : Handle -> Handle -> [Message] -> String -> Task Msg -> Eff ()
-send tui llm history input keys = do
-  let asked = history ++ [Message User input]
-  request <- llmCompleteTask llm asked
-  loop (Chat tui llm asked "" "thinking... (Esc cancels)" keys (Just (mapTask Reply request)))
+act : Chat -> String -> Eff ()
+act chat input =
+  if startsWith "/change " input then startChange chat (stringDrop 8 input) else ask chat input
 
--- A reply arrived for the conversation as it stands (history already ends
+undo : Chat -> Stage -> Eff ()
+undo chat stage = case stage of
+  Settled -> loop (withStatus "there is nothing to undo" chat)
+  OnTrial me -> selfDecline me "you wanted the old version back"
+
+-- Give up on the job in progress and put what was typed back to be edited.
+cancelJob : Chat -> Eff ()
+cancelJob chat = case chat of
+  Chat ends history input status keys job stage -> do
+    cancelTasks (jobTasks job)
+    case job of
+      Idle -> loop (withStatus "" chat)
+      Answering _ ->
+        loop (Chat ends (dropLastMessage history) (lastQuestion history <> input) "cancelled" keys Idle stage)
+      Writing change _ -> loop (abandon "cancelled" change chat)
+      Building change _ -> loop (abandon "cancelled" change chat)
+
+-- Talking to the model
+
+ask : Chat -> String -> Eff ()
+ask chat input = case chat of
+  Chat (Ends res tui llm) history _ status keys job stage -> do
+    let asked = history ++ [Message User input]
+    request <- llmCompleteTask llm asked
+    loop (Chat (Ends res tui llm) asked "" "thinking... (Esc cancels)" keys (Answering (mapTask Answer request)) stage)
+
+-- An answer arrived for the conversation as it stands (history already ends
 -- with the question).
-gotReply : Chat -> Result LlmError String -> Eff ()
-gotReply (Chat tui llm history input _ keys pending) result = case result of
-  Ok text -> loop (Chat tui llm (history ++ [Message Assistant text]) input "" keys pending)
-  Err (LlmError e) -> loop (Chat tui llm history input ("error: " <> e) keys pending)
-
--- Give up on the request in flight and put the question back to be edited.
-cancelReply : Handle -> Handle -> [Message] -> String -> Task Msg -> Maybe (Task Msg) -> Eff ()
-cancelReply tui llm history input keys pending = case pending of
-  Nothing -> loop (Chat tui llm history input "" keys pending)
-  Just t -> do
-    cancelTask t
-    loop (Chat tui llm (dropLastMessage history) (lastQuestion history <> input) "cancelled" keys Nothing)
+gotAnswer : Chat -> Result LlmError String -> Eff ()
+gotAnswer chat result = case chat of
+  Chat ends history input status keys job stage -> case result of
+    Ok text -> loop (withStatus "" (withHistory (history ++ [Message Assistant text]) chat))
+    Err (LlmError e) -> loop (withStatus ("error: " <> e) chat)
 
 dropLastMessage : [Message] -> [Message]
 dropLastMessage ms = reverse (drop 1 (reverse ms))
@@ -112,6 +243,179 @@ lastQuestion : [Message] -> String
 lastQuestion ms = case reverse ms of
   Message _ text :: _ -> text
   [] -> ""
+
+-- Changing
+
+startChange : Chat -> String -> Eff ()
+startChange chat wanted = case chat of
+  Chat (Ends res _ _) _ _ _ _ _ _ -> do
+    self <- resolve res "self" "Self"
+    compiler <- resolve res "compiler" "Compiler"
+    case (self, compiler) of
+      (Ok me, Ok c) -> do
+        source <- selfSource me
+        case source of
+          Nothing -> loop (withStatus "I don't have my own source" chat)
+          Just text -> write chat (Change me c wanted text (briefing text wanted) 4)
+      _ -> loop (withStatus "I am not set up to change myself" chat)
+
+-- Ask the model for (another attempt at) a change.
+write : Chat -> Change -> Eff ()
+write chat change = case (chat, change) of
+  (Chat (Ends _ _ llm) _ _ _ _ _ _, Change _ _ _ _ messages left) -> do
+    request <- llmCompleteTask llm messages
+    let status = if left == 4 then "writing the change... (Esc cancels)" else "fixing the change... (Esc cancels)"
+    loop (withStatus status (withJob (Writing change (mapTask Proposal request)) chat))
+
+gotProposal : Chat -> Change -> Result LlmError String -> Eff ()
+gotProposal chat change result = case change of
+  Change me c wanted source messages left -> case result of
+    Err (LlmError e) -> loop (abandon ("error: " <> e) change chat)
+    Ok reply -> do
+      let answered = Change me c wanted source (messages ++ [Message Assistant reply]) left
+      let new = merge source (codeIn reply)
+      if new == source
+        then retry chat answered "I found no changed definitions in your reply. Put them in a code block."
+        else do
+          building <- compileSourceTask c new
+          loop (withStatus "compiling the change..." (withJob (Building answered (mapTask Built building)) chat))
+
+gotBuilt : Chat -> Change -> Result CompileError Artifact -> Eff ()
+gotBuilt chat change result = case change of
+  Change me _ _ _ _ _ -> case result of
+    Err (CompileError e) -> retry chat change ("That does not compile:\n\n" <> e)
+    Ok new -> do
+      -- Only comes back if the new version was refused or failed.
+      SwapError e <- selfSwap me new (showState chat)
+      loop (abandon ("not changed: " <> e) change chat)
+
+-- Tell the model what was wrong with its attempt, if there are any left.
+retry : Chat -> Change -> String -> Eff ()
+retry chat change problem = case change of
+  Change me c wanted source messages left ->
+    if left <= 1
+      then loop (abandon ("I gave up: " <> oneLine problem) change chat)
+      else write chat (Change me c wanted source (messages ++ [Message User (problem <> "\n\n" <> again)]) (left - 1))
+
+again : String
+again = "Send all the definitions you want to change again, corrected and complete, in one code block."
+
+abandon : String -> Change -> Chat -> Chat
+abandon why (Change _ _ wanted _ _ _) chat = case chat of
+  Chat _ _ input _ _ _ _ -> withJob Idle (withStatus why (withInput (if input == "" then "/change " <> wanted else input) chat))
+
+-- What the model needs to know to edit this program.
+briefing : String -> String -> [Message]
+briefing source wanted = [Message System guide, Message User (intercalate "\n"
+  [ "This is the program:", "", "```", source, "```", ""
+  , "Change it as follows: " <> wanted, ""
+  , "Reply with one code block that holds only the top-level definitions you change or add."
+  , "Each must be complete, with its type signature, because it replaces the old one as a whole."
+  , "Change as little as you can." ])]
+
+guide : String
+guide = intercalate "\n"
+  [ "You edit a program written in a small language that is like Haskell, with these differences:"
+  , "- `:` means 'has type' and `::` is list cons. So `f : Int -> [Int]` and `x :: xs`. Never the other way round."
+  , "- Strings are not lists of characters. Join them with `<>`; join lists with `++`."
+  , "  `unpack : String -> [Char]` and `pack : [Char] -> String` convert. `showInt : Int -> String` shows a number."
+  , "- There are no type classes, no `show`, no `return` (use `pure`), no imports, no records, no list comprehensions,"
+  , "  no `where` in a case alternative, no as-patterns, no operator sections (write `\\x -> x + 1`), no floats."
+  , "- Every `case` and every function must cover all cases, or it does not compile. End guards with `otherwise`."
+  , "- `do` works only for the type `Eff`, the type of effects. Every `if` has an `else`."
+  , "- Types: Int, Char, String, Bool, lists, tuples, `data Maybe a = Nothing | Just a`, `data Result e a = Err e | Ok a`."
+  , "- Useful functions: map, filter, foldr, foldl, concat, concatMap, length, null, reverse, take, drop, last (gives a Maybe),"
+  , "  zip, replicate, any, all, elem, lookup, fromMaybe, mapMaybe, not, stringLength, splitLines, div, mod;"
+  , "  `intercalate : String -> [String] -> String` joins strings with a separator;"
+  , "  `splitOn : Char -> [Char] -> [[Char]]` splits a list of characters."
+  , "- The screen is drawn from `data Widget = Lines [String] | Input String String | Rule | Status String | Column [Widget]`."
+  , "  There is no colour or other styling."
+  , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
+
+-- The lines of every code block in a reply.
+codeIn : String -> [String]
+codeIn reply = go False (splitLines reply)
+  where
+    go _ [] = []
+    go inside (l :: ls)
+      | startsWith "```" l = go (not inside) ls
+      | inside = l :: go inside ls
+      | otherwise = go inside ls
+
+-- A top-level definition: its name, the comment above it and its lines.
+data Chunk = Chunk String [String] [String]
+
+chunkName : Chunk -> String
+chunkName (Chunk name _ _) = name
+
+chunkLines : Chunk -> [String]
+chunkLines (Chunk _ above body) = above ++ body
+
+-- Replace the definitions of a source that are defined again in the new
+-- lines, and add the ones that weren't there.
+merge : String -> [String] -> String
+merge source lines = intercalate "\n" (concatMap chunkLines (map replaced old ++ added) ++ [""])
+  where
+    old = chunks (splitLines source)
+    new = chunks lines
+    added = map spaced (filter (\c -> not (elem (chunkName c) (map chunkName old))) new)
+    replaced c = case filter (\n -> chunkName n == chunkName c) new of
+      [] -> c
+      n :: _ -> keepComment c n
+
+-- A definition that comes without a comment keeps the one that was there.
+keepComment : Chunk -> Chunk -> Chunk
+keepComment (Chunk _ above _) (Chunk name above2 body) =
+  Chunk name (if all blank above2 then above else "" :: dropBlank above2) body
+
+spaced : Chunk -> Chunk
+spaced (Chunk name above body) = Chunk name ("" :: dropBlank above) body
+
+dropBlank : [String] -> [String]
+dropBlank [] = []
+dropBlank (l :: ls) = if blank l then dropBlank ls else l :: ls
+
+chunks : [String] -> [Chunk]
+chunks lines = go [] lines
+  where
+    go _ [] = []
+    go above (l :: ls)
+      | blank l || startsWith "--" l || startsWith " " l = go (above ++ [l]) ls
+      | otherwise = case body (nameOn l) [] ls of
+          (more, rest) -> Chunk (nameOn l) above (l :: more) :: go [] rest
+    -- The rest of a definition: indented lines and more lines that start
+    -- with its name. Blank lines and comments belong to it only if more follows.
+    body _ _ [] = ([], [])
+    body name held (l :: ls)
+      | blank l || startsWith "--" l = body name (held ++ [l]) ls
+      | startsWith " " l || nameOn l == name = case body name [] ls of
+          (more, rest) -> (held ++ (l :: more), rest)
+      | otherwise = ([], held ++ (l :: ls))
+
+-- The name a line at the left margin defines: its first word, or the first two
+-- for a type.
+nameOn : String -> String
+nameOn line = case filter (\w -> not (null w)) (splitOn ' ' (unpack line)) of
+  [] -> ""
+  [w] -> pack w
+  w :: v :: _ -> if elem (pack w) ["data", "type"] then pack w <> " " <> pack v else pack w
+
+blank : String -> Bool
+blank line = all (\c -> c == ' ') (unpack line)
+
+startsWith : String -> String -> Bool
+startsWith prefix s = isPrefixOf (unpack prefix) (unpack s)
+
+stringDrop : Int -> String -> String
+stringDrop n s = pack (drop n (unpack s))
+
+oneLine : String -> String
+oneLine s = intercalate " " (filter (\l -> not (blank l)) (splitLines s))
+
+dropLast : String -> String
+dropLast s = pack (reverse (drop 1 (reverse (unpack s))))
+
+-- The screen
 
 screen : [Message] -> String -> String -> Widget
 screen history input status =
@@ -124,6 +428,3 @@ speaker : Role -> String
 speaker System = "system: "
 speaker User = "you: "
 speaker Assistant = "bot: "
-
-dropLast : String -> String
-dropLast s = pack (reverse (drop 1 (reverse (unpack s))))

@@ -105,8 +105,10 @@ with hosts, ports, URLs, credentials or file paths.
 6. **Hot swap** (done, v0): a program compiles a new version of itself, hands over its
    state, and gets control back if the new version fails. See "Hot swapping" below.
 
-After those: the first real self-modification demo (what it is hasn't been decided),
-and one CAS endpoint backed by IndexedDB.
+7. **Self-modification demo** (done, v0): `/change <what>` in the chat bot has the model
+   edit the bot's own source. See "The self-changing chat bot" below.
+
+After those: one CAS endpoint backed by IndexedDB, and running in the browser.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -717,10 +719,31 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   `taskFromWire`, in particular a waiting `tuiNextEventTask`, since a terminal supports
   only one. A rollback returns the tasks the trial consumed or cancelled. Handles
   don't carry over; resolve them again.
+- **Approval belongs to the kernel** (`host/approve.mjs`), so that no change to a program
+  can take the question away. A `self` binding must state `approve`: the name of a
+  terminal endpoint to ask on, or `false` for nobody. The kernel takes the terminal
+  over (`takeOver`), shows a diff of the source, and accepts Ctrl-Y only once all of it
+  has been on the screen. Invisible and text-reordering characters are spelled out. Keep
+  those properties; the screen is only worth something if it can't be fooled. The new
+  version runs nothing before the answer.
 - **`self` is the most powerful endpoint**: whoever holds it can install code that gets
   the full resolver. Never pass it to code that isn't trusted.
 - **Limits:** a new version that computes for ever can't be interrupted (it shares the
   host's thread), and effects performed during a trial are not undone.
+
+### The self-changing chat bot (`examples/chat.prim`)
+
+- The model gets a short guide to the language (`guide`) and the whole source, and replies
+  with only the top-level definitions it changes; `merge` puts them in by name. It
+  can't delete a definition. Compile errors go back to the model, four attempts in all.
+  **When the language changes, update `guide`.**
+- The new version stays on trial until the next message is sent, which is what makes
+  `/undo` and recovery from a crash work.
+- `gpt-oss` (20B) manages small changes in about 20 seconds; `qwen3-vl:4b-instruct` failed
+  the simplest one tried. The bindings set Ollama's `num_ctx`, because its default
+  context silently cuts off the source.
+- Every string on the screen goes through `printable` in `layout.mjs`: program and model
+  text must never reach the terminal as control characters.
 
 ### Testing the host
 
@@ -728,7 +751,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, wire
 round trips), and the Haskell specs run whole programs under the headless host with
 the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). The headless
-terminal's script accepts `{"wait": ms}` and the fake model `delayMs`, which is how the
+terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
+faster and doesn't depend on timing), its `answers` are the keys for the approval screen, and the fake model `delayMs`, which is how the
 tests make a reply arrive after (or be cancelled before) some keystrokes. To see the real
 terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the

@@ -16,6 +16,12 @@ export function codePoints(s) {
   return Array.from(s);
 }
 
+// Text never controls the terminal: programs draw words, and some of those
+// come from a model or the network. Every control character takes one column.
+export function printable(s) {
+  return s.replace(/\t/g, ' ').replace(/\p{Cc}/gu, '\ufffd');
+}
+
 // Break a logical line into pieces of at most `width` code points.
 export function wrap(line, width) {
   const cps = codePoints(line);
@@ -51,7 +57,7 @@ function measure(w) {
 export function layout(widget, width, height) {
   const rows = [];
   let cursor = null;
-  const emit = (text, style = '') => rows.push({ text: pad(text, width), style });
+  const emit = (text, style = '') => rows.push({ text: pad(printable(text), width), style });
 
   const draw = (w, h) => {
     switch (w.type) {

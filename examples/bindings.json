@@ -4,6 +4,9 @@
     "interface": "llm",
     "provider": "ollama",
     "baseUrl": "http://localhost:11434",
-    "model": "qwen3-vl:4b-instruct"
-  }
+    "model": "qwen3-vl:4b-instruct",
+    "options": { "num_ctx": 32768 }
+  },
+  "Self": { "interface": "self", "approve": "Terminal" },
+  "Compiler": { "interface": "compiler" }
 }

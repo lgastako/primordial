@@ -30,3 +30,16 @@ primordial run examples/swap.prim --bindings examples/bindings.swap.json
 
 runs a program that edits its own source, compiles it and replaces itself with the
 result, carrying its state over.
+
+### A program that changes itself
+
+In the chat bot, type for example
+
+```
+/change label my messages "john:" instead of "you:"
+```
+
+and the model edits the bot's source. You are shown the change; Ctrl-Y installs it and
+the conversation carries on in the new version. `/undo` goes back, until you send the
+next message. The file on disk isn't touched, so changes are gone when you quit. This
+needs a capable model: `examples/bindings.gpt-oss.json` works, the small default doesn't.

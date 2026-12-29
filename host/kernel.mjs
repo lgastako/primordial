@@ -11,7 +11,8 @@
 //
 // Swapping. `self.swap` names a compiled artifact and gives the state to hand
 // over. The new version starts at `resume` in an instance of its own, on
-// trial. The old version is left where it is, suspended in its request. If the
+// trial. First the host asks for approval, if the binding says so (approve.mjs).
+// The old version is left where it is, suspended in its request. If the
 // new version confirms, the old one is dropped. If it traps, declines or ends
 // before that, the old version's request returns with the reason and it
 // carries on. So a swap that works never returns to the program that asked.
@@ -52,14 +53,19 @@ export async function runKernel(host, rt, source = null) {
     let response;
     let declined = null;
     try {
-      if (op.startsWith('self.')) current.grants.handle(request.endpoint, 'self');
+      const self = op.startsWith('self.') ? current.grants.handle(request.endpoint, 'self') : null;
       switch (op) {
         case 'self.source':
           response = current.source === null ? {} : { source: current.source };
           break;
         case 'self.swap': {
           if (trial) throw new Error('this version has not confirmed yet, so it cannot be replaced');
-          const next = await load(host, current.rt, request.artifact, step.state);
+          const { rt: nextRt, source: nextSource } = await load(host, request.artifact);
+          const state = copyWire(current.rt, step.state, nextRt);
+          if (!await host.approves(self, current.source, nextSource)) {
+            throw new Error('the change was refused');
+          }
+          const next = start(nextRt, nextSource, 'resume', state);
           trial = { previous: current, resume };
           host.beginTrial();
           current = next;
@@ -106,15 +112,15 @@ function start(rt, source, entry, ...args) {
   return { rt, grants, source, eff };
 }
 
-// Throws if the new version can't even start; the old one is then told so.
-async function load(host, from, hash, state) {
+// An instance of a compiled program, with nothing run yet.
+async function load(host, hash) {
   const artifact = host.artifacts.get(hash);
   if (!artifact) throw new Error('no such artifact');
   const rt = await Runtime.fromBytes(artifact.bytes);
   if (!rt.has('resume')) {
     throw new Error("the new version has no 'resume : Resolver -> Wire -> Eff ()'");
   }
-  return start(rt, artifact.source, 'resume', copyWire(from, state, rt));
+  return { rt, source: artifact.source };
 }
 
 // The program's next request, fully evaluated, or null when it is done. The
