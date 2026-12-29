@@ -8,6 +8,14 @@ and this project adheres to the
 
 ## Unreleased
 
+- Hot swap: a program can compile a new version of itself (`compileSource`) and be
+  replaced by it (`selfSwap`), handing over its state. The old version carries on if
+  the new one fails before `selfConfirm`. See `examples/swap.prim`.
+- Resolvers, handles and tasks are now unguessable tokens checked by the host, so
+  `narrow` contains code that isn't trusted. `narrow` is an effect, and
+  `rootResolver` is gone.
+- `primordial run` checks the type of `main` (and of `resume`); `build --program`
+  does too.
 - Laziness: arguments, constructor fields and `let`/`where`/top-level values are
   evaluated when first needed, and at most once. Recursive values and infinite
   data work. Strictness analysis keeps accumulator loops in constant space.

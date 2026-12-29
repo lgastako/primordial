@@ -1,0 +1,5 @@
+{
+  "Out": { "interface": "console" },
+  "Self": { "interface": "self" },
+  "Compiler": { "interface": "compiler" }
+}

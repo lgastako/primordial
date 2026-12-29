@@ -12,11 +12,24 @@ import fs from 'node:fs';
 import { createLlm } from './llm/index.mjs';
 import { createTui } from './tui/index.mjs';
 import { createConsole } from './console.mjs';
+import { createCompiler } from './compiler.mjs';
+import { matchesName } from './grants.mjs';
 
 export function loadBindings(path) {
   return JSON.parse(fs.readFileSync(path, 'utf8'));
 }
 
+const makers = {
+  llm: createLlm,
+  tui: createTui,
+  console: createConsole,
+  compiler: createCompiler,
+  self: () => ({}),   // the kernel handles its requests; see kernel.mjs
+};
+
+// Every request comes with the grants of the program version that made it
+// (grants.mjs): a name can only be reached through a resolver that allows it,
+// and an endpoint only through a handle that resolving gave out.
 export class Host {
   constructor(bindings, io = {}) {
     this.bindings = bindings;
@@ -24,19 +37,21 @@ export class Host {
     this.endpoints = new Map();
     this.log = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
     this.tasks = new Map();
-    this.nextTask = 1;
+    this.artifacts = new Map();   // compiled programs, by hash
+    this.trial = null;
   }
 
   // Tasks: a request started in the background. The program spawns one,
   // goes on, and later waits for whichever of several finishes first, or
   // cancels one. Waiting consumes the task that finished; the others keep
-  // running, so no event or reply is ever dropped by losing a race.
-  spawn(op, req) {
-    if (typeof op !== 'string' || op.startsWith('task.')) {
+  // running, so no event or reply is ever dropped by losing a race. Tasks
+  // belong to the host, so they outlive the version that started them.
+  spawn(grants, op, req) {
+    if (typeof op !== 'string' || op.startsWith('task.') || op.startsWith('self.')) {
       return { error: `cannot run ${op} as a task` };
     }
-    const task = { id: this.nextTask++, abort: new AbortController(), settled: false, value: null };
-    task.promise = this.handle(op, req, task.abort.signal)
+    const task = { id: crypto.randomUUID(), abort: new AbortController(), settled: false, value: null };
+    task.promise = this.handle(grants, op, req, task.abort.signal)
       .catch((e) => ({ error: String(e && e.message ? e.message : e) }))
       .then((value) => {
         task.settled = true;
@@ -62,68 +77,101 @@ export class Host {
   cancel(id) {
     const task = this.tasks.get(id);
     if (task) {
-      task.abort.abort();
       this.tasks.delete(id);
+      // One that was running before a trial is needed again if it fails.
+      if (this.trial?.tasks.has(id)) this.trial.cancelled.push(task);
+      else task.abort.abort();
     }
     return {};
   }
 
+  // While a new version is on trial, remember the tasks there were, so that
+  // rolling back can return the ones it consumed or cancelled.
+  beginTrial() {
+    this.trial = { tasks: new Map(this.tasks), cancelled: [] };
+  }
+
+  commitTrial() {
+    const { cancelled } = this.trial;
+    this.trial = null;
+    for (const task of cancelled) task.abort.abort();
+  }
+
+  rollBackTrial() {
+    const { tasks } = this.trial;
+    this.trial = null;
+    for (const task of this.tasks.values()) if (!tasks.has(task.id)) task.abort.abort();
+    this.tasks = tasks;
+  }
+
   // The endpoint bound to a name, if it has the interface.
   endpoint(name, iface) {
-    const binding = this.bindings[name];
+    const binding = Object.hasOwn(this.bindings, name) ? this.bindings[name] : null;
     if (!binding) throw new Error(`no endpoint named ${name} is bound`);
     if (binding.interface !== iface) {
       throw new Error(`${name} is bound as ${binding.interface}, not ${iface}`);
     }
     if (!this.endpoints.has(name)) {
-      const make = { llm: createLlm, tui: createTui, console: createConsole }[iface];
+      const make = makers[iface];
       if (!make) throw new Error(`unknown interface ${iface}`);
       this.endpoints.set(name, make(binding, this.io));
     }
     return this.endpoints.get(name);
   }
 
-  async handle(op, req, signal) {
+  resolve(grants, { resolver, name, interface: iface }) {
+    if (!matchesName(grants.pattern(resolver), name)) {
+      return { error: `access to ${name} is not allowed here` };
+    }
+    try {
+      this.endpoint(name, iface);
+      return { handle: grants.issue({ name, iface }) };
+    } catch (e) {
+      this.log(`primordial: cannot resolve ${iface} endpoint ${name}: ${e.message}`);
+      return { error: e.message };
+    }
+  }
+
+  async handle(grants, op, req, signal) {
+    const open = (iface) => this.endpoint(grants.handle(req.endpoint, iface), iface);
     switch (op) {
-      case 'resolve': {
-        try {
-          this.endpoint(req.name, req.interface);
-          return { ok: true };
-        } catch (e) {
-          this.log(`primordial: cannot resolve ${req.interface} endpoint ${req.name}: ${e.message}`);
-          return { error: e.message };
-        }
-      }
+      case 'resolve':
+        return this.resolve(grants, req);
+      case 'narrow':
+        return { resolver: grants.narrow(req.resolver, req.pattern) };
       case 'console.print':
-        return (await this.endpoint(req.endpoint, 'console').print(req.text), {});
+        return (await open('console').print(req.text), {});
       case 'console.readLine': {
-        const line = await this.endpoint(req.endpoint, 'console').readLine();
+        const line = await open('console').readLine();
         return line === null ? {} : { line };
       }
       case 'task.spawn':
-        return this.spawn(req.op, req.request);
+        return this.spawn(grants, req.op, req.request);
       case 'task.await':
         return await this.awaitAny(req.ids);
       case 'task.cancel':
         return this.cancel(req.id);
       case 'llm.complete':
-        try {
-          return { text: await this.endpoint(req.endpoint, 'llm').complete(req.messages, signal) };
-        } catch (e) {
-          return { error: e.message };
-        }
+        return { text: await open('llm').complete(req.messages, signal) };
+      case 'compiler.compile': {
+        const artifact = await open('compiler').compile(req.source, signal);
+        this.artifacts.set(artifact.hash, artifact);
+        return { artifact: artifact.hash };
+      }
       case 'tui.draw':
-        return (await this.endpoint(req.endpoint, 'tui').draw(req.widget), {});
+        return (await open('tui').draw(req.widget), {});
       case 'tui.nextEvent':
-        return await this.endpoint(req.endpoint, 'tui').nextEvent(signal);
+        return await open('tui').nextEvent(signal);
       default:
         return { error: `unknown operation ${op}` };
     }
   }
 
   async close() {
-    for (const task of this.tasks.values()) task.abort.abort();
+    const tasks = [...this.tasks.values(), ...(this.trial?.tasks.values() ?? [])];
+    for (const task of tasks) task.abort.abort();
     this.tasks.clear();
+    this.trial = null;
     for (const ep of this.endpoints.values()) {
       if (ep.close) await ep.close();
     }

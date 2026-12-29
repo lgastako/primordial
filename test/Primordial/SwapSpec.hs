@@ -1,0 +1,155 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+module Primordial.SwapSpec
+  ( spec_swap
+  ) where
+
+import Primordial.Prelude
+
+import System.Environment ( getExecutablePath )
+import System.FilePath    ( takeDirectory
+                          , (</>)
+                          )
+import Test.Hspec         ( Spec
+                          , describe
+                          , it
+                          , shouldBe
+                          , shouldSatisfy
+                          )
+
+import qualified Data.ByteString as BS
+import qualified Data.Text       as T
+
+import Primordial.Run ( runProgram )
+
+-- | Bindings with everything a program needs to replace itself. The compiler
+-- is the executable built along with this test suite.
+bindings :: IO Text
+bindings = do
+  build <- takeDirectory . takeDirectory <$> getExecutablePath
+  pure $ T.unlines
+    [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\" },"
+    , "  \"Slow\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 100, \"replies\": [\"the reply\"] },"
+    , "  \"Compiler\": { \"interface\": \"compiler\", \"command\": ["
+        <> show (build </> "primordial" </> "primordial") <> "] } }" ]
+
+runs :: Text -> IO (Either Text Text)
+runs src = bindings >>= runProgram src
+
+-- | Resolves an endpoint or ends the program quietly.
+need :: [Text]
+need =
+  [ "need : Resolver -> String -> String -> (Handle -> Eff ()) -> Eff ()"
+  , "need res iface name k = do"
+  , "  r <- resolve res iface name"
+  , "  case r of"
+  , "    Ok h -> k h"
+  , "    Err (ResolveError e) -> pure ()"
+  ]
+
+-- | A program that compiles another one and swaps to it, handing over the
+-- given state, and says what happened if it is still there afterwards.
+swapTo :: Text -> Text -> Text
+swapTo handed = swapWith [] handed []
+
+swapWith :: [Text] -> Text -> [Text] -> Text -> Text
+swapWith before handed after new = T.unlines $ need <>
+  [ "main : Resolver -> Eff ()"
+  , "main res = need res \"console\" \"Out\" (\\out -> need res \"self\" \"Self\" (\\self -> need res \"compiler\" \"Compiler\" (\\c -> go res out self c)))"
+  , "go : Resolver -> Handle -> Handle -> Handle -> Eff ()"
+  , "go res out self c = do" ] <> map ("  " <>) before <>
+  [ "  r <- compileSource c new"
+  , "  case r of"
+  , "    Err (CompileError e) -> consolePrint out (\"not compiled: \" <> e)"
+  , "    Ok artifact -> do"
+  , "      SwapError e <- selfSwap self artifact (" <> handed <> ")"
+  , "      consolePrint out (\"old: \" <> e)" ] <> map ("      " <>) after <>
+  [ "new : String"
+  , "new = \"" <> T.concatMap escape new <> "\"" ]
+  where
+    escape = \c -> case c of
+      '"'  -> "\\\""
+      '\\' -> "\\\\"
+      '\n' -> "\\n"
+      _    -> T.singleton c
+
+-- | A new version, given the body of its @resume@ in terms of @out@, @self@,
+-- @res@ and @state@.
+version :: [Text] -> Text
+version body = T.unlines $ need <>
+  [ "main : Resolver -> Eff ()"
+  , "main _ = pure ()"
+  , "resume : Resolver -> Wire -> Eff ()"
+  , "resume res state = need res \"console\" \"Out\" (\\out -> need res \"self\" \"Self\" (\\self -> go res out self state))"
+  , "go : Resolver -> Handle -> Handle -> Wire -> Eff ()"
+  , "go res out self state = do" ] <> map ("  " <>) body
+
+spec_swap :: Spec
+spec_swap = describe "hot swapping" $ do
+  it "runs the example, which rewrites its own source and keeps its total" $ do
+    src <- decodeUtf8 <$> BS.readFile "examples/swap.prim"
+    runs src >>= (`shouldBe` Right "counting by 1: 1 2 3\ncounting by 10: 13 23 33\ndone")
+  it "hands the state over exactly" $
+    runs (swapTo "WObj [(\"k\", WInt 9007199254740993), (\"k\", WList [WNull, WBool True]), (\"\\u{e9}\", WStr (primStrFromList [255, 65]))]"
+      (version
+        [ "selfConfirm self"
+        , "consolePrint out (case state of"
+        , "  WObj [(\"k\", WInt n), (\"k\", WList [WNull, WBool True]), (k, WStr s)] ->"
+        , "    showInt n <> \" \" <> k <> \" \" <> showInt (primStrAt s 0) <> \" \" <> showInt (primStrLen s)"
+        , "  _ -> \"wrong\")" ]))
+      >>= (`shouldBe` Right "9007199254740993 \233 255 2")
+  describe "goes back to the old version when the new one" $ do
+    let fails what body expected = it what $
+          runs (swapTo "WInt 1" (version body)) >>= (`shouldBe` Right expected)
+    fails "crashes at once" [ "consolePrint out (showInt (1 `div` 0))" ]
+      "old: runtime error: divide by zero"
+    fails "crashes after it has done something" [ "consolePrint out \"new\"", "consolePrint out (showInt (1 `div` 0))" ]
+      "new\nold: runtime error: divide by zero"
+    fails "recurses too deeply" [ "consolePrint out (showInt (length2 (replicate 100000000 1)))", "where", "  length2 xs = case xs of", "    [] -> 0", "    _ :: r -> 1 + length2 r" ]
+      "old: runtime error: stack overflow (recursion too deep)"
+    fails "declines the state" [ "selfDecline self \"not this\"", "consolePrint out \"unreachable\"" ]
+      "old: the new version declined: not this"
+    fails "ends before confirming" [ "consolePrint out \"new\"" ]
+      "new\nold: the new version ended before it confirmed"
+  it "stays with the old version when the new one has no resume" $
+    runs (swapTo "WNull" "main : Resolver -> Eff ()\nmain _ = pure ()\n")
+      >>= (`shouldBe` Right "old: the new version has no 'resume : Resolver -> Wire -> Eff ()'")
+  it "stays with the old version when the state can't be evaluated" $
+    runs (swapTo "WInt (1 `div` 0)" (version [ "selfConfirm self" ]))
+      >>= (`shouldBe` Right "old: runtime error: divide by zero")
+  it "gives the program the compiler's errors" $ do
+    r <- runs (swapTo "WNull" "main : Resolver -> Eff ()\nmain _ = nonsense\n")
+    r `shouldSatisfy` either (const False) (T.isPrefixOf "not compiled: program.prim:2:10")
+    r' <- runs (swapTo "WNull" "main _ = pure ()\nresume : Int\nresume = 1\n")
+    r' `shouldSatisfy` either (const False) (T.isInfixOf "'resume' must have the type Resolver -> Wire -> Eff (), but it is Int")
+  it "does not go back once the new version has confirmed" $ do
+    r <- runs (swapTo "WNull" (version [ "selfConfirm self", "consolePrint out (showInt (1 `div` 0))" ]))
+    r `shouldBe` Left "primordial: runtime error: divide by zero"
+  it "refuses an artifact that was not compiled here" $
+    runs (T.replace "selfSwap self artifact" "selfSwap self (Artifact \"abc\")" (swapTo "WNull" (version [ "selfConfirm self" ])))
+      >>= (`shouldBe` Right "old: no such artifact")
+  it "keeps background tasks running across a swap" $
+    runs (swapWith askFirst "taskToWire task" []
+      (version ([ "selfConfirm self" ] <> collect "new: "))) >>= (`shouldBe` Right "new: the reply")
+  it "gives a task back when the version that consumed it fails" $
+    runs (swapWith askFirst "taskToWire task" [ "reply <- awaitAny [task]", "consolePrint out (\"old: \" <> shown reply)" ]
+      (version (collect "new: ")) <> T.unlines shownDef)
+      >>= (`shouldBe` Right "new: the reply\nold: the new version ended before it confirmed\nold: the reply")
+  where
+    askFirst =
+      [ "slow <- resolve res \"llm\" \"Slow\""
+      , "task <- case slow of"
+      , "  Ok llm -> llmCompleteTask llm [Message User \"hi\"]"
+      , "  Err _ -> pure (Task \"\" decodeCompletion)" ]
+    collect prefix =
+      [ "reply <- awaitAny (case taskFromWire decodeCompletion state of"
+      , "  Just t -> [t]"
+      , "  Nothing -> [])"
+      , "consolePrint out (\"" <> prefix <> "\" <> (case reply of"
+      , "  Just (Ok text) -> text"
+      , "  _ -> \"no reply\"))" ]
+    shownDef =
+      [ "shown : Maybe (Result LlmError String) -> String"
+      , "shown (Just (Ok text)) = text"
+      , "shown _ = \"no reply\"" ]

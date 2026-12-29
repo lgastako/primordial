@@ -22,13 +22,16 @@ import System.Process      ( readProcessWithExitCode )
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( compileProgram )
+import Primordial.Compile ( compileModule
+                          , compileProgram
+                          )
 import Primordial.Host    ( nodeCommand )
 
 -- | Compile a program, write the module to a temporary file, and pass its
 -- path to the action; the file is removed afterwards.
-withWasm :: Text -> (FilePath -> IO a) -> IO (Either Text a)
-withWasm src act = case compileProgram "test.prim" src of
+withWasm :: (FilePath -> Text -> Either Text ByteString)
+         -> Text -> (FilePath -> IO a) -> IO (Either Text a)
+withWasm compile src act = case compile "test.prim" src of
   Left err    -> pure (Left err)
   Right bytes -> do
     dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
@@ -51,7 +54,7 @@ runNode script args = do
 -- | Compile a program and show the value of its @main@ (integers, strings
 -- and @[tag, fields...]@ for constructors).
 runMain :: Text -> IO (Either Text Text)
-runMain src = join . first identity <$> withWasm src (\p -> runNode "host/show.mjs" [p])
+runMain src = join . first identity <$> withWasm compileModule src (\p -> runNode "host/show.mjs" [p])
 
 -- | Compile a program and run it under the host with the given bindings
 -- (JSON), returning what it printed.
@@ -62,6 +65,10 @@ runProgram src bindings = do
   name <- show <$> nextRandom
   let bpath = dir </> (name <> ".json")
   BS.writeFile bpath (encodeUtf8 bindings)
-  r <- withWasm src (\p -> runNode "host/main.mjs" [p, "--bindings", bpath])
+  let spath = dir </> (name <> ".prim")
+  BS.writeFile spath (encodeUtf8 src)
+  r <- withWasm compileProgram src $ \p ->
+    runNode "host/main.mjs" [p, "--bindings", bpath, "--source", spath]
   removeFile bpath
+  removeFile spath
   pure (join (first identity r))

@@ -9,6 +9,7 @@
 module Primordial.Compile
   ( Checked(..)
   , checkProgram
+  , compileModule
   , compileProgram
   , preludeSource
   ) where
@@ -17,7 +18,8 @@ import Primordial.Prelude hiding ( TypeError )
 
 import Data.FileEmbed ( embedFile )
 
-import qualified Data.Set as Set
+import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
 
 import Primordial.Codegen.Desugar ( desugarModule )
 import Primordial.Codegen.Wasm    ( lowerProgram )
@@ -32,6 +34,7 @@ import Primordial.Syntax.Scope    ( builtinScope
 import Primordial.Typecheck       ( Scheme
                                   , checkExhaustive
                                   , renderExhaustiveErrors
+                                  , renderScheme
                                   , renderTypeErrors
                                   , typeCheck
                                   )
@@ -99,11 +102,45 @@ checkProgram file src = do
     , checkedTypes   = types
     }
 
--- | Compile a program to a WASM module, exporting @main@ and the prelude's
--- entry points.
+-- | Compile a module of definitions, whatever the type of its @main@.
+compileModule :: FilePath -> Text -> Either Text ByteString
+compileModule file src = checkProgram file src >>= generate
+
+-- | Compile a program for the host to run. Its @main@, and its @resume@ if
+-- it has one (where it takes over from an earlier version of itself), must
+-- have the types the host relies on.
 compileProgram :: FilePath -> Text -> Either Text ByteString
 compileProgram file src = do
   c <- checkProgram file src
+  when (Name "main" `Map.notMember` checkedTypes c) . Left $
+    file' <> ": a program needs a definition of 'main : " <> mainType <> "'"
+  for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff ()") ] $ \(name, ty) ->
+    for_ (Map.lookup (Name name) (checkedTypes c)) $ \actual ->
+      unless (hasType c name ty) . Left $
+        file' <> ": '" <> name <> "' must have the type " <> ty
+          <> ", but it is " <> renderScheme actual
+  generate c
+  where
+    file'    = cs file
+    mainType = "Resolver -> Eff ()"
+
+-- | Whether a definition can be used at a type: checked by adding another
+-- definition that does so. The name can't clash, as it can't be written.
+hasType :: Checked -> Text -> Text -> Bool
+hasType c name ty = isRight $ do
+  Module probe <- first (renderSyntaxError "") (parseProgram "" ("probe : " <> ty <> "\nprobe = " <> name))
+  let Module ds = checkedModule c
+  first (renderTypeErrors "") (typeCheck (Module (ds <> map rename probe)))
+  where
+    hidden = Name "probe#"
+    rename = \case
+      DSig s _ t       -> DSig s [hidden] t
+      DFun s _ clauses -> DFun s hidden clauses
+      d                -> d
+
+-- | Generate code, exporting the host's entry points.
+generate :: Checked -> Either Text ByteString
+generate c = do
   let special = Set.fromList [ Name "&&", Name "||", Name "otherwise" ] `Set.intersection` checkedPrelude c
   prog <- desugarModule special (checkedModule c)
-  lowerProgram ["main", "rootResolver"] prog
+  lowerProgram ["main", "resume"] prog

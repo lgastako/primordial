@@ -106,6 +106,7 @@ test-suite primordial-test
       Primordial.EffSpec
       Primordial.LazinessSpec
       Primordial.Run
+      Primordial.SwapSpec
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
       Primordial.Syntax.Gen

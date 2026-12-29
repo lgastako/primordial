@@ -82,10 +82,14 @@ export function ansi(binding, io = {}) {
       if (waiter) return Promise.reject(new Error('another request is already waiting for terminal events'));
       waiting = true;
       return new Promise((resolve, reject) => {
-        waiter = (e) => { waiting = false; resolve(e); };
+        const mine = (e) => { waiting = false; resolve(e); };
+        waiter = mine;
         signal?.addEventListener('abort', () => {
-          waiter = null;
-          waiting = false;
+          // It may have been answered already, and another be waiting now.
+          if (waiter === mine) {
+            waiter = null;
+            waiting = false;
+          }
           reject(new Error('cancelled'));
         }, { once: true });
       });

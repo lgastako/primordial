@@ -56,3 +56,34 @@ export function toWire(rt, js) {
         Object.entries(js).map(([k, x]) => rt.mkCon(0, [rt.mkStr(k), toWire(rt, x)])))]);
   }
 }
+
+// The fields of a WObj as unconverted program values.
+export function objectFields(rt, v) {
+  if (rt.tag(v) !== W_OBJ) throw new Error('not a Wire object');
+  return Object.fromEntries(listToArray(rt, rt.field(v, 0))
+    .map((pair) => [rt.str(rt.field(pair, 0)), rt.field(pair, 1)]));
+}
+
+// Copy a Wire value from one instance to another. This is exact, which going
+// through fromWire and toWire is not: JavaScript numbers can't hold every Int,
+// and objects can't hold repeated keys. It evaluates the whole value.
+export function copyWire(from, v, to) {
+  const tag = from.tag(v);
+  const string = (s) => to.mkBytes(from.bytes(s));
+  switch (tag) {
+    case W_NULL: return to.mkCon(W_NULL);
+    case W_BOOL: return to.mkCon(W_BOOL, [to.mkCon(from.tag(from.field(v, 0)))]);
+    case W_INT: return to.mkCon(W_INT, [to.mkInt(from.int(from.field(v, 0)))]);
+    case W_STR: return to.mkCon(W_STR, [string(from.field(v, 0))]);
+    case W_LIST: {
+      const items = listToArray(from, from.field(v, 0)).map((x) => copyWire(from, x, to));
+      return to.mkCon(W_LIST, [arrayToList(to, items)]);
+    }
+    case W_OBJ: {
+      const pairs = listToArray(from, from.field(v, 0)).map((pair) =>
+        to.mkCon(0, [string(from.field(pair, 0)), copyWire(from, from.field(pair, 1), to)]));
+      return to.mkCon(W_OBJ, [arrayToList(to, pairs)]);
+    }
+    default: throw new Error('not a Wire value');
+  }
+}

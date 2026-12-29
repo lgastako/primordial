@@ -23,3 +23,10 @@ program in a container instead of on the machine that runs Ollama, point `baseUr
 at `http://host.docker.internal:11434`, because `localhost` there is the container.
 If the container reaches the network through a proxy, Node needs
 `NODE_USE_ENV_PROXY=1` to honour it.
+
+```
+primordial run examples/swap.prim --bindings examples/bindings.swap.json
+```
+
+runs a program that edits its own source, compiles it and replaces itself with the
+result, carrying its state over.

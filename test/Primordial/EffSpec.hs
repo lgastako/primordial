@@ -12,6 +12,7 @@ module Primordial.EffSpec
 
 import Primordial.Prelude
 
+import System.Directory   ( listDirectory )
 import System.Environment ( setEnv )
 import Test.Hspec         ( Spec
                           , describe
@@ -23,7 +24,9 @@ import Test.Hspec         ( Spec
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( compileProgram )
+import Primordial.Compile ( compileModule
+                          , compileProgram
+                          )
 import Primordial.Run     ( runMain
                           , runNode
                           , runProgram
@@ -42,7 +45,11 @@ withOut body = T.unlines $
   , "  case r of"
   , "    Err _ -> pure ()"
   , "    Ok out -> do"
-  ] <> map ("      " <>) body
+  ] <> map ("      " <>) body <>
+  [ "outcome : Result ResolveError Handle -> String"
+  , "outcome (Ok _) = \"resolved\""
+  , "outcome (Err (ResolveError e)) = e"
+  ]
 
 printed :: [Text] -> Text -> IO (Either Text Text)
 printed body = runProgram (withOut body)
@@ -83,6 +90,11 @@ spec_do = describe "do notation" $ do
   it "rejects an empty do block and one that ends in a bind" $ do
     compileProgram "t" "main : Int\nmain = do\n" `shouldSatisfy` isLeft
     compileProgram "t" "main : Eff ()\nmain = do\n  x <- pure 1\n" `shouldSatisfy` isLeft
+  it "rejects a main the host can't run, and says why" $ do
+    compileProgram "t" "main : Int\nmain = 1\n"
+      `shouldBe` Left "t: 'main' must have the type Resolver -> Eff (), but it is Int"
+    compileProgram "t" "other : Int\nother = 1\n" `shouldSatisfy` isLeft
+    compileProgram "t" "main _ = pure ()\n" `shouldSatisfy` isRight
   it "rejects a refutable pattern in a bind, since it isn't exhaustive" $
     compileProgram "t" (T.unlines
       [ "main : Eff Int"
@@ -117,29 +129,25 @@ spec_endpoints = describe "endpoints" $ do
       , "      Ok _ -> consolePrint out \"bound?\"" ]) console
       >>= (`shouldBe` Right "wrong interface")
   it "only lets a narrowed resolver resolve what it was narrowed to" $
-    runProgram (T.unlines
-      [ "main : Resolver -> Eff ()"
-      , "main res = do"
-      , "  r <- resolve res \"console\" \"Out\""
-      , "  case r of"
-      , "    Err _ -> pure ()"
-      , "    Ok out -> do"
-      , "      let small = narrow res \"Other\""
-      , "      denied <- resolve small \"console\" \"Out\""
-      , "      case denied of"
-      , "        Err _ -> consolePrint out \"denied\""
-      , "        Ok _ -> consolePrint out \"allowed\""
-      , "      let outer = narrow (narrow res \"A*\") \"Out\""
-      , "      cannotWiden <- resolve outer \"console\" \"Out\""
-      , "      case cannotWiden of"
-      , "        Err _ -> consolePrint out \"cannot widen\""
-      , "        Ok _ -> consolePrint out \"widened\"" ]) console
-      >>= (`shouldBe` Right "denied\ncannot widen")
-  it "matches name patterns" $
-    runMain (T.unlines
-      [ "main : (Bool, (Bool, (Bool, Bool)))"
-      , "main = (matchesName \"*\" \"x\", (matchesName \"Ch*\" \"Chat\", (matchesName \"Ch*\" \"Terminal\", matchesName \"Chat\" \"Chat\")))" ])
-      >>= (`shouldBe` Right "[0,[1],[0,[1],[0,[0],[1]]]]")
+    printed
+      [ "small <- narrow res \"Other\""
+      , "denied <- resolve small \"console\" \"Out\""
+      , "consolePrint out (outcome denied)"
+      , "prefix <- narrow res \"A*\""
+      , "outer <- narrow prefix \"Out\""
+      , "cannotWiden <- resolve outer \"console\" \"Out\""
+      , "consolePrint out (outcome cannotWiden)"
+      , "just <- narrow res \"O*\""
+      , "allowed <- resolve just \"console\" \"Out\""
+      , "consolePrint out (outcome allowed)"
+      ] console >>= (`shouldBe` Right "access to Out is not allowed here\naccess to Out is not allowed here\nresolved")
+  it "gives nothing to code that makes up its own handles and resolvers" $
+    printed
+      [ "consolePrint (Handle \"Out\") \"forged\""
+      , "_ <- perform \"console.print\" (WObj [(\"endpoint\", WStr \"Out\"), (\"text\", WStr \"forged\")])"
+      , "forged <- resolve (Resolver \"*\") \"console\" \"Out\""
+      , "consolePrint out (outcome forged)"
+      ] console >>= (`shouldBe` Right "not a valid resolver")
 
 spec_prelude :: Spec
 spec_prelude = describe "the prelude" $ do
@@ -254,10 +262,10 @@ compileAndRunHostTests = do
   out <- runWithWasm trivial
   pure (void out)
   where
-    runWithWasm src = case compileProgram "wire" src of
+    runWithWasm src = case compileModule "wire" src of
       Left e -> pure (Left e)
       Right bytes -> do
         BS.writeFile "host/test/.wire.wasm" bytes
         setEnv "WIRE_TEST_WASM" "host/test/.wire.wasm"
-        r <- runNode "--test" ["host/test/layout.test.mjs", "host/test/keys.test.mjs", "host/test/ansi.test.mjs", "host/test/llm.test.mjs", "host/test/wire.test.mjs"]
-        pure r
+        files <- filter (".test.mjs" `isSuffixOf`) <$> listDirectory "host/test"
+        runNode "--test" (map ("host/test/" <>) (sort files))

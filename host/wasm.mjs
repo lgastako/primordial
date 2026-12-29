@@ -17,7 +17,10 @@ export class Runtime {
   }
 
   static async load(path) {
-    const bytes = fs.readFileSync(path);
+    return Runtime.fromBytes(fs.readFileSync(path));
+  }
+
+  static async fromBytes(bytes) {
     const { instance } = await WebAssembly.instantiate(bytes, {});
     const rt = new Runtime(instance.exports);
     try {
@@ -52,6 +55,8 @@ export class Runtime {
     }
   }
 
+  has(name) { return this.x['get_' + name] !== undefined; }
+
   global(name) {
     const g = this.x['get_' + name];
     if (!g) throw new Error(`the program has no top-level '${name}'`);
@@ -64,15 +69,18 @@ export class Runtime {
   int(v) { return this.call(this.x.int_val, v); }
   mkInt(n) { return this.x.int_new(BigInt(n)); }
 
-  str(v) {
+  str(v) { return decoder.decode(this.bytes(v)); }
+
+  bytes(v) {
     const n = this.call(this.x.str_len, v);
     const buf = new Uint8Array(n);
     for (let i = 0; i < n; i++) buf[i] = this.x.str_at(v, i);
-    return decoder.decode(buf);
+    return buf;
   }
 
-  mkStr(s) {
-    const bytes = encoder.encode(s);
+  mkStr(s) { return this.mkBytes(encoder.encode(s)); }
+
+  mkBytes(bytes) {
     const v = this.x.str_new(bytes.length);
     for (let i = 0; i < bytes.length; i++) this.x.str_set(v, i, bytes[i]);
     return v;

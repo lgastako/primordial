@@ -31,6 +31,9 @@ import Options.Applicative ( Parser
 import System.Directory ( getTemporaryDirectory
                         , removeFile
                         )
+import System.Environment ( getExecutablePath
+                          , setEnv
+                          )
 import System.FilePath  ( dropExtension
                         , (</>)
                         )
@@ -50,6 +53,7 @@ import qualified Data.Set        as Set
 
 import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
                                 , checkProgram
+                                , compileModule
                                 , compileProgram
                                 )
 import Primordial.Host         ( nodeCommand, withHostDir )
@@ -63,7 +67,7 @@ import Primordial.Syntax.Pretty ( renderModule )
 import Primordial.Typecheck      ( renderScheme )
 
 data Cmd
-  = Build FilePath (Maybe FilePath)
+  = Build FilePath (Maybe FilePath) AsProgram
   | Check FilePath ShowTypes
   | Run FilePath FilePath
   | Docs
@@ -71,6 +75,9 @@ data Cmd
   | Serve Port
   | Show
   deriving (Show)
+
+-- | Insist on the entry points the host needs.
+type AsProgram = Bool
 
 -- | Print the raw syntax tree instead of re-rendered source.
 type DumpAst = Bool
@@ -114,6 +121,7 @@ buildP = Build
   <$> strArgument (metavar "FILE")
   <*> optional (strOption (long "output" <> short 'o' <> metavar "OUT"
                            <> help "Where to write the module (default: FILE with .wasm)"))
+  <*> switch (long "program" <> help "Require a main (and resume) that the host can run")
 
 runP :: Parser Cmd
 runP = Run
@@ -150,9 +158,9 @@ portP = option auto . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
-  Build file out -> do
+  Build file out asProgram -> do
     src <- readSource file
-    bytes <- either die pure (compileProgram file src)
+    bytes <- either die pure ((if asProgram then compileProgram else compileModule) file src)
     let target = fromMaybe (dropExtension file <> ".wasm") out
     BS.writeFile target bytes
     putText ("wrote " <> cs target)
@@ -171,7 +179,7 @@ run = \case
     uuid  <- UUID.nextRandom
     let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
     BS.writeFile wasm bytes
-    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings)
+    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings file)
               `finally` removeFile wasm
     exitWith code
   Docs -> putText "Coming soon, perhaps?  We shall see."
@@ -190,10 +198,12 @@ loadModule file = do
   either (die . renderSyntaxError file) pure (parseProgram file src)
 
 -- | Run the host on a compiled module, with the terminal inherited.
-runNode :: FilePath -> FilePath -> FilePath -> IO ExitCode
-runNode script wasm bindings = do
+runNode :: FilePath -> FilePath -> FilePath -> FilePath -> IO ExitCode
+runNode script wasm bindings source = do
   requireNode
-  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand [script, wasm, "--bindings", bindings]))
+  -- For the compiler endpoint: programs are compiled by this same executable.
+  setEnv "PRIMORDIAL_COMPILER" =<< getExecutablePath
+  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand [script, wasm, "--bindings", bindings, "--source", source]))
     `catch` \(e :: IOException) ->
       die ("could not start node (version 22 or later is needed): " <> show e)
   waitForProcess ph

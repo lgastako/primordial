@@ -51,7 +51,7 @@ with hosts, ports, URLs, credentials or file paths.
   authority. Rough shape:
   ```haskell
   resolve : Resolver -> Iface t -> Name -> Eff (Result ResolveError t)
-  narrow  : Resolver -> NamePattern -> Resolver
+  narrow  : Resolver -> NamePattern -> Eff Resolver
   ```
 - **There are two kinds of endpoint:**
   - *Derived* endpoints are interfaces implemented in-language from endpoints the
@@ -102,7 +102,11 @@ with hosts, ports, URLs, credentials or file paths.
    abstract LLM endpoint, with `Eff`, endpoints, a host runtime and provider
    adapters. See "Effects and the host" below.
 
-After those: hot-swap one function, and add one CAS endpoint backed by IndexedDB.
+6. **Hot swap** (done, v0): a program compiles a new version of itself, hands over its
+   state, and gets control back if the new version fails. See "Hot swapping" below.
+
+After those: the first real self-modification demo (what it is hasn't been decided),
+and one CAS endpoint backed by IndexedDB.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -631,7 +635,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   about a million calls on Linux; browsers will not allow that (Node's default of
   about 1 MB lasts for some ten thousand). Overflow is reported as a runtime error.
 - The module has no imports. It exports `init`, `apply`, `get_main`,
-  `get_rootResolver`, and accessors (`con_tag`, `str_at`, ...) so the host can build
+  `get_resume` (if defined), and accessors (`con_tag`, `str_at`, ...) so the host can build
   and inspect values. The accessors force, so the host never sees a thunk, but any of
   them can run program code and trap (`Runtime.call` explains traps). A runtime trap
   records its message first (`last_error`).
@@ -647,20 +651,26 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
   `data Eff a = Done a | Perform String Wire (Wire -> Eff a)`, with `pure`,
-  `bindEff` and `perform`. The host runs it with a trampoline (`host/eff.mjs`):
+  `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
   perform the request, resume the program with the response. Reading a request forces
   all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
-  module is async, so no JSPI is needed, and the same loop can later sit under a
-  hot-swapping kernel or a test fake.
+  module is async, so no JSPI is needed.
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
   that crosses the boundary in both directions, so the host needs no knowledge of
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
   it in the prelude without changing the host.
-- **Endpoints.** `main : Resolver -> Eff ()`; the platform passes `rootResolver`.
-  `resolve res "llm" "Chat"` returns `Result ResolveError Handle`; `narrow` can only
-  shrink a resolver. The host re-checks every request against its bindings, so a
-  forged `Handle` gains nothing. (A program can still forge a `Resolver` until there
-  are modules with abstract types.) Interfaces so far: `console`, `llm`, `tui`.
+- **Endpoints.** `main : Resolver -> Eff ()`; the host passes a resolver for every bound
+  name. `resolve res "llm" "Chat"` returns `Result ResolveError Handle`, and
+  `narrow res "Chat*"` returns a weaker resolver. Interfaces so far: `console`, `llm`,
+  `tui`, `compiler`, `self`.
+- **Capabilities are tokens** (`host/grants.mjs`). A `Resolver`, `Handle` or `Task` holds a
+  random token; only the host knows what it stands for, and it checks every request.
+  So code can use only what it was given, even though the constructors and `perform`
+  are public, and anything that creates or narrows authority has to be an effect.
+  There must be no global that holds a token. Two gaps are left until there are
+  modules with abstract types: code handed an `Eff` can take it apart and read the token
+  inside, and top-level definitions can replace the prelude's. So the unit that can be
+  contained is a function given a narrowed resolver, not a source file.
 - **Bindings** (`host/bindings.mjs`) map names to real resources in a JSON file kept
   outside the program: provider, base URL, model, and the *name of an environment
   variable* holding the key (never the key). See `examples/bindings.json`.
@@ -672,6 +682,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   a script (tests, no terminal); `ansi.mjs` drives a real terminal directly with
   escape sequences (raw mode, alternate screen, diffing renderer, `keys.mjs` input
   decoder) with no TUI library.
+- **Entry points are type checked** by `compileProgram` (`run`, and `build --program`):
+  `main : Resolver -> Eff ()`, and `resume : Resolver -> Wire -> Eff ()` if there is a
+  definition of that name. Plain `build` (`compileModule`) accepts any `main`.
 - **Tasks (concurrency).** A request can be started in the background and collected
   later: `spawn op request decode : Eff (Task a)`, `awaitAny : [Task a] -> Eff (Maybe a)`
   (the first to finish, which it consumes; the rest keep running, so a lost race drops
@@ -685,6 +698,29 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   requests, the program is still one sequential `Eff`.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
+
+### Hot swapping (`host/kernel.mjs`, `host/compiler.mjs`)
+
+`examples/swap.prim` is a complete small example.
+
+- `compileSource` (interface `compiler`) turns source into an `Artifact`, named by the
+  SHA-256 of its module, or a `CompileError`. The host runs `primordial build --program`
+  with the executable that started it, or the binding's `command`.
+- `selfSwap self artifact state` (interface `self`) starts the new version at `resume`, in a
+  WASM instance and with grants of its own. The state is a `Wire`, copied exactly
+  (`copyWire`). **It returns only if the swap failed**, with the reason.
+- **Trial and rollback.** The old version stays suspended in its `selfSwap` request until
+  the new one calls `selfConfirm`. If the new one traps, calls `selfDecline` or ends
+  first, the old one resumes. Confirm as late as is practical: after it, a crash ends
+  the program. A version on trial can't itself swap.
+- **Tasks outlive versions.** Hand over the ones still running with `taskToWire` and
+  `taskFromWire`, in particular a waiting `tuiNextEventTask`, since a terminal supports
+  only one. A rollback returns the tasks the trial consumed or cancelled. Handles
+  don't carry over; resolve them again.
+- **`self` is the most powerful endpoint**: whoever holds it can install code that gets
+  the full resolver. Never pass it to code that isn't trusted.
+- **Limits:** a new version that computes for ever can't be interrupted (it shares the
+  host's thread), and effects performed during a trial are not undone.
 
 ### Testing the host
 

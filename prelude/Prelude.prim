@@ -254,23 +254,23 @@ wireInt _ = Nothing
 -- consumes it; the others keep running, so nothing is lost by not waiting for
 -- them. A task that is no longer wanted can be cancelled.
 
-data Task a = Task Int (Wire -> a)
+data Task a = Task String (Wire -> a)
 
 mapTask : (a -> b) -> Task a -> Task b
 mapTask f (Task i decode) = Task i (\w -> f (decode w))
 
-taskId : Task a -> Int
+taskId : Task a -> String
 taskId (Task i _) = i
 
 spawn : String -> Wire -> (Wire -> a) -> Eff (Task a)
 spawn op request decode = do
   r <- perform "task.spawn" (WObj [("op", WStr op), ("request", request)])
-  pure (Task (fromMaybe (0 - 1) (wireField "id" r `andThen` wireInt)) decode)
+  pure (Task (fromMaybe "" (wireField "id" r `andThen` wireString)) decode)
 
 -- Nothing if a listed task does not exist (or was already consumed).
 awaitAny : [Task a] -> Eff (Maybe a)
 awaitAny tasks = do
-  r <- perform "task.await" (WObj [("ids", WList (map (\t -> WInt (taskId t)) tasks))])
+  r <- perform "task.await" (WObj [("ids", WList (map taskToWire tasks))])
   pure (case wireField "index" r `andThen` wireInt of
     Nothing -> Nothing
     Just i -> case wireField "response" r of
@@ -280,70 +280,61 @@ awaitAny tasks = do
         [] -> Nothing)
 
 cancelTask : Task a -> Eff ()
-cancelTask (Task i _) = do
-  _ <- perform "task.cancel" (WObj [("id", WInt i)])
+cancelTask t = do
+  _ <- perform "task.cancel" (WObj [("id", taskToWire t)])
   pure ()
 
+-- Tasks keep running when the program is replaced, so one can be part of the
+-- state that is handed over. The new version says how to read the result.
+taskToWire : Task a -> Wire
+taskToWire t = WStr (taskId t)
+
+taskFromWire : (Wire -> a) -> Wire -> Maybe (Task a)
+taskFromWire decode w = case w of
+  WStr i -> Just (Task i decode)
+  _ -> Nothing
+
 -- Endpoints. A program reaches the world only through named, typed endpoints.
--- The resolver is a capability: it says which names its holder may resolve,
--- and can only be narrowed. (Nothing stops a program from building a Resolver
--- itself until the language has modules and abstract types; the host checks
--- every request against its bindings regardless.)
+-- A resolver is a capability: it says which names its holder may resolve, and
+-- can only be narrowed. Resolvers and handles hold tokens that the host gave
+-- out and checks on every request, so making one up achieves nothing.
 
 data Resolver = Resolver String
 
-data Handle = Handle String String
+data Handle = Handle String
 
 data ResolveError = ResolveError String
 
--- The root resolver is handed to main by the platform.
-rootResolver : Resolver
-rootResolver = Resolver "*"
-
--- A name pattern is "*", a prefix followed by "*", or an exact name.
-matchesName : String -> String -> Bool
-matchesName pat name = case unpack pat of
-  ['*'] -> True
-  cs -> case lastMay cs of
-    Just '*' -> isPrefixOf (take (length cs - 1) cs) (unpack name)
-    _ -> pat == name
-
-lastMay : [a] -> Maybe a
-lastMay = last
-
--- Whether every name the inner pattern matches is matched by the outer one.
-patternWithin : String -> String -> Bool
-patternWithin outer inner = case unpack outer of
-  ['*'] -> True
-  oc -> case lastMay oc of
-    Just '*' -> isPrefixOf (take (length oc - 1) oc) (unpack inner)
-    _ -> outer == inner
-
-narrow : Resolver -> String -> Resolver
-narrow (Resolver outer) inner =
-  if patternWithin outer inner then Resolver inner else Resolver ""
+-- A resolver for only the names that match a pattern: "*", a prefix followed
+-- by "*", or an exact name. If the original doesn't allow all of them, the
+-- result resolves nothing.
+narrow : Resolver -> String -> Eff Resolver
+narrow (Resolver token) pattern = do
+  r <- perform "narrow" (WObj [("resolver", WStr token), ("pattern", WStr pattern)])
+  pure (Resolver (fromMaybe "" (wireField "resolver" r `andThen` wireString)))
 
 -- Ask for the endpoint of the given interface bound to a name.
 resolve : Resolver -> String -> String -> Eff (Result ResolveError Handle)
-resolve (Resolver pat) iface name =
-  if matchesName pat name
-    then do
-      r <- perform "resolve" (WObj [("interface", WStr iface), ("name", WStr name)])
-      pure (case wireField "error" r of
-        Just (WStr e) -> Err (ResolveError e)
-        _ -> Ok (Handle iface name))
-    else pure (Err (ResolveError ("access to " <> name <> " is not allowed here")))
+resolve (Resolver token) iface name = do
+  r <- perform "resolve" (WObj [("resolver", WStr token), ("interface", WStr iface), ("name", WStr name)])
+  pure (case wireField "handle" r of
+    Just (WStr h) -> Ok (Handle h)
+    _ -> Err (ResolveError (wireError r)))
+
+-- The host's reason for refusing a request.
+wireError : Wire -> String
+wireError r = fromMaybe "malformed response from the host" (wireField "error" r `andThen` wireString)
 
 -- Console: text lines in and out.
 
 consolePrint : Handle -> String -> Eff ()
-consolePrint (Handle _ name) text = do
-  _ <- perform "console.print" (WObj [("endpoint", WStr name), ("text", WStr text)])
+consolePrint (Handle token) text = do
+  _ <- perform "console.print" (WObj [("endpoint", WStr token), ("text", WStr text)])
   pure ()
 
 consoleReadLine : Handle -> Eff (Maybe String)
-consoleReadLine (Handle _ name) = do
-  r <- perform "console.readLine" (WObj [("endpoint", WStr name)])
+consoleReadLine (Handle token) = do
+  r <- perform "console.readLine" (WObj [("endpoint", WStr token)])
   pure (case wireField "line" r of
     Just (WStr s) -> Just s
     _ -> Nothing)
@@ -366,15 +357,13 @@ encodeMessage (Message role content) =
   WObj [("role", WStr (roleName role)), ("content", WStr content)]
 
 completeRequest : Handle -> [Message] -> Wire
-completeRequest (Handle _ name) messages =
-  WObj [("endpoint", WStr name), ("messages", WList (map encodeMessage messages))]
+completeRequest (Handle token) messages =
+  WObj [("endpoint", WStr token), ("messages", WList (map encodeMessage messages))]
 
 decodeCompletion : Wire -> Result LlmError String
-decodeCompletion r = case wireField "error" r of
-  Just (WStr e) -> Err (LlmError e)
-  _ -> case wireField "text" r of
-    Just (WStr t) -> Ok t
-    _ -> Err (LlmError "malformed response from the host")
+decodeCompletion r = case wireField "text" r of
+  Just (WStr t) -> Ok t
+  _ -> Err (LlmError (wireError r))
 
 llmComplete : Handle -> [Message] -> Eff (Result LlmError String)
 llmComplete h messages = do
@@ -408,12 +397,12 @@ encodeWidget (Status text) = WObj [("type", WStr "status"), ("text", WStr text)]
 encodeWidget (Column ws) = WObj [("type", WStr "column"), ("children", WList (map encodeWidget ws))]
 
 tuiDraw : Handle -> Widget -> Eff ()
-tuiDraw (Handle _ name) widget = do
-  _ <- perform "tui.draw" (WObj [("endpoint", WStr name), ("widget", encodeWidget widget)])
+tuiDraw (Handle token) widget = do
+  _ <- perform "tui.draw" (WObj [("endpoint", WStr token), ("widget", encodeWidget widget)])
   pure ()
 
 nextEventRequest : Handle -> Wire
-nextEventRequest (Handle _ name) = WObj [("endpoint", WStr name)]
+nextEventRequest (Handle token) = WObj [("endpoint", WStr token)]
 
 decodeEvent : Wire -> Event
 decodeEvent r = case wireField "type" r of
@@ -432,6 +421,67 @@ tuiNextEvent h = do
 -- one is consumed.
 tuiNextEventTask : Handle -> Eff (Task Event)
 tuiNextEventTask h = spawn "tui.nextEvent" (nextEventRequest h) decodeEvent
+
+-- The compiler: source text to a compiled program, named by its hash.
+
+data Artifact = Artifact String
+
+data CompileError = CompileError String
+
+decodeArtifact : Wire -> Result CompileError Artifact
+decodeArtifact r = case wireField "artifact" r of
+  Just (WStr hash) -> Ok (Artifact hash)
+  _ -> Err (CompileError (wireError r))
+
+compileSource : Handle -> String -> Eff (Result CompileError Artifact)
+compileSource h source = do
+  r <- perform "compiler.compile" (compileRequest h source)
+  pure (decodeArtifact r)
+
+-- The same, started in the background.
+compileSourceTask : Handle -> String -> Eff (Task (Result CompileError Artifact))
+compileSourceTask h source = spawn "compiler.compile" (compileRequest h source) decodeArtifact
+
+compileRequest : Handle -> String -> Wire
+compileRequest (Handle token) source = WObj [("endpoint", WStr token), ("source", WStr source)]
+
+-- The program itself, through an endpoint of interface "self". Holding one is
+-- as good as holding every endpoint there is, because the program that takes
+-- over is given a resolver for all of them.
+
+data SwapError = SwapError String
+
+-- The source this program was compiled from, if it is known.
+selfSource : Handle -> Eff (Maybe String)
+selfSource (Handle token) = do
+  r <- perform "self.source" (WObj [("endpoint", WStr token)])
+  pure (wireField "source" r `andThen` wireString)
+
+-- Replace this program with a new version, handing it some state. The new
+-- version starts at its own
+--
+--   resume : Resolver -> Wire -> Eff ()
+--
+-- and must call selfConfirm once it is satisfied that it works. If it fails
+-- before that, this program carries on from here with the reason, so this
+-- only ever returns an error. Handles don't survive a swap (resolve them
+-- again); tasks do, and should be handed over.
+selfSwap : Handle -> Artifact -> Wire -> Eff SwapError
+selfSwap (Handle token) (Artifact hash) state = do
+  r <- perform "self.swap" (WObj [("endpoint", WStr token), ("artifact", WStr hash), ("state", state)])
+  pure (SwapError (wireError r))
+
+-- Called by a new version: it works, so drop the old one for good.
+selfConfirm : Handle -> Eff ()
+selfConfirm (Handle token) = do
+  _ <- perform "self.confirm" (WObj [("endpoint", WStr token)])
+  pure ()
+
+-- Called by a new version: go back to the old one, for the given reason.
+selfDecline : Handle -> String -> Eff ()
+selfDecline (Handle token) reason = do
+  _ <- perform "self.decline" (WObj [("endpoint", WStr token), ("reason", WStr reason)])
+  pure ()
 
 andThen : Maybe a -> (a -> Maybe b) -> Maybe b
 andThen Nothing _ = Nothing

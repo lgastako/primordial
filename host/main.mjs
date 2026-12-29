@@ -1,21 +1,20 @@
-// Run a compiled program: node host/main.mjs program.wasm --bindings bindings.json
+// Run a compiled program:
+//   node host/main.mjs program.wasm --bindings bindings.json [--source program.prim]
 //
 // The program's `main` takes the root resolver and returns an effect; the
-// host performs each request through the endpoints the bindings describe.
+// host performs each request through the endpoints the bindings describe. The
+// source is only for programs that ask for their own.
 
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Runtime } from './wasm.mjs';
-import { runEff } from './eff.mjs';
+import { runKernel } from './kernel.mjs';
 import { Host, loadBindings } from './bindings.mjs';
 
-export async function runProgram(wasmPath, bindings, io = {}) {
+export async function runProgram(wasmPath, bindings, { source = null, ...io } = {}) {
   const host = new Host(bindings, io);
   try {
-    const rt = await Runtime.load(wasmPath);
-    const main = rt.global('main');
-    const root = rt.global('rootResolver');
-    await runEff(rt, rt.apply(main, root), (op, req) => host.handle(op, req));
+    await runKernel(host, await Runtime.load(wasmPath), source);
   } finally {
     await host.close();
   }
@@ -36,13 +35,16 @@ const isMain = runAsScript();
 if (isMain) {
   const args = process.argv.slice(2);
   const wasm = args[0];
-  const at = args.indexOf('--bindings');
-  if (!wasm || at < 0 || !args[at + 1]) {
-    console.error('usage: main.mjs PROGRAM.wasm --bindings BINDINGS.json');
+  const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const bindings = option('--bindings');
+  const sourcePath = option('--source');
+  if (!wasm || !bindings) {
+    console.error('usage: main.mjs PROGRAM.wasm --bindings BINDINGS.json [--source PROGRAM.prim]');
     process.exit(2);
   }
   try {
-    await runProgram(wasm, loadBindings(args[at + 1]));
+    await runProgram(wasm, loadBindings(bindings),
+      { source: sourcePath ? readFileSync(sourcePath, 'utf8') : null });
   } catch (e) {
     console.error(`primordial: ${e.message}`);
     process.exit(1);

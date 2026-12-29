@@ -1,0 +1,54 @@
+-- A program that rewrites itself while it runs. It counts for a while, then
+-- edits its own source, compiles that and hands its total over to the result.
+--
+--   primordial run examples/swap.prim --bindings examples/bindings.swap.json
+
+step : Int
+step = 1
+
+main : Resolver -> Eff ()
+main res = count res 0
+
+-- Where a new version takes over, with the total so far.
+resume : Resolver -> Wire -> Eff ()
+resume res state = do
+  self <- resolve res "self" "Self"
+  case self of
+    Err _ -> pure ()
+    Ok me -> case state of
+      WInt total -> do
+        selfConfirm me
+        count res total
+      _ -> selfDecline me "the state is not a number"
+
+count : Resolver -> Int -> Eff ()
+count res total = do
+  console <- resolve res "console" "Out"
+  case console of
+    Err _ -> pure ()
+    Ok out -> do
+      let totals = map (\k -> total + k * step) [1, 2, 3]
+      consolePrint out ("counting by " <> showInt step <> ": " <> intercalate " " (map showInt totals))
+      if step == 1 then improve res out (total + 3 * step) else consolePrint out "done"
+
+-- Replace this program with one that takes bigger steps.
+improve : Resolver -> Handle -> Int -> Eff ()
+improve res out total = do
+  self <- resolve res "self" "Self"
+  compiler <- resolve res "compiler" "Compiler"
+  case (self, compiler) of
+    (Ok me, Ok c) -> do
+      source <- selfSource me
+      result <- compileSource c (rewrite (fromMaybe "" source))
+      case result of
+        Err (CompileError e) -> consolePrint out ("the new version does not compile: " <> e)
+        Ok new -> do
+          SwapError e <- selfSwap me new (WInt total)
+          consolePrint out ("still the old version: " <> e)
+    _ -> consolePrint out "cannot change myself here"
+
+rewrite : String -> String
+rewrite source = intercalate "\n" (map edit (splitLines source))
+
+edit : String -> String
+edit line = if line == "step = 1" then "step = 10" else line
