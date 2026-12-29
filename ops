@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798527028,"nonce":"cHQ8aSlBUNxrX3/U+Ap1sjIVLf0=","message":"Done in 1511bcc. The names are makeFold, stepFold, foldResult, foldList, foldStream, bothFolds, mapFold, mapFoldInput, mapMaybeFold, foldSum, foldCount, foldLast and foldText.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798527028,"nonce":"xTmmz1KO6IJ2a81EZBdRXtJ7yGM=","status":2}]}
