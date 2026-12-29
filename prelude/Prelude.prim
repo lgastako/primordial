@@ -1,6 +1,14 @@
 -- The prelude: definitions every program can use without importing anything.
--- It is prepended to each program (a program's own definitions replace the
--- prelude's of the same name), so it is written in the language itself.
+-- It is a module of its own, compiled with each program. A program that defines a
+-- name that is defined here too has to hide this one to use its own:
+-- import Prelude hiding (name).
+
+infixr 9 .
+infixr 6 <>
+infixr 5 ++
+infixr 3 &&
+infixr 2 ||
+infixr 0 $, $!
 
 -- Booleans
 

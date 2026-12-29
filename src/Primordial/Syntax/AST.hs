@@ -24,6 +24,9 @@ module Primordial.Syntax.AST
   , Name(..)
   , isConName
   , isOperatorName
+  , mainModule
+  , preludeModule
+  , unName
     -- * Syntax
   , Assoc(..)
   , Body(..)
@@ -33,6 +36,8 @@ module Primordial.Syntax.AST
   , Decl(..)
   , Expr(..)
   , Guard(..)
+  , Import(..)
+  , ImportItem(..)
   , Literal(..)
   , Module(..)
   , OpFixity(..)
@@ -87,20 +92,36 @@ stripSpans = over (types @Span) (const noSpan)
 
 -- * Names
 
-newtype Name = Name { unName :: Text }
+-- | The parser makes plain names. "Primordial.Syntax.Resolve" turns those that
+-- stand for a top-level definition into global ones; what is left as it was is
+-- local or built in.
+data Name
+  = Name Text
+  | Global Text Text  -- ^ the module that defines it, and its name there
   deriving (Eq, Generic, Ord, Show)
+
+-- | A name without its module.
+unName :: Name -> Text
+unName = \case
+  Name t     -> t
+  Global _ t -> t
+
+-- | The module of a program that doesn't say otherwise, and the prelude.
+mainModule, preludeModule :: Text
+mainModule    = "Main"
+preludeModule = "Prelude"
 
 -- | Constructors start with an upper-case letter; constructor operators start
 -- with @:@ (like the list constructor @::@).
 isConName :: Name -> Bool
-isConName (Name t) = case T.uncons t of
+isConName n = case T.uncons (unName n) of
   Just (c, _) -> C.isUpper c || c == ':'
   Nothing     -> False
 
 -- | Operators are made of symbol characters (@+@, @<>@, @:@); identifiers are
 -- not, even when used infix with backticks.
 isOperatorName :: Name -> Bool
-isOperatorName (Name t) = case T.uncons t of
+isOperatorName n = case T.uncons (unName n) of
   Just (c, _) -> not (C.isAlpha c || c == '_')
   Nothing     -> False
 
@@ -199,7 +220,17 @@ data Decl
   | DFixity Span OpFixity [Name]          -- ^ @infixl 6 +, -@
   deriving (Eq, Generic, Show)
 
-newtype Module = Module { moduleDecls :: [Decl] }
+data Module = Module
+  { moduleImports :: [Import]
+  , moduleDecls   :: [Decl]
+  } deriving (Eq, Generic, Show)
+
+-- | @import Prelude hiding (f, T(..))@: the module and what is hidden.
+data Import = Import Span Name [ImportItem]
+  deriving (Eq, Generic, Show)
+
+-- | A name in an import, and whether it comes with a type's constructors: @T(..)@.
+data ImportItem = ImportItem Span Name Bool
   deriving (Eq, Generic, Show)
 
 -- * Spans of nodes

@@ -35,7 +35,7 @@ import Text.Megaparsec ( errorBundlePretty )
 -- the group is recursive.
 groupsOf :: Text -> Either Text [([Text], Bool)]
 groupsOf src = do
-  Module ds <- programOf src
+  Module _ ds <- programOf src
   pure [ (sort [ unName n | DFun _ n _ <- gds ], r) | BindGroup gds r <- bindingGroups ds ]
 
 freeVarsOf :: Text -> Either Text [Text]

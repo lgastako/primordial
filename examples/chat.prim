@@ -401,7 +401,7 @@ guide = intercalate "\n"
   , "- `:` means 'has type' and `::` is list cons. So `f : Int -> [Int]` and `x :: xs`. Never the other way round."
   , "- Strings are not lists of characters. Join them with `<>`; join lists with `++`."
   , "  `unpack : String -> [Char]` and `pack : [Char] -> String` convert. `showInt : Int -> String` shows a number."
-  , "- There are no type classes, no `show`, no `return` (use `pure`), no imports, no records, no list comprehensions,"
+  , "- There are no type classes, no `show`, no `return` (use `pure`), no modules, no records, no list comprehensions,"
   , "  no `where` in a case alternative, no as-patterns, no operator sections (write `\\x -> x + 1`), no floats."
   , "- Every `case` and every function must cover all cases, or it does not compile. End guards with `otherwise`."
   , "- `do` works only for the type `Eff`, the type of effects. Every `if` has an `else`."
@@ -422,6 +422,7 @@ guide = intercalate "\n"
   , "- A handle to an endpoint has the type of its interface: `Handle Tui`, `Handle Llm`, `Handle Self`, `Handle Compiler`."
   , "  `resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))`, as in `resolve res llm \"Chat\"`;"
   , "  the interfaces are the values `tui`, `llm`, `self`, `compiler` and `console`."
+  , "- To define a name that is listed here differently, say so in the first line: `import Prelude hiding (zip, last)`."
   , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
 
 -- The lines of every code block in a reply.
@@ -444,13 +445,16 @@ chunkLines : Chunk -> [String]
 chunkLines (Chunk _ above body) = above ++ body
 
 -- Replace the definitions of a source that are defined again in the new
--- lines, and add the ones that weren't there.
+-- lines, and add the ones that weren't there. An import has to come first.
 merge : String -> [String] -> String
-merge source lines = intercalate "\n" (concatMap chunkLines (map replaced old ++ added) ++ [""])
+merge source lines = intercalate "\n" (concatMap chunkLines (imports ++ map replaced old ++ others) ++ [""])
   where
     old = chunks (splitLines source)
     new = chunks lines
     added = map spaced (filter (\c -> not (elem (chunkName c) (map chunkName old))) new)
+    imports = filter isImport added
+    others = filter (\c -> not (isImport c)) added
+    isImport c = chunkName c == "import"
     replaced c = case filter (\n -> chunkName n == chunkName c) new of
       [] -> c
       n :: _ -> keepComment c n

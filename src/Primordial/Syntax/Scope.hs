@@ -23,7 +23,8 @@
 -- Scoping follows Haskell: top-level declarations scope over the whole
 -- module, @let@ and @where@ bindings are recursive, @where@ bindings scope
 -- over all the guards of their equation, and inner bindings shadow outer
--- ones. Module-level definitions also shadow the built-ins.
+-- ones. (Which of several top-level definitions a name stands for has been
+-- decided by "Primordial.Syntax.Resolve".)
 module Primordial.Syntax.Scope
   ( Scope(..)
   , ScopeError(..)
@@ -74,10 +75,10 @@ builtinScope = Scope
 data ScopeError = ScopeError Span Text
   deriving (Eq, Show)
 
--- | Check a module against the built-ins (or any other starting scope).
+-- | Check a module, given the scope of what it imports or of the built-ins.
 -- Errors come back in source order.
 checkModule :: Scope -> Module -> [ScopeError]
-checkModule builtin (Module ds) = sortOn errorStart . concat $
+checkModule builtin (Module _ ds) = sortOn errorStart . concat $
   [ dupErrors "multiple declarations of type" typeDecls
   , dupErrors "multiple declarations of data constructor"
       [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ <- condecls ]

@@ -8,7 +8,9 @@
 -- Grammar sketch (layout blocks marked @{ }@; @::=@ here is grammar notation,
 -- not the cons operator):
 --
--- > module  ::= { topdecl }
+-- > module  ::= { import } { topdecl }
+-- > import  ::= 'import' Con ['hiding' '(' item (',' item)* ')']
+-- > item    ::= var | '(' op ')' | Con ['(' '..' ')']
 -- > topdecl ::= 'data' Con var* ['=' condecl ('|' condecl)*]
 -- >           | 'type' Con var* '=' type
 -- >           | decl
@@ -75,7 +77,23 @@ parseType = runParser (typeP <* eof)
 -- * Declarations
 
 moduleP :: Parser Module
-moduleP = Module . groupClauses <$> block topDecl
+moduleP = Module <$> block importDecl <*> (groupClauses <$> block topDecl)
+
+importDecl :: Parser Import
+importDecl = withSpan $ do
+  keyword "import"
+  n     <- Name <$> conId
+  items <- option [] (keyword "hiding" *> punct '(' *> sepBy item (punct ',') <* punct ')')
+  pure (\s -> Import s n items)
+  where
+    item = withSpan (valueItem <|> conItem)
+    valueItem = do
+      n <- varName <|> Name <$> (punct '(' *> conSym <* punct ')')
+      pure (\s -> ImportItem s n False)
+    conItem = do
+      n        <- Name <$> conId
+      withCons <- option False (True <$ (punct '(' *> reservedOp ".." <* punct ')'))
+      pure (\s -> ImportItem s n withCons)
 
 topDecl :: Parser Decl
 topDecl = dataDecl <|> typeDecl <|> localDecl
@@ -351,7 +369,8 @@ data Stmt
 -- | @do@ without the sugar: @e; rest@ is @bindEff e (\_ -> rest)@, @p <- e;
 -- rest@ is @bindEff e (\p -> rest)@ and @let ds; rest@ is @let ds in rest@.
 -- The last statement is the result. Until the language has classes this is
--- specific to the effect type; the name is the prelude's.
+-- specific to the effect type; the name is the prelude's, whatever the
+-- program defines.
 desugarDo :: Span -> [Stmt] -> Expr
 desugarDo whole = go
   where
@@ -361,7 +380,7 @@ desugarDo whole = go
       SBind s p e : rest -> bindE s e (ELam s [p] (go rest))
       SLet s ds : rest -> ELet s ds (go rest)
       _                -> ETuple whole []  -- unreachable: the parser checks the last statement
-    bindE s m k = EApp s (EApp s (EVar s (Name "bindEff")) m) k
+    bindE s m k = EApp s (EApp s (EVar s (Global preludeModule "bindEff")) m) k
 
 -- | Function application.
 fexp :: Parser Expr

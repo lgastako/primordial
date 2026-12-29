@@ -5,6 +5,8 @@
 - (:) and (::) are swapped.  `:` means "of type" and `::` is the cons operator.
 - All case statements much be complete, it's an error, not a warning to mis a case.
 - `Result` instead of `Either`
+- A program that defines a name the prelude has too must hide the prelude's to use its own:
+  `import Prelude hiding (map)`. There are no other imports yet.
 
 ## Try it
 

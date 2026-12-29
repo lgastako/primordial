@@ -11,6 +11,7 @@
 -- its own.
 module Primordial.Codegen.Desugar
   ( Program(..)
+  , globalText
   , desugarModule
   ) where
 
@@ -34,6 +35,12 @@ import Primordial.Syntax.Deps     ( components
 -- | The top-level definitions of a program.
 newtype Program = Program { programGlobals :: [(Text, Core)] }
   deriving (Eq, Show)
+
+-- | What a top-level definition is called in Core.
+globalText :: Name -> Text
+globalText = \case
+  Name t     -> t
+  Global m t -> m <> "." <> t
 
 type M = StateT Int (Either Text)
 
@@ -85,9 +92,9 @@ primTable = Map.fromList $
 -- prelude that are translated directly: saturated @&&@ and @||@ become
 -- conditionals, and a guard that is @otherwise@ disappears.
 desugarModule :: Set Name -> Module -> Either Text Program
-desugarModule special (Module ds) = evalStateT go 0
+desugarModule special (Module _ ds) = evalStateT go 0
   where
-    go = Program <$> for funs (\(n, clauses) -> (unName n,) <$> funCore env n clauses)
+    go = Program <$> for funs (\(n, clauses) -> (globalText n,) <$> funCore env n clauses)
     funs = [ (n, clauses) | DFun _ n clauses <- ds ]
     env  = Env
       { eLocals  = Map.empty
@@ -135,8 +142,8 @@ rhsCore env (Rhs _ body ws) = bindDecls env ws $ \env' -> case body of
       | always env' c = expr env' e
       | otherwise     = alt <$> (CGuard <$> expr env' c <*> expr env' e) <*> rest
     always env' = \case
-      EVar _ n@(Name "otherwise") -> n `Set.member` eSpecial env' && Map.notMember n (eLocals env')
-      _                           -> False
+      EVar _ n -> unName n == "otherwise" && n `Set.member` eSpecial env' && Map.notMember n (eLocals env')
+      _        -> False
 
 -- | Bind a block of declarations around whatever the continuation builds.
 bindDecls :: Env -> [Decl] -> (Env -> M Core) -> M Core
@@ -251,7 +258,7 @@ app env h args = case h of
       as <- traverse (expr env) args
       case hd of
         HLocal i    -> pure (mkApp (CLocal i) as)
-        HGlobal g   -> pure (mkApp (CGlobal (unName g)) as)
+        HGlobal g   -> pure (mkApp (CGlobal (globalText g)) as)
         HPrim p k   -> applyArity k as (CPrim p)
         HIdentity   -> case as of
           []       -> do i <- fresh; pure (CLam [i] (CLocal i))
@@ -272,7 +279,7 @@ app env h args = case h of
     special g l r = do
       l' <- expr env l
       r' <- expr env r
-      pure $ if g == Name "&&"
+      pure $ if unName g == "&&"
         then CIf l' r' (CCon 0 [])
         else CIf l' (CCon 1 []) r'
 

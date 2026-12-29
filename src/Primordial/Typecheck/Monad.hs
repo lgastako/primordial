@@ -59,6 +59,7 @@ import qualified Data.Text          as T
 import Primordial.Syntax.AST   ( Name( Name )
                                , Span
                                , Type
+                               , unName
                                )
 import Primordial.Typecheck.Types
 
@@ -339,8 +340,8 @@ unify sp expected actual = go expected actual
       Just (TyMeta i) -> bindOrGrow i (tyRow missing more)
       _               -> failWith (notAllowed (Set.toList missing))
     notAllowed ls = case ls of
-      [l] -> "the effect " <> unNameText l <> " is not allowed here"
-      _   -> "the effects " <> T.intercalate ", " (map unNameText ls) <> " are not allowed here"
+      [l] -> "the effect " <> unName l <> " is not allowed here"
+      _   -> "the effects " <> T.intercalate ", " (map unName ls) <> " are not allowed here"
     -- r = {A | r} holds for every row with an A.
     bindOrGrow i = \case
       TyRow ls (Just (TyMeta j)) | i == j -> freshMeta >>= bindMeta i . tyRow ls . Just
@@ -359,7 +360,7 @@ unify sp expected actual = go expected actual
       TyRigid n r -> do
         lr <- gets (IntMap.findWithDefault 0 r . (^. #rigidLevels))
         when (lr > lvl) $
-          failWith ("the type variable '" <> unNameText n
+          failWith ("the type variable '" <> unName n
             <> "' would escape its scope (it is rigid: it comes from a type signature)")
       TyApp f x   -> occursAndLevels i lvl f >> occursAndLevels i lvl x
       TyRow _ r   -> traverse_ (occursAndLevels i lvl) r
@@ -372,4 +373,3 @@ unify sp expected actual = go expected actual
             _      -> ("?", "?")
       throwError . TypeError sp $
         why <> "\n  expected: " <> es <> "\n  actual:   " <> as
-    unNameText (Name n) = n

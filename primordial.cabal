@@ -40,6 +40,7 @@ library
       Primordial.Syntax.Lexer
       Primordial.Syntax.Parser
       Primordial.Syntax.Pretty
+      Primordial.Syntax.Resolve
       Primordial.Syntax.Scope
       Primordial.Typecheck
       Primordial.Typecheck.Exhaustive
@@ -109,6 +110,7 @@ test-suite primordial-test
       Primordial.ForkSpec
       Primordial.HandlerSpec
       Primordial.LazinessSpec
+      Primordial.ResolveSpec
       Primordial.Run
       Primordial.SwapSpec
       Primordial.Syntax.DepsSpec

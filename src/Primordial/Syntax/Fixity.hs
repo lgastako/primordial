@@ -22,6 +22,7 @@ module Primordial.Syntax.Fixity
 import Primordial.Prelude
 
 import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
 
 import Primordial.Syntax.AST
 
@@ -36,19 +37,17 @@ data Context
 data FixityError = FixityError Span Text
   deriving (Eq, Show)
 
--- | Fixities of the operators the language will provide out of the box.
+-- | Fixities of the built-in operators. The prelude declares those of its own.
 defaultFixities :: FixityEnv
 defaultFixities = Map.fromList . concat $
   [ ops AssocRight 9 ["."]
-  , ops AssocLeft  7 ["*", "/", "div", "mod"]
+  , ops AssocLeft  7 ["*", "div", "mod"]
   , ops AssocLeft  6 ["+", "-"]
-  , ops AssocRight 6 ["<>"]
   , ops AssocRight 5 ["::", "++"]
   , ops AssocNone  4 ["==", "/=", "<", "<=", ">", ">="]
   , ops AssocRight 3 ["&&"]
   , ops AssocRight 2 ["||"]
-  , ops AssocLeft  1 [">>", ">>="]
-  , ops AssocRight 0 ["$", "$!", "seq"]
+  , ops AssocRight 0 ["$", "seq"]
   ]
   where
     ops assoc prec names = [ (Name n, OpFixity assoc prec) | n <- names ]
@@ -56,20 +55,25 @@ defaultFixities = Map.fromList . concat $
 lookupFixity :: FixityEnv -> Name -> OpFixity
 lookupFixity env n = Map.findWithDefault (OpFixity AssocLeft 9) n env
 
--- | Add the fixity declarations of a block, shadowing outer ones.
+-- | Add the fixity declarations of a block, shadowing outer ones. An operator that
+-- the block defines without declaring its fixity has nothing to do with an outer one
+-- of that name, so it doesn't get its fixity either.
 withDecls :: [Decl] -> FixityEnv -> Either FixityError FixityEnv
-withDecls ds env = (`Map.union` env) <$> foldlM declare Map.empty declared
+withDecls ds env = (`Map.union` (env `Map.withoutKeys` defined)) <$> foldlM declare Map.empty declared
   where
     declared = [ (s, n, f) | DFixity s f ns <- ds, n <- ns ]
+    defined  = Set.fromList $
+      [ n | DFun _ n _ <- ds ] <> [ c | DData _ _ _ cons <- ds, ConDecl _ c _ <- cons ]
     declare m (s, n, f)
       | Map.member n m =
           Left (FixityError s ("multiple fixity declarations for '" <> unName n <> "'"))
       | otherwise = Right (Map.insert n f m)
 
-resolveModule :: Module -> Either FixityError Module
-resolveModule (Module ds) = do
-  env <- withDecls ds defaultFixities
-  Module <$> traverse (resolveDecl env) ds
+-- | Given the fixities of the operators that the module imports.
+resolveModule :: FixityEnv -> Module -> Either FixityError Module
+resolveModule imported (Module is ds) = do
+  env <- withDecls ds imported
+  Module is <$> traverse (resolveDecl env) ds
 
 resolveDecl :: FixityEnv -> Decl -> Either FixityError Decl
 resolveDecl env = \case
@@ -188,4 +192,4 @@ resolveOps env mkOp mkNeg spanOf items = do
     describe = \case
       AtStart                -> "the start of the expression"
       AfterNegate            -> "prefix '-'"
-      AfterOperator (Name t) -> "'" <> t <> "'"
+      AfterOperator t -> "'" <> unName t <> "'"

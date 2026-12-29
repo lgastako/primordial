@@ -46,7 +46,7 @@ import Primordial.Typecheck.Types
 -- are recorded in the monad ('report'); the types of the bindings that
 -- failed are not meaningful.
 inferModule :: Module -> Infer (Map Name Scheme)
-inferModule (Module ds) = do
+inferModule (Module _ ds) = do
   env0 <- builtinEnv
   env1 <- extendDecls env0 ds
   local (const env1) (inferBlock ds)

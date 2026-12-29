@@ -19,6 +19,7 @@ import Test.QuickCheck ( Property
 
 import qualified Data.Text as T
 
+import Primordial.Syntax.AST     ( Name( Name ) )
 import Primordial.Syntax.Gen     ( genModule )
 import Primordial.Syntax.Helpers ( programOf )
 import Primordial.Typecheck      ( ExhaustiveError( ExhaustiveError )
@@ -31,12 +32,12 @@ import Primordial.Typecheck      ( ExhaustiveError( ExhaustiveError )
 messagesOf :: Text -> [Text]
 messagesOf src = case programOf src of
   Left err -> ["PARSE ERROR: " <> err]
-  Right m  -> [ msg | ExhaustiveError _ msg <- checkExhaustive m ]
+  Right m  -> [ msg | ExhaustiveError _ msg <- checkExhaustive (Name "otherwise") m ]
 
 -- | The check handles every form of syntax, even ill-typed or ill-scoped.
 prop_totalOnGeneratedModules :: Property
 prop_totalOnGeneratedModules = forAll genModule $ \m ->
-  T.length (renderExhaustiveErrors "<generated>" (checkExhaustive m)) >= 0
+  T.length (renderExhaustiveErrors "<generated>" (checkExhaustive (Name "otherwise") m)) >= 0
 
 maybeT :: Text
 maybeT = "data Maybe a = Nothing | Just a\n"
@@ -131,6 +132,6 @@ spec_exhaustive = do
     it "reports each broken match, with its position, in source order" $
       case programOf "f True = 1\ng False = 2\n" of
         Left err -> err `shouldBe` ""
-        Right m  -> renderExhaustiveErrors "t.prim" (checkExhaustive m) `shouldBe`
+        Right m  -> renderExhaustiveErrors "t.prim" (checkExhaustive (Name "otherwise") m) `shouldBe`
           "t.prim:1:1: error:\n  non-exhaustive patterns in 'f': not matched: False\n\
           \t.prim:2:1: error:\n  non-exhaustive patterns in 'g': not matched: True\n"

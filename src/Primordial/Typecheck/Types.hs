@@ -27,7 +27,10 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
 import qualified Data.Text       as T
 
-import Primordial.Syntax.AST ( Name( Name, unName ) )
+import Primordial.Syntax.AST ( Name( Global, Name )
+                             , preludeModule
+                             , unName
+                             )
 
 -- | A monotype.
 --
@@ -101,9 +104,10 @@ metasOf = ordNub . go
 -- * Rendering
 
 -- | Show several types together, naming their unification variables
--- consistently (@t1@, @t2@, ...) across all of them.
+-- consistently (@t1@, @t2@, ...) across all of them, and with the module of types that
+-- have the same name as another.
 renderTys :: [Ty] -> [Text]
-renderTys ts = map (renderWith name) ts
+renderTys ts = map (renderWith name (typeNames ts)) ts
   where
     metas = ordNub (concatMap metasOf ts)
     names = Map.fromList (zip metas [ 1 :: Int .. ])
@@ -114,14 +118,29 @@ renderTys ts = map (renderWith name) ts
 -- @a@, @b@, ... when generalised from inference).
 renderScheme :: Scheme -> Text
 renderScheme (Forall vs t)
-  | null vs   = renderWith metaName t
-  | otherwise = "forall " <> T.unwords (map unName vs) <> ". " <> renderWith metaName t
+  | null vs   = renderWith metaName (typeNames [t]) t
+  | otherwise = "forall " <> T.unwords (map unName vs) <> ". " <> renderWith metaName (typeNames [t]) t
   where
     metaName :: Int -> Text
     metaName i = "t" <> show i
 
-renderWith :: (Int -> Text) -> Ty -> Text
-renderWith meta = go (0 :: Int)
+-- | How to write type constructors so that those of some types can be told apart.
+typeNames :: [Ty] -> Name -> Text
+typeNames ts n
+  | Set.size (Set.filter ((== unName n) . unName) cons) > 1 = case n of
+      Global m t -> m <> "." <> t
+      Name t     -> preludeModule <> "." <> t
+  | otherwise = unName n
+  where
+    cons = foldMap go ts
+    go = \case
+      TyCon c    -> Set.singleton c
+      TyApp f x  -> go f <> go x
+      TyRow ls r -> ls <> foldMap go r
+      _          -> mempty
+
+renderWith :: (Int -> Text) -> (Name -> Text) -> Ty -> Text
+renderWith meta typeName = go (0 :: Int)
   where
     -- Precedences: 0 anything, 1 function argument, 2 type argument.
     go p t = case unwindApp t of
@@ -139,8 +158,8 @@ renderWith meta = go (0 :: Int)
       TyMeta i    -> meta i
       TyRigid n _ -> unName n
       TyBound n   -> unName n
-      TyCon n     -> unName n
-      TyRow ls r  -> "{" <> T.intercalate ", " (map unName (Set.toList ls))
+      TyCon n     -> typeName n
+      TyRow ls r  -> "{" <> T.intercalate ", " (map typeName (Set.toList ls))
         <> maybe "" ((" | " <>) . go 0) r <> "}"
       t@(TyApp _ _) -> "(" <> go 0 t <> ")"
     atom' h = case h of

@@ -49,21 +49,14 @@ import qualified Data.UUID.V4 as UUID
 
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
-import qualified Data.Map.Strict as Map
-import qualified Data.Set        as Set
 
-import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
-                                , checkProgram
+import Primordial.Compile       ( checkProgram
+                                , checkedDefinitions
                                 , compileModule
                                 , compileProgram
+                                , parseWithPrelude
                                 )
 import Primordial.Host         ( withHostDir )
-import Primordial.Syntax        ( parseProgram
-                                , renderSyntaxError
-                                )
-import Primordial.Syntax.AST    ( Module
-                                , Name( Name )
-                                )
 import Primordial.Syntax.Pretty ( renderModule )
 import Primordial.Typecheck      ( renderScheme )
 
@@ -205,26 +198,19 @@ run = \case
     src     <- readSource file
     checked <- either die pure (checkProgram file src)
     if showTypes
-      then for_ (Map.toList (checkedTypes checked)) $ \(n@(Name name), scheme) ->
-        when (n `Set.member` checkedUser checked) $
-          putText (name <> " : " <> renderScheme scheme)
+      then for_ (checkedDefinitions checked) $ \(name, scheme) ->
+        putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
   Run file bindings start -> runHost "main.mjs" file bindings (startArgs start)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
-    m <- loadModule file
+    m <- either die pure . parseWithPrelude file =<< readSource file
     if dumpAst
       then putText (show m)
       else putStr (renderModule m)
   Serve file bindings port address start ->
     runHost "serve.mjs" file bindings (["--port", show port, "--listen", address] <> startArgs start)
   Show -> putText "Showing the application"
-
--- | Read and parse a source file, or exit with the error.
-loadModule :: FilePath -> IO Module
-loadModule file = do
-  src <- readSource file
-  either (die . renderSyntaxError file) pure (parseProgram file src)
 
 -- | The host's arguments for the version to start from.
 startArgs :: StartFrom -> [[Char]]

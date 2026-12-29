@@ -1,5 +1,8 @@
 -- A tour of the syntax the parser understands so far.
 
+-- The prelude has a length too. Hiding it says that this file means its own.
+import Prelude hiding (length)
+
 data List a = Nil | Cons a (List a)
 
 data Maybe a = Nothing | Just a

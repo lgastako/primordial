@@ -8,6 +8,9 @@ and this project adheres to the
 
 ## Unreleased
 
+- A program can't change the prelude any more by defining one of its names, or break it. To use its own
+  definition it has to hide the prelude's: `import Prelude hiding (map)`. Types of the same name in
+  the program and the prelude are different types.
 - `primordial serve FILE --bindings B.json` serves a program to a browser, where it runs in a
   web worker with a terminal or console drawn by the page. Compiling and language models are
   relayed to the server, so keys stay there. Versions are shared with `primordial run`, and

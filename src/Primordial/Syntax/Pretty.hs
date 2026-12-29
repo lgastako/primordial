@@ -56,8 +56,14 @@ renderModule = render . prettyModule
 -- | Top-level declarations are separated by blank lines, except that a type
 -- signature stays attached to the declaration after it.
 prettyModule :: Module -> Doc ann
-prettyModule (Module ds) = go ds <> hardline
+prettyModule (Module is ds) = case is of
+  [] -> go ds <> hardline
+  _  -> vsep (map prettyImport is) <> hardline <> hardline <> go ds <> hardline
   where
+    prettyImport (Import _ n items) = "import" <+> prettyName n <> case items of
+      [] -> mempty
+      _  -> " hiding" <+> parens (hsep (punctuate comma (map prettyItem items)))
+    prettyItem (ImportItem _ n withCons) = prettyVarName n <> (if withCons then "(..)" else mempty)
     go = \case
       []                          -> mempty
       [d]                         -> prettyDecl d
@@ -192,7 +198,7 @@ prettyTypeAt lvl = \case
 -- * Names and literals
 
 prettyName :: Name -> Doc ann
-prettyName (Name t) = pretty t
+prettyName = pretty . unName
 
 -- | A name in a value position: operators get parentheses, @(+)@.
 prettyVarName :: Name -> Doc ann

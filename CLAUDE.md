@@ -417,9 +417,10 @@ Until then, follow `app/Main.hs`:
 ## The front end (`Primordial.Syntax.*`)
 
 The pipeline is: source text → `Parser` → AST with flat operator sequences →
-`Fixity` → resolved AST → `Scope` check → type checker (which infers
-`Deps.bindingGroups` in order) → exhaustiveness → code generation. `Primordial.Compile`
-runs all of it with the prelude prepended.
+`Fixity` → `Resolve` (which definition each name stands for) → `Scope` check → type checker
+(which infers `Deps.bindingGroups` in order) → exhaustiveness → code generation.
+`Primordial.Compile` runs all of it: up to the scope check for the prelude and the program
+separately, and then for both together.
 
 | Module                         | Role                                                                 |
 |--------------------------------|----------------------------------------------------------------------|
@@ -428,6 +429,7 @@ runs all of it with the prelude prepended.
 | `Primordial.Syntax.Lexer`      | Token parsers, comments, literals, and the layout machinery (`block`) |
 | `Primordial.Syntax.Parser`     | The grammar, with a sketch in the module header                      |
 | `Primordial.Syntax.Fixity`     | The Haskell 2010 fixity resolution algorithm, including prefix negation |
+| `Primordial.Syntax.Resolve`    | Name resolution, imports, and what a module exports                  |
 | `Primordial.Syntax.Scope`      | Scope and well-formedness checking: `checkModule builtinScope`, `renderScopeErrors` |
 | `Primordial.Syntax.Deps`       | Free variables and binding groups (SCCs) for inference               |
 | `Primordial.Syntax.Builtins`   | The built-in types, constructors and values, with their types, in surface syntax |
@@ -459,8 +461,9 @@ JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a br
 - **Fixity is resolved after parsing**, so fixity declarations can appear anywhere
   in their scope. Top-level declarations scope over the module, and `let`/`where`
   declarations over their block, including the `let` body. An operator can have
-  only one fixity declaration per scope. Undeclared operators are `infixl 9`;
-  `Fixity.defaultFixities` has the built-ins.
+  only one fixity declaration per scope. Undeclared operators are `infixl 9`, also
+  if one of the same name elsewhere has a fixity. `Fixity.defaultFixities` has the
+  built-ins; the prelude declares those of its own operators.
 - **The pretty-printer parenthesises every operator application, negation and
   annotation.** This means printing never depends on fixities. It also guarantees
   `parse . render == id` (up to spans), and `prop_roundTrip` tests exactly that.
@@ -478,14 +481,21 @@ JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a br
   `y | p : Bool -> z` works and a function type there needs parentheses. The
   round-trip property doesn't exercise this (the printer parenthesises
   annotations), so it has its own tests.
-- **Scope checking doesn't rewrite the tree.** There is no separate "renamed"
-  AST: HM handles shadowing with an ordinary environment, and hashing
-  definitions will need its own canonical naming. `Scope` only validates
-  (all errors at once, in source order) and `Deps` supplies what inference
-  needs. It is not part of `parseProgram`, because most parser tests use
-  undefined names.
-- **Built-ins are a placeholder** (`Primordial.Syntax.Builtins`) until there is a
-  prelude and modules. Module-level definitions shadow them. The table is written
+- **Names say which module they come from.** The parser makes a plain `Name`; `Resolve` turns those
+  that stand for a top-level definition into `Global module name`. What stays plain is local, a type
+  variable, or built in. So later passes can use names as keys of maps without mixing up
+  definitions that are called the same. Show them with `unName`, never as an identity.
+  - Programs are the module `Main`, the prelude is `Prelude`. There are no other modules yet; the
+    design for them is in git-bug afb0c17.
+  - **A name that both the program and the prelude define is ambiguous**, which is an error where
+    it is used, unless the program begins with `import Prelude hiding (f, (<>), T(..))`. `T` hides a
+    type and a constructor of that name, `T(..)` the type and all its constructors.
+  - Syntax always means the prelude's or the built-in definitions, also if they are hidden: `do`
+    is parsed to `Global "Prelude" "bindEff"`. Only the prelude's `otherwise` is a catch-all.
+  - `parseProgram` does no resolving, because most tests of the front end use undefined names or no
+    prelude. `Scope` only validates (all errors at once, in source order).
+- **Built-ins are a placeholder** (`Primordial.Syntax.Builtins`) until there are
+  modules. Programs get them as if the prelude defined them. The table is written
   once, in surface syntax, and both `Scope.builtinScope` and the type checker are
   derived from it, so they cannot drift apart. `Int`, `Char` and `String` are
   primitive types (`String` is not `[Char]`); `Bool` and the list type (type
@@ -507,15 +517,11 @@ JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a br
   `let ds; r` is `let ds in r`). There is no `do` node, so `parse` shows the
   desugared form. It is specific to `Eff` until classes exist; then it should
   target `>>=` (and become a real node). A refutable pattern in a bind is a
-  non-exhaustive lambda, so the exhaustiveness check rejects it. Shadowing
-  `bindEff` changes what `do` means, like Haskell's RebindableSyntax.
-- **Fixity of prelude operators** (`<>` and the rest) lives in
-  `Fixity.defaultFixities`, because the prelude and a program are parsed
-  separately.
+  non-exhaustive lambda, so the exhaustiveness check rejects it.
 
 ### Not supported yet
 
-Operator sections, records, `newtype`, type classes, modules and imports,
+Operator sections, records, `newtype`, type classes, modules (and imports of anything but the prelude),
 as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
@@ -577,14 +583,14 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
   as they declare (so `Maybe` unapplied is an error, and so is passing `Maybe` to
   a higher-kinded parameter). Type synonyms must be fully applied and are expanded
   during conversion.
-- **Types are identified by name.** A user type called `Bool` replaces the built-in
-  one, and then `if` (which needs the built-in `Bool`) will no longer accept its
-  conditions. Content-addressed identity will fix this; until then, don't shadow
-  built-in types.
+- **Types are identified by name and module**, so a program's own `Bool` is not the built-in one that
+  `if` needs. Error messages add the module (`Prelude.Bool`, `Main.Bool`) where two types would
+  look the same.
 
 ### Exhaustiveness (`Primordial.Typecheck.Exhaustive`)
 
-A separate pass, `checkExhaustive :: Module -> [ExhaustiveError]`, which
+A separate pass, `checkExhaustive :: Name -> Module -> [ExhaustiveError]` (the name
+is that of `otherwise`), which
 `primordial check` runs only on a module that type checks. It is syntactic (it
 reads the data declarations and the patterns, not types) and is the Maranget
 pattern-matrix algorithm; an error shows one value that no equation matches.
@@ -601,9 +607,11 @@ pattern-matrix algorithm; an error shows one value that no equation matches.
 ## The language's prelude (`prelude/Prelude.prim`)
 
 Not to be confused with `Primordial.Prelude` (the Haskell one). It is source in the
-language itself, embedded in the compiler with file-embed and **prepended to every
-program**; a program's own definition of a name replaces the prelude's (including
-types and constructors). It holds the booleans, `Maybe`, `Result`, list and string
+language itself, embedded in the compiler with file-embed and compiled with every program,
+as **a module of its own: nothing in a program can change it**. (A program that defines one of
+its names has to hide it to use that; see "Design decisions".) **So a new name in the prelude can
+break programs that define and use the same name**, also stored versions when they are
+recompiled; prefer specific names. It holds the booleans, `Maybe`, `Result`, list and string
 functions, and the whole platform interface: `Wire`, `Eff`, `Resolver`, `Handle`,
 and the typed wrappers for the console, LLM and terminal endpoints. Anything that
 *can* be written in the language is written there; only what can't (integer and
@@ -706,8 +714,6 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     more (`llmNextOp`). `responseCodec`, `answerCodec`, `maybeCodec` and `doneCodec` do that.
   - The state in `selfSwapOp` stays a plain `Wire`: the host reads it apart from the rest and exactly.
   - Only the requests about tasks (`task.*`) are performed without an `Op`.
-  - A program that defines a name of the prelude replaces it there too, and then the prelude may no
-    longer compile. So give helpers and constructors specific names (`LlmReply`, not `Reply`).
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
   that crosses the boundary in both directions, so the host needs no knowledge of
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
@@ -724,9 +730,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   random token; only the host knows what it stands for, and it checks every request.
   So code can use only what it was given, even though the constructors and `perform`
   are public, and anything that creates or narrows authority has to be an effect.
-  There must be no global that holds a token. Two gaps are left until there are
-  modules with abstract types: code handed an `Eff` can take it apart and read the token
-  inside, and top-level definitions can replace the prelude's. So the unit that can be
+  There must be no global that holds a token. One gap is left: code handed an `Eff`
+  can take it apart and read the token inside, or run it under `handling` and be given the handle.
+  Modules with abstract types will only close the first; handlers are to move to a module
+  of their own, so that using them shows (git-bug afb0c17). So the unit that can be
   contained is a function given a narrowed resolver, not a source file.
 - **Bindings** (`host/bindings.mjs`) map names to real resources in a JSON file kept
   outside the program: provider, base URL, model, and the *name of an environment
@@ -873,7 +880,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ### The self-changing chat bot (`examples/chat.prim`)
 
 - The model gets a short guide to the language (`guide`) and the whole source, and replies
-  with only the top-level definitions it changes; `merge` puts them in by name. It
+  with only the top-level definitions it changes; `merge` puts them in by name (an import goes to
+  the top, or replaces the one that is there). It
   can't delete a definition. `Powers` is the row of everything the bot may use, so a change that
   needs a new effect has to change it, which shows on the approval screen.
   Compile errors go back to the model, four attempts in all. **When the language changes, update `guide`.**

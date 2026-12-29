@@ -106,6 +106,11 @@ spec_chat_change = describe "the chat bot changing itself" $ do
     shows' end "bot: Hello!"
     shows' end "john: more"
     shows' end "bot: Of course."
+  it "can define a name of the prelude, with an import at the top" $ do
+    out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
+      [ "Hello!", T.unlines [ "```", "import Prelude hiding (identity)", "", "identity : String -> String", "identity s = s <> \": \"", ""
+          , "speaker : Role -> String", "speaker System = \"system: \"", "speaker User = identity \"john\"", "speaker Assistant = \"bot: \"", "```" ] ]
+    shows' (lastFrame out) "john: hi"
   it "keeps what the model thought on the screen, too" $ do
     out <- chatReplying (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
       [ "[{\"thinking\": \"hmm\"}, \"Hello!\"]", quoted (relabel "john: ") ]

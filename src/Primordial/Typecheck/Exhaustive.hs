@@ -48,18 +48,24 @@ renderExhaustiveErrors file = T.concat . map render
     render (ExhaustiveError (Span (Pos line col) _) msg) =
       cs file <> ":" <> show line <> ":" <> show col <> ": error:\n  " <> msg <> "\n"
 
--- | The matches in a module that don't cover every case, in source order.
-checkExhaustive :: Module -> [ExhaustiveError]
-checkExhaustive (Module ds) =
+-- | The matches in a module that don't cover every case, in source order, given
+-- the name that @otherwise@ has in it.
+checkExhaustive :: Name -> Module -> [ExhaustiveError]
+checkExhaustive otherwiseName (Module _ ds) =
   sortOn (\(ExhaustiveError s _) -> spanStart s) (concatMap (checkDecl env) ds)
   where
-    env = Map.union (conEnvOf ds) (conEnvOf builtinDataDecls)
+    env = Env otherwiseName (Map.union (conEnvOf ds) (conEnvOf builtinDataDecls))
 
 -- * Constructors
 
 -- | For each constructor: its arity and all the constructors of its type, with
 -- their arities.
 type ConEnv = Map Name (Int, [(Name, Int)])
+
+data Env = Env
+  { envOtherwise :: Name
+  , envCons      :: ConEnv
+  }
 
 conEnvOf :: [Decl] -> ConEnv
 conEnvOf ds = Map.fromList
@@ -100,7 +106,7 @@ tupleName :: Int -> Name
 tupleName n = Name ("(" <> T.replicate (max 0 (n - 1)) "," <> ")")
 
 isTuple :: Name -> Bool
-isTuple (Name n) = "(" `T.isPrefixOf` n
+isTuple n = "(" `T.isPrefixOf` unName n
 
 -- * The algorithm
 
@@ -165,9 +171,9 @@ showPat atomic = \case
 
 -- | Check one match: rows of patterns (one row per equation or alternative
 -- whose guards can't fall through) against the number of columns.
-checkMatch :: ConEnv -> Span -> Text -> Int -> [[Pat]] -> Bool -> [ExhaustiveError]
+checkMatch :: Env -> Span -> Text -> Int -> [[Pat]] -> Bool -> [ExhaustiveError]
 checkMatch env sp what n rows guardedAway =
-  case uncovered env n (map (map simplify) rows) of
+  case uncovered (envCons env) n (map (map simplify) rows) of
     Nothing -> []
     Just w  ->
       [ ExhaustiveError sp $
@@ -180,35 +186,35 @@ checkMatch env sp what n rows guardedAway =
 
 -- | Whether a right-hand side always produces a result once its patterns
 -- matched.
-total :: Rhs -> Bool
-total (Rhs _ body _) = case body of
+total :: Env -> Rhs -> Bool
+total env (Rhs _ body _) = case body of
   Unguarded _ -> True
   Guarded gs  -> any (\(Guard _ c _) -> catchAll c) gs
   where
     catchAll = \case
-      EVar _ (Name "otherwise") -> True
-      ECon _ (Name "True")      -> True
-      _                         -> False
+      EVar _ n             -> n == envOtherwise env
+      ECon _ (Name "True") -> True
+      _                    -> False
 
-checkDecl :: ConEnv -> Decl -> [ExhaustiveError]
+checkDecl :: Env -> Decl -> [ExhaustiveError]
 checkDecl env = \case
   DFun sp n clauses ->
     let n'   = case clauses of
           Clause _ ps _ : _ -> length ps
           []                -> 0
-        live = [ ps | Clause _ ps r <- clauses, total r ]
+        live = [ ps | Clause _ ps r <- clauses, total env r ]
         what = "'" <> unName n <> "'"
     in checkMatch env sp what n' live (length live /= length clauses)
          <> concat [ checkRhs env r | Clause _ _ r <- clauses ]
   _ -> []
 
-checkRhs :: ConEnv -> Rhs -> [ExhaustiveError]
+checkRhs :: Env -> Rhs -> [ExhaustiveError]
 checkRhs env (Rhs _ body ws) =
   concatMap (checkDecl env) ws <> case body of
     Unguarded e -> checkExpr env e
     Guarded gs  -> concat [ checkExpr env c <> checkExpr env e | Guard _ c e <- gs ]
 
-checkExpr :: ConEnv -> Expr -> [ExhaustiveError]
+checkExpr :: Env -> Expr -> [ExhaustiveError]
 checkExpr env = go
   where
     go = \case
@@ -220,7 +226,7 @@ checkExpr env = go
       ELet _ ds b   -> concatMap (checkDecl env) ds <> go b
       EIf _ c t e   -> go c <> go t <> go e
       ECase sp e as ->
-        let live = [ [p] | CaseAlt _ p r <- as, total r ]
+        let live = [ [p] | CaseAlt _ p r <- as, total env r ]
         in go e
              <> checkMatch env sp "case expression" 1 live (length live /= length as)
              <> concat [ checkRhs env r | CaseAlt _ _ r <- as ]

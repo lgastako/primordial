@@ -1,33 +1,50 @@
-{-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE DataKinds         #-}
 {-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedLabels  #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell   #-}
 
 -- | The whole pipeline from source text to checked syntax and to a WASM
--- module: parse, add the prelude, scope check, type check, exhaustiveness
--- check, then code generation.
+-- module: parse, resolve names and check the scope, for the prelude and the
+-- program separately; then, for both together, type check, exhaustiveness check
+-- and code generation.
 module Primordial.Compile
   ( Checked(..)
   , checkProgram
+  , checkedDefinitions
   , compileModule
   , compileProgram
+  , parseWithPrelude
   , preludeSource
   ) where
 
 import Primordial.Prelude hiding ( TypeError )
 
+import Control.Lens   ( (%~) )
 import Data.FileEmbed ( embedFile )
 
 import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
 
-import Primordial.Codegen.Desugar ( desugarModule )
+import Primordial.Codegen.Desugar ( desugarModule
+                                  , globalText
+                                  )
 import Primordial.Codegen.Wasm    ( lowerProgram )
-import Primordial.Syntax          ( parseProgram
+import Primordial.Syntax          ( fixProgram
+                                  , parseFlat
                                   , renderSyntaxError
                                   )
 import Primordial.Syntax.AST
-import Primordial.Syntax.Scope    ( builtinScope
+import Primordial.Syntax.Resolve  ( Exports(..)
+                                  , applyImports
+                                  , builtinExports
+                                  , exportsOf
+                                  , overriding
+                                  , resolveNames
+                                  , scopeOf
+                                  , without
+                                  )
+import Primordial.Syntax.Scope    ( ScopeError( ScopeError )
                                   , checkModule
                                   , renderScopeErrors
                                   )
@@ -46,61 +63,72 @@ preludeSource = either (panic . show) identity (decodeUtf8' $(embedFile "prelude
 -- | A program that passed every check.
 data Checked = Checked
   { checkedModule  :: Module               -- ^ prelude and program together
-  , checkedUser    :: Set Name             -- ^ the names the program itself defines
-  , checkedPrelude :: Set Name             -- ^ the prelude names the program didn't replace
+  , checkedPrelude :: Exports              -- ^ what every program can import
   , checkedTypes   :: Map Name Scheme
   }
 
--- | Everything a module defines at top level: values, types and constructors.
-definedNames :: [Decl] -> Set Name
-definedNames ds = Set.fromList $ concat
-  [ case d of
-      DFun _ n _       -> [n]
-      DSig _ ns _      -> ns
-      DData _ n _ cons -> n : [ c | ConDecl _ c _ <- cons ]
-      DType _ n _ _    -> [n]
-      DFixity _ _ ns   -> ns
-  | d <- ds ]
+-- | Fix the operators of a parsed module and resolve its names, given what it can
+-- import, and check its scope. Errors come back rendered.
+resolveModule :: Text -> FilePath -> Exports -> Module -> Either Text Module
+resolveModule self file importable flat = do
+  let (importErrors, imported) = applyImports importable (moduleImports flat)
+  fixed <- first (renderSyntaxError file) (fixProgram (exFixities imported) flat)
+  let (nameErrors, m) = resolveNames self imported fixed
+      -- Syntax can use the prelude's names even where they are hidden: do uses bindEff.
+      behindSyntax = Set.fromList [ n | n@(Global _ _) <- Map.elems (exValues importable) ]
+      scope = scopeOf imported & #valueNames %~ Set.union behindSyntax
+  case importErrors <> nameErrors <> checkModule scope m of
+    []   -> pure m
+    errs -> Left (renderScopeErrors file (sortOn (\(ScopeError s _) -> spanStart s) errs))
 
--- | The prelude's declarations without anything the program redefines.
-withoutShadowed :: Set Name -> [Decl] -> [Decl]
-withoutShadowed user = mapMaybe $ \case
-  DFun s n clauses | n `Set.member` user -> Nothing
-              | otherwise           -> Just (DFun s n clauses)
-  DSig s ns t -> case filter (`Set.notMember` user) ns of
-    []  -> Nothing
-    ns' -> Just (DSig s ns' t)
-  d@(DData _ n _ cons)
-    | any (`Set.member` user) (n : [ c | ConDecl _ c _ <- cons ]) -> Nothing
-    | otherwise -> Just d
-  d@(DType _ n _ _) | n `Set.member` user -> Nothing
-                    | otherwise           -> Just d
-  DFixity s f ns -> case filter (`Set.notMember` user) ns of
-    []  -> Nothing
-    ns' -> Just (DFixity s f ns')
+-- | The prelude, and what a program can import: its definitions, and what is
+-- built in unless the prelude defines it as well.
+loadPrelude :: Either Text (Module, Exports)
+loadPrelude = do
+  flat <- first (renderSyntaxError preludeFile) (parseFlat preludeFile preludeSource)
+  let own = exportsOf preludeModule flat
+  m <- resolveModule preludeModule preludeFile (builtinExports `without` own) flat
+  pure (m, own `overriding` builtinExports)
+
+preludeFile :: FilePath
+preludeFile = "Prelude.prim"
+
+-- | Parse a program to show its syntax. Its names aren't resolved; the prelude
+-- only matters for the fixities of its operators.
+parseWithPrelude :: FilePath -> Text -> Either Text Module
+parseWithPrelude file src = do
+  (_, prelude) <- loadPrelude
+  first (renderSyntaxError file) $ do
+    flat <- parseFlat file src
+    fixProgram (exFixities (snd (applyImports prelude (moduleImports flat)))) flat
 
 -- | Parse and check a program, with the prelude in scope. Errors come back
 -- rendered, in the order the checks run.
 checkProgram :: FilePath -> Text -> Either Text Checked
 checkProgram file src = do
-  Module userDs <- first (renderSyntaxError file) (parseProgram file src)
-  Module preDs  <- first (renderSyntaxError "Prelude.prim") (parseProgram "Prelude.prim" preludeSource)
-  let user    = definedNames userDs
-      preDs'  = withoutShadowed user preDs
-      m       = Module (preDs' <> userDs)
-  case checkModule builtinScope m of
-    []   -> pure ()
-    errs -> Left (renderScopeErrors file errs)
+  (Module _ preDs, prelude) <- loadPrelude
+  Module is ds <- first (renderSyntaxError file) (parseFlat file src)
+    >>= resolveModule mainModule file prelude
+  let m = Module is (preDs <> ds)
+  -- The prelude doesn't depend on the program, so if both together have errors, those
+  -- it has by itself come first, with its name.
+  types <- case checkTypes file m of
+    Left errs -> checkTypes preludeFile (Module [] preDs) >> Left errs
+    ok        -> ok
+  pure Checked { checkedModule = m, checkedPrelude = prelude, checkedTypes = types }
+
+-- | Infer the types of a resolved module and check that its matches are
+-- exhaustive.
+checkTypes :: FilePath -> Module -> Either Text (Map Name Scheme)
+checkTypes file m = do
   types <- first (renderTypeErrors file) (typeCheck m)
-  case checkExhaustive m of
-    []   -> pure ()
+  case checkExhaustive (Global preludeModule "otherwise") m of
+    []   -> pure types
     errs -> Left (renderExhaustiveErrors file errs)
-  pure Checked
-    { checkedModule  = m
-    , checkedUser    = user
-    , checkedPrelude = definedNames preDs'
-    , checkedTypes   = types
-    }
+
+-- | The types of the definitions of the program itself, by name.
+checkedDefinitions :: Checked -> [(Text, Scheme)]
+checkedDefinitions c = [ (n, t) | (Global m n, t) <- Map.toList (checkedTypes c), m == mainModule ]
 
 -- | Compile a module of definitions, whatever the type of its @main@.
 compileModule :: FilePath -> Text -> Either Text ByteString
@@ -112,10 +140,10 @@ compileModule file src = checkProgram file src >>= generate
 compileProgram :: FilePath -> Text -> Either Text ByteString
 compileProgram file src = do
   c <- checkProgram file src
-  when (Name "main" `Map.notMember` checkedTypes c) . Left $
+  when (isNothing (typeOfMine c "main")) . Left $
     file' <> ": a program needs a definition of 'main : " <> mainType <> "'"
   for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff r ()") ] $ \(name, ty) ->
-    for_ (Map.lookup (Name name) (checkedTypes c)) $ \actual ->
+    for_ (typeOfMine c name) $ \actual ->
       unless (hasType c name ty) . Left $
         file' <> ": '" <> name <> "' must have the type " <> ty
           <> ", but it is " <> renderScheme actual
@@ -124,24 +152,25 @@ compileProgram file src = do
     file'    = cs file
     mainType = "Resolver -> Eff r ()"
 
--- | Whether a definition can be used at a type, for some choice of the type's
--- variables: checked by adding another definition that does so. The name can't
--- clash, as it can't be written.
+typeOfMine :: Checked -> Text -> Maybe Scheme
+typeOfMine c name = Map.lookup (Global mainModule name) (checkedTypes c)
+
+-- | Whether a definition of the program can be used at a type, for some choice of
+-- the type's variables: checked by adding a definition that does so, in a module of
+-- its own, where the type means what it does in the prelude.
 hasType :: Checked -> Text -> Text -> Bool
 hasType c name ty = isRight $ do
-  Module probe <- first (renderSyntaxError "") (parseProgram "" ("probe =\n  let\n    accept : (" <> ty <> ") -> ()\n    accept _ = ()\n  in accept " <> name))
-  let Module ds = checkedModule c
-  first (renderTypeErrors "") (typeCheck (Module (ds <> map rename probe)))
-  where
-    hidden = Name "probe#"
-    rename = \case
-      DSig s _ t       -> DSig s [hidden] t
-      DFun s _ clauses -> DFun s hidden clauses
-      d                -> d
+  flat <- first (renderSyntaxError "") . parseFlat "" $
+    "probe =\n  let\n    accept : (" <> ty <> ") -> ()\n    accept _ = ()\n  in accept " <> name
+  let prelude = checkedPrelude c
+      visible = prelude { exValues = Map.insert (Name name) (Global mainModule name) (exValues prelude) }
+  Module _ probe <- resolveModule "Probe" "" visible flat
+  first (renderTypeErrors "") (typeCheck (Module [] (moduleDecls (checkedModule c) <> probe)))
 
 -- | Generate code, exporting the host's entry points.
 generate :: Checked -> Either Text ByteString
 generate c = do
-  let special = Set.fromList [ Name "&&", Name "||", Name "otherwise" ] `Set.intersection` checkedPrelude c
   prog <- desugarModule special (checkedModule c)
-  lowerProgram ["main", "resume"] prog
+  lowerProgram [ (n, globalText (Global mainModule n)) | n <- [ "main", "resume" ] ] prog
+  where
+    special = Set.fromList (map (Global preludeModule) [ "&&", "||", "otherwise" ])

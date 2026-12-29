@@ -839,13 +839,13 @@ liftCode ty nparams params fvs body = do
 
 -- * Whole programs
 
--- | Lower a program to a module. The requested globals get @get_<name>@
--- exports, which evaluate them.
+-- | Lower a program to a module. The requested globals, given with the name to export
+-- them by, get @get_<name>@ exports, which evaluate them.
 --
 -- @init@ only allocates: functions become closures, and everything else a
 -- thunk that runs when it is first needed, so the order doesn't matter and
 -- values may refer to themselves.
-lowerProgram :: [Text] -> Program -> Either Text ByteString
+lowerProgram :: [(Text, Text)] -> Program -> Either Text ByteString
 lowerProgram exported (Program globals) = do
   let names   = map fst globals
       gmap    = Map.fromList (zip names [1 ..])
@@ -869,8 +869,8 @@ lowerProgram exported (Program globals) = do
       userFns   = Map.toAscList (sFuncs st)
       initIdx   = firstUserFn + length userFns
       getters   = [ (tGet, FuncBody [] [GlobalGet g, ReturnCall fForce])
-                  | n <- exported, Just g <- [Map.lookup n gmap] ]
-      getterIdx = zip [initIdx + 1 ..] [ n | n <- exported, Map.member n gmap ]
+                  | (_, n) <- exported, Just g <- [Map.lookup n gmap] ]
+      getterIdx = zip [initIdx + 1 ..] [ e | (e, n) <- exported, Map.member n gmap ]
       funcs     = rt <> map snd userFns <> [initFn] <> getters
       exports   = runtimeExports
         <> [Export "init" ExFunc initIdx]

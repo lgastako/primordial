@@ -226,4 +226,12 @@ genData = DData noSpan
     infixCon  = ConDecl noSpan <$> name conOps <*> vectorOf 2 (smaller genType)
 
 genModule :: Gen Module
-genModule = Module <$> genDecls topDecl
+genModule = Module <$> upTo 2 genImport <*> genDecls topDecl
+
+genImport :: Gen Import
+genImport = Import noSpan <$> name conIds <*> upTo 3 item
+  where
+    item = oneof
+      [ (\n -> ImportItem noSpan n False) <$> name (varIds <> varOps <> conOps)
+      , ImportItem noSpan <$> name conIds <*> arbitrary
+      ]
