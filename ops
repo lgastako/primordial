@@ -1,1 +1,1 @@
-{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":3,"timestamp":1798568640,"nonce":"2q851VohpBLJp/8ECoXh+Dyl2vI=","message":"John's answer: keep it as it is. Versions without a number that no longer compile stay refused; their sources are still in the store.","files":null}]}
+{"author":{"id":"d262898a1254389275d760a0b37995632f74ff8db263a8c2c5dea1d44787a992"},"ops":[{"type":4,"timestamp":1798568640,"nonce":"ka5oDKt2zczAnl3xe/7da/m/rgc=","status":2}]}
