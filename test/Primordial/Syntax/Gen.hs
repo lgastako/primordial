@@ -85,9 +85,15 @@ genType = sized go
           , (2, TFun noSpan <$> sub <*> sub)
           , (1, TTuple noSpan <$> tupleOf sub)
           , (1, TList noSpan <$> sub)
+          , (1, genRow)
           ]
       where
         sub = go (n `div` 3)
+    genRow = do
+      ls   <- upTo 3 (TCon noSpan <$> name conIds)
+      rest <- if null ls then pure Nothing else elements [False, True] >>= \open ->
+        if open then Just . TVar noSpan <$> name varIds else pure Nothing
+      pure (TRow noSpan ls rest)
     atom = oneof
       [ TVar noSpan <$> name varIds
       , TCon noSpan <$> name conIds

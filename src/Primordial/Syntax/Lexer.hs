@@ -207,7 +207,7 @@ reservedOp :: Text -> Parser ()
 reservedOp o = label (cs ("'" <> o <> "'")) . lexeme . try $
   void (string o) <* notFollowedBy (satisfy isSymbolChar)
 
--- | Single-character punctuation: @( ) [ ] ,@ and backtick.
+-- | Single-character punctuation: @( ) [ ] { } ,@ and backtick.
 punct :: Char -> Parser ()
 punct c = lexeme (void (char c)) <?> ['\'', c, '\'']
 

@@ -279,19 +279,28 @@ data Wire
   | WList [Wire]
   | WObj [(String, Wire)]
 
-data Eff a = Done a | Perform String Wire (Wire -> Eff a)
+-- The type of an Eff also says which effects it may have, as a row of the interfaces
+-- whose endpoints it may use: Eff {Llm, Console} a. A function that allows any effects
+-- has a variable for them: Eff r a, or Eff {Llm | r} a for a model and any others. Using an
+-- endpoint is an effect; asking for one (resolve) or waiting for a task is not. A
+-- computation can be used wherever at least its effects are allowed.
+--
+-- The rows find mistakes and tell a reader what to expect. They don't enforce anything,
+-- because perform can be given any row; handles do that (see Endpoints).
 
-pure : a -> Eff a
+data Eff r a = Done a | Perform String Wire (Wire -> Eff r a)
+
+pure : a -> Eff r a
 pure x = Done x
 
-bindEff : Eff a -> (a -> Eff b) -> Eff b
+bindEff : Eff r a -> (a -> Eff r b) -> Eff r b
 bindEff (Done a) f = f a
 bindEff (Perform op w k) f = Perform op w (\r -> bindEff (k r) f)
 
-perform : String -> Wire -> Eff Wire
+perform : String -> Wire -> Eff r Wire
 perform op w = Perform op w Done
 
-mapEff : (a -> b) -> Eff a -> Eff b
+mapEff : (a -> b) -> Eff r a -> Eff r b
 mapEff f m = bindEff m (\a -> pure (f a))
 
 wireField : String -> Wire -> Maybe Wire
@@ -320,13 +329,13 @@ mapTask f (Task i decode) = Task i (\w -> f (decode w))
 taskId : Task a -> String
 taskId (Task i _) = i
 
-spawn : String -> Wire -> (Wire -> a) -> Eff (Task a)
+spawn : String -> Wire -> (Wire -> a) -> Eff r (Task a)
 spawn op request decode = do
   r <- perform "task.spawn" (WObj [("op", WStr op), ("request", request)])
   pure (Task (fromMaybe "" (wireField "id" r `andThen` wireString)) decode)
 
 -- Nothing if a listed task does not exist (or was already consumed).
-awaitAny : [Task a] -> Eff (Maybe a)
+awaitAny : [Task a] -> Eff r (Maybe a)
 awaitAny tasks = do
   r <- perform "task.await" (WObj [("ids", WList (map taskToWire tasks))])
   pure (case wireField "index" r `andThen` wireInt of
@@ -337,7 +346,7 @@ awaitAny tasks = do
         Task _ decode :: _ -> Just (decode w)
         [] -> Nothing)
 
-cancelTask : Task a -> Eff ()
+cancelTask : Task a -> Eff r ()
 cancelTask t = do
   _ <- perform "task.cancel" (WObj [("id", taskToWire t)])
   pure ()
@@ -357,11 +366,11 @@ taskFromWire decode w = case w of
 -- other things as well. A stream can fail, but only at its end; everything that
 -- arrived before that comes first. Read a stream only once: each Wait takes what
 -- has arrived since the last. A stream belongs to the version of the program that
--- opened it, and stops when another version has taken over.
+-- opened it, and stops when another version has taken over. Waiting has the effects r.
 
-data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))
+data Stream r e a = End | Failed e | Next a (Stream r e a) | Wait (Eff r (Task (Stream r e a)))
 
-mapStream : (a -> b) -> Stream e a -> Stream e b
+mapStream : (a -> b) -> Stream r e a -> Stream r e b
 mapStream _ End = End
 mapStream _ (Failed e) = Failed e
 mapStream f (Next x rest) = Next (f x) (mapStream f rest)
@@ -370,7 +379,7 @@ mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
 -- Fold a stream to its end, waiting for nothing else meanwhile. A program that has
 -- more to wait for takes the stream apart itself and uses stepFold. Like awaitAny,
 -- it gives Nothing if a task does not exist, as when a stream is read twice.
-foldStream : Fold a b -> Stream e a -> Eff (Maybe (Result e b))
+foldStream : Fold a b -> Stream r e a -> Eff r (Maybe (Result e b))
 foldStream fold stream = case stream of
   Next x rest -> foldStream (stepFold fold x) rest
   End -> pure (Just (Ok (foldResult fold)))
@@ -384,7 +393,7 @@ foldStream fold stream = case stream of
 
 -- For a stream that is no longer wanted. Cancelling a task that waits for one
 -- does the same.
-stopStream : Stream e a -> Eff ()
+stopStream : Stream r e a -> Eff r ()
 stopStream (Next _ rest) = stopStream rest
 stopStream (Wait next) = bindEff next cancelTask
 stopStream _ = pure ()
@@ -397,7 +406,8 @@ stopStream _ = pure ()
 data Resolver = Resolver String
 
 -- What can be behind an endpoint. These types have no values; they only say, in
--- the type of a handle, which operations it is for.
+-- the type of a handle, which operations it is for, and in the type of an Eff, which
+-- endpoints it may use.
 data Console
 data Llm
 data Tui
@@ -429,13 +439,13 @@ data ResolveError = ResolveError String
 -- A resolver for only the names that match a pattern: "*", a prefix followed
 -- by "*", or an exact name. If the original doesn't allow all of them, the
 -- result resolves nothing.
-narrow : Resolver -> String -> Eff Resolver
+narrow : Resolver -> String -> Eff r Resolver
 narrow (Resolver token) pattern = do
   r <- perform "narrow" (WObj [("resolver", WStr token), ("pattern", WStr pattern)])
   pure (Resolver (fromMaybe "" (wireField "resolver" r `andThen` wireString)))
 
 -- Ask for the endpoint of the given interface bound to a name.
-resolve : Resolver -> Iface i -> String -> Eff (Result ResolveError (Handle i))
+resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))
 resolve (Resolver token) (Iface iface) name = do
   r <- perform "resolve" (WObj [("resolver", WStr token), ("interface", WStr iface), ("name", WStr name)])
   pure (case wireField "handle" r of
@@ -448,12 +458,12 @@ wireError r = fromMaybe "malformed response from the host" (wireField "error" r 
 
 -- Console: text lines in and out.
 
-consolePrint : Handle Console -> String -> Eff ()
+consolePrint : Handle Console -> String -> Eff {Console} ()
 consolePrint (Handle token) text = do
   _ <- perform "console.print" (WObj [("endpoint", WStr token), ("text", WStr text)])
   pure ()
 
-consoleReadLine : Handle Console -> Eff (Maybe String)
+consoleReadLine : Handle Console -> Eff {Console} (Maybe String)
 consoleReadLine (Handle token) = do
   r <- perform "console.readLine" (WObj [("endpoint", WStr token)])
   pure (case wireField "line" r of
@@ -486,31 +496,31 @@ decodeCompletion r = case wireField "text" r of
   Just (WStr t) -> Ok t
   _ -> Err (LlmError (wireError r))
 
-llmComplete : Handle Llm -> [Message] -> Eff (Result LlmError String)
+llmComplete : Handle Llm -> [Message] -> Eff {Llm} (Result LlmError String)
 llmComplete h messages = do
   r <- perform "llm.complete" (completeRequest h messages)
   pure (decodeCompletion r)
 
 -- The same, started in the background.
-llmCompleteTask : Handle Llm -> [Message] -> Eff (Task (Result LlmError String))
+llmCompleteTask : Handle Llm -> [Message] -> Eff {Llm} (Task (Result LlmError String))
 llmCompleteTask h messages = spawn "llm.complete" (completeRequest h messages) decodeCompletion
 
 -- The same, as it is being written. Some models think first, and show it.
 
 data Piece = Thinking String | Writing String
 
-llmStream : Handle Llm -> [Message] -> Eff (Stream LlmError Piece)
+llmStream : Handle Llm -> [Message] -> Eff {Llm} (Stream {Llm} LlmError Piece)
 llmStream h messages = do
   r <- perform "llm.stream" (completeRequest h messages)
   pure (case wireField "stream" r of
     Just stream -> Wait (nextPieces stream)
     Nothing -> Failed (LlmError (wireError r)))
 
-nextPieces : Wire -> Eff (Task (Stream LlmError Piece))
+nextPieces : Wire -> Eff {Llm} (Task (Stream {Llm} LlmError Piece))
 nextPieces stream = spawn "llm.next" (WObj [("stream", stream)]) (decodePieces stream)
 
 -- What has arrived, and then the end if that was all.
-decodePieces : Wire -> Wire -> Stream LlmError Piece
+decodePieces : Wire -> Wire -> Stream {Llm} LlmError Piece
 decodePieces stream r = case wireField "pieces" r of
   Just (WList pieces) -> foldr Next rest (mapMaybe decodePiece pieces)
   _ -> rest
@@ -556,7 +566,7 @@ encodeLine : (Style, String) -> Wire
 encodeLine (Plain, text) = WStr text
 encodeLine (Dim, text) = WObj [("text", WStr text), ("style", WStr "dim")]
 
-tuiDraw : Handle Tui -> Widget -> Eff ()
+tuiDraw : Handle Tui -> Widget -> Eff {Tui} ()
 tuiDraw (Handle token) widget = do
   _ <- perform "tui.draw" (WObj [("endpoint", WStr token), ("widget", encodeWidget widget)])
   pure ()
@@ -571,7 +581,7 @@ decodeEvent r = case wireField "type" r of
                                  (fromMaybe 0 (wireField "height" r `andThen` wireInt))
   _ -> Closed
 
-tuiNextEvent : Handle Tui -> Eff Event
+tuiNextEvent : Handle Tui -> Eff {Tui} Event
 tuiNextEvent h = do
   r <- perform "tui.nextEvent" (nextEventRequest h)
   pure (decodeEvent r)
@@ -579,7 +589,7 @@ tuiNextEvent h = do
 -- The same, started in the background. A terminal supports one waiting
 -- request at a time, so keep a single such task and start the next as each
 -- one is consumed.
-tuiNextEventTask : Handle Tui -> Eff (Task Event)
+tuiNextEventTask : Handle Tui -> Eff {Tui} (Task Event)
 tuiNextEventTask h = spawn "tui.nextEvent" (nextEventRequest h) decodeEvent
 
 -- The compiler: source text to a compiled program, named by a hash of both.
@@ -593,13 +603,13 @@ decodeArtifact r = case wireField "artifact" r of
   Just (WStr hash) -> Ok (Artifact hash)
   _ -> Err (CompileError (wireError r))
 
-compileSource : Handle Compiler -> String -> Eff (Result CompileError Artifact)
+compileSource : Handle Compiler -> String -> Eff {Compiler} (Result CompileError Artifact)
 compileSource h source = do
   r <- perform "compiler.compile" (compileRequest h source)
   pure (decodeArtifact r)
 
 -- The same, started in the background.
-compileSourceTask : Handle Compiler -> String -> Eff (Task (Result CompileError Artifact))
+compileSourceTask : Handle Compiler -> String -> Eff {Compiler} (Task (Result CompileError Artifact))
 compileSourceTask h source = spawn "compiler.compile" (compileRequest h source) decodeArtifact
 
 compileRequest : Handle Compiler -> String -> Wire
@@ -612,7 +622,7 @@ compileRequest (Handle token) source = WObj [("endpoint", WStr token), ("source"
 data SwapError = SwapError String
 
 -- The source this program was compiled from, if it is known.
-selfSource : Handle Self -> Eff (Maybe String)
+selfSource : Handle Self -> Eff {Self} (Maybe String)
 selfSource (Handle token) = do
   r <- perform "self.source" (WObj [("endpoint", WStr token)])
   pure (wireField "source" r `andThen` wireString)
@@ -620,29 +630,29 @@ selfSource (Handle token) = do
 -- Replace this program with a new version, handing it some state. The new
 -- version starts at its own
 --
---   resume : Resolver -> Wire -> Eff ()
+--   resume : Resolver -> Wire -> Eff r ()     (with any effects)
 --
 -- and must call selfConfirm once it is satisfied that it works. If it fails
 -- before that, this program carries on from here with the reason, so this
 -- only ever returns an error. Handles don't survive a swap (resolve them
 -- again); tasks do, and should be handed over.
-selfSwap : Handle Self -> Artifact -> Wire -> Eff SwapError
+selfSwap : Handle Self -> Artifact -> Wire -> Eff {Self} SwapError
 selfSwap h artifact state = selfSwapNoted h "" artifact state
 
 -- The same, with a note on what is new, for the list of versions.
-selfSwapNoted : Handle Self -> String -> Artifact -> Wire -> Eff SwapError
+selfSwapNoted : Handle Self -> String -> Artifact -> Wire -> Eff {Self} SwapError
 selfSwapNoted (Handle token) note (Artifact hash) state = do
   r <- perform "self.swap" (WObj [("endpoint", WStr token), ("artifact", WStr hash), ("note", WStr note), ("state", state)])
   pure (SwapError (wireError r))
 
 -- Called by a new version: it works, so drop the old one for good.
-selfConfirm : Handle Self -> Eff ()
+selfConfirm : Handle Self -> Eff {Self} ()
 selfConfirm (Handle token) = do
   _ <- perform "self.confirm" (WObj [("endpoint", WStr token)])
   pure ()
 
 -- Called by a new version: go back to the old one, for the given reason.
-selfDecline : Handle Self -> String -> Eff ()
+selfDecline : Handle Self -> String -> Eff {Self} ()
 selfDecline (Handle token) reason = do
   _ <- perform "self.decline" (WObj [("endpoint", WStr token), ("reason", WStr reason)])
   pure ()
@@ -652,7 +662,7 @@ data Version = Version Int Artifact String String
 
 -- Every version there has been, the oldest first. Swapping to the artifact of
 -- one goes back to it.
-selfVersions : Handle Self -> Eff [Version]
+selfVersions : Handle Self -> Eff {Self} [Version]
 selfVersions (Handle token) = do
   r <- perform "self.versions" (WObj [("endpoint", WStr token)])
   pure (case wireField "versions" r of

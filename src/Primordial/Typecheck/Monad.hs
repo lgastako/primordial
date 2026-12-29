@@ -33,6 +33,8 @@ module Primordial.Typecheck.Monad
   , instantiate
   , report
   , resolve
+  , openFor
+  , openRow
   , runInfer
   , skolemize
   , unify
@@ -47,8 +49,11 @@ import Control.Lens ( (%~)
                     , (^.)
                     )
 
+import Data.List ( zip3 )
+
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Map.Strict    as Map
+import qualified Data.Set           as Set
 import qualified Data.Text          as T
 
 import Primordial.Syntax.AST   ( Name( Name )
@@ -63,7 +68,9 @@ data TypeError = TypeError Span Text
 
 -- | What a type name stands for.
 data TypeInfo
-  = DataType Int           -- ^ an algebraic or primitive type, with its number of parameters
+  = DataType [Bool]
+    -- ^ an algebraic or primitive type; for each parameter, whether the type is
+    -- covariant in it (see 'openFor')
   | Synonym [Name] Type    -- ^ @type T a b = ...@, expanded wherever it is used
   deriving (Eq, Show)
 
@@ -174,6 +181,7 @@ resolve = \case
   t@(TyMeta i) -> gets (IntMap.lookup i . (^. #substs)) >>= \case
     Just t' -> resolve t'
     Nothing -> pure t
+  TyRow ls (Just r) -> tyRow ls . Just <$> resolve r
   t -> pure t
 
 -- | Apply the substitution everywhere in a type.
@@ -186,12 +194,14 @@ replaceBound :: Map Name Ty -> Ty -> Ty
 replaceBound m = \case
   TyBound n -> Map.findWithDefault (TyBound n) n m
   TyApp f x -> TyApp (replaceBound m f) (replaceBound m x)
+  TyRow l r -> tyRow l (replaceBound m <$> r)
   t         -> t
 
 replaceMetas :: Map Int Ty -> Ty -> Ty
 replaceMetas m = \case
   TyMeta i  -> Map.findWithDefault (TyMeta i) i m
   TyApp f x -> TyApp (replaceMetas m f) (replaceMetas m x)
+  TyRow l r -> tyRow l (replaceMetas m <$> r)
   t         -> t
 
 -- * Schemes
@@ -223,6 +233,71 @@ generalize t0 = do
     varName k = T.singleton (toEnum (fromEnum 'a' + k `mod` 26))
       <> (if k >= 26 then show (k `div` 26) else "")
 
+-- * Rows of effects
+
+-- A computation that has only certain effects can be used where more are allowed.
+-- So where a value is passed on, a row without a rest gets a fresh one. That is only
+-- sound where the type is covariant, so not in the parameters of functions, for example.
+--
+-- It is not done to what a @case@ takes apart, nor to rows deep inside a type
+-- unless something asks for that. Otherwise the parts of the value would share the
+-- fresh variables, and using one of them would add effects to the others.
+
+-- | Open the row of a computation, or of the one that a function returns: the first
+-- @{A}@ in @x -> Eff {A} (Stream {A} e a)@.
+openRow :: Ty -> Infer Ty
+openRow t = zonk t >>= shallow
+
+shallow :: Ty -> Infer Ty
+shallow = overCovariant $ \h -> \case
+  t@(TyRow _ _)               -> openTail t
+  t | h == TyCon (Name "->")  -> shallow t
+    | otherwise               -> pure t
+
+-- | Open the rows of a type as far as the expected type has rows in the same places.
+openFor :: Ty -> Ty -> Infer Ty
+openFor expected actual = do
+  e <- zonk expected
+  a <- zonk actual
+  go True e a
+  where
+    -- The flag: not inside the argument of a type.
+    go outer e a = case (e, a) of
+      (_, TyRow _ _)             -> openTail a
+      (TyMeta _, _) | outer      -> shallow a
+      (TyApp _ _, TyApp _ _)
+        | (h, es) <- unwindApp e, (h', as) <- unwindApp a, h == h', length es == length as -> do
+            flags <- covariance h
+            let outer' = outer && h == TyCon (Name "->")
+            opened <- for (zip3 es as (flags <> repeat False)) $ \(e', a', c) ->
+              if c then go outer' e' a' else pure a'
+            pure (foldl' TyApp h opened)
+      _                          -> pure a
+
+openTail :: Ty -> Infer Ty
+openTail = \case
+  TyRow ls Nothing -> tyRow ls . Just <$> freshMeta
+  t                -> pure t
+
+-- | Change the arguments that a type is covariant in; the function is also given
+-- the type constructor.
+overCovariant :: (Ty -> Ty -> Infer Ty) -> Ty -> Infer Ty
+overCovariant f t = case unwindApp t of
+  (_, [])   -> pure t
+  (h, args) -> do
+    flags <- covariance h
+    foldl' TyApp h <$> for (zip args (flags <> repeat False)) (\(a, c) -> if c then f h a else pure a)
+
+-- | Whether a type constructor is covariant, for each argument.
+covariance :: Ty -> Infer [Bool]
+covariance = \case
+  TyCon (Name "->") -> pure [False, True]
+  TyCon (Name n) | "(" `T.isPrefixOf` n -> pure (repeat True)
+  TyCon n -> asks (Map.lookup n . (^. #envTypes)) <&> \case
+    Just (DataType flags) -> flags
+    _                     -> []
+  _ -> pure []
+
 -- * Unification
 
 -- | @unify span expected actual@ makes the two types equal, or fails with an
@@ -235,12 +310,41 @@ unify sp expected actual = go expected actual
       b' <- resolve b
       case (a', b') of
         (TyMeta i, TyMeta j) | i == j       -> pass
-        (TyMeta i, t)                       -> bindMeta i t
-        (t, TyMeta i)                       -> bindMeta i t
+        (TyMeta i, t)                       -> bindOrGrow i t
+        (t, TyMeta i)                       -> bindOrGrow i t
+        (TyRow ls r, TyRow ms s)            -> rows (ls, r) (ms, s)
+        (TyRow ls r, TyRigid _ _)           -> rows (ls, r) (Set.empty, Just b')
+        (TyRigid _ _, TyRow ms s)           -> rows (Set.empty, Just a') (ms, s)
         (TyCon x, TyCon y) | x == y         -> pass
         (TyRigid _ i, TyRigid _ j) | i == j -> pass
         (TyApp f x, TyApp g y)              -> go f g >> go x y
         _                                   -> failWith "type mismatch"
+    -- Rows are equal if they have the same effects, so what only one has must be
+    -- in the rest of the other.
+    rows (ls, r) (ms, s) = do
+      let (onlyL, onlyM) = (Set.difference ls ms, Set.difference ms ls)
+      case (Set.null onlyL, Set.null onlyM) of
+        (True, True)   -> case (r, s) of
+          (Nothing, Nothing) -> pass
+          _                  -> go (tyRow Set.empty r) (tyRow Set.empty s)
+        (True, False)  -> grow onlyM r s
+        (False, True)  -> grow onlyL s r
+        (False, False)
+          | r == s     -> freshMeta >>= grow (Set.union onlyL onlyM) r . Just
+          | otherwise  -> do
+              more <- freshMeta
+              grow onlyM r (Just more)
+              grow onlyL s (Just more)
+    grow missing rest more = case rest of
+      Just (TyMeta i) -> bindOrGrow i (tyRow missing more)
+      _               -> failWith (notAllowed (Set.toList missing))
+    notAllowed ls = case ls of
+      [l] -> "the effect " <> unNameText l <> " is not allowed here"
+      _   -> "the effects " <> T.intercalate ", " (map unNameText ls) <> " are not allowed here"
+    -- r = {A | r} holds for every row with an A.
+    bindOrGrow i = \case
+      TyRow ls (Just (TyMeta j)) | i == j -> freshMeta >>= bindMeta i . tyRow ls . Just
+      t                                   -> bindMeta i t
     bindMeta i t = do
       t'  <- zonk t
       lvl <- metaLevel i
@@ -258,6 +362,7 @@ unify sp expected actual = go expected actual
           failWith ("the type variable '" <> unNameText n
             <> "' would escape its scope (it is rigid: it comes from a type signature)")
       TyApp f x   -> occursAndLevels i lvl f >> occursAndLevels i lvl x
+      TyRow _ r   -> traverse_ (occursAndLevels i lvl) r
       _           -> pass
     failWith why = do
       e <- zonk expected

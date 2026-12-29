@@ -119,6 +119,9 @@ data Type
   | TFun Span Type Type
   | TTuple Span [Type]       -- ^ @()@ is the empty tuple; never one element
   | TList Span Type
+  | TRow Span [Type] (Maybe Type)
+    -- ^ @{A, B | r}@: a row of effects. The labels are type constructors and the
+    -- rest, if there is one, is a type variable. Without labels, never a rest.
   deriving (Eq, Generic, Show)
 
 -- | One element of a flat, not yet fixity-resolved operator sequence.
@@ -236,6 +239,7 @@ typeSpan = \case
   TFun s _ _ -> s
   TTuple s _ -> s
   TList s _  -> s
+  TRow s _ _ -> s
 
 declSpan :: Decl -> Span
 declSpan = \case

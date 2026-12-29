@@ -14,6 +14,8 @@
 -- >           | decl
 -- > condecl ::= btype conop btype | Con atype*
 -- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
+-- > atype   ::= var | Con | '(' [type (',' type)*] ')' | '[' type ']'
+-- >           | '{' [Con (',' Con)* ['|' var]] '}'
 -- > lhs     ::= var apat* | pat10 varop pat10
 -- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
 -- > exp     ::= opseq [':' type]
@@ -196,11 +198,18 @@ btype = do
     tapp f x = TApp (joinSpan (typeSpan f) (typeSpan x)) f x
 
 atype :: Parser Type
-atype = withSpan (MP.choice [var, con, parens, listT]) <?> "type"
+atype = withSpan (MP.choice [var, con, parens, listT, row]) <?> "type"
   where
     var    = flip TVar . Name <$> varId
     con    = flip TCon . Name <$> conId
     listT  = flip TList <$> (punct '[' *> typeP <* punct ']')
+    row    = punct '{' *> (closed <|> labels)
+    closed = (\s -> TRow s [] Nothing) <$ punct '}'
+    labels = do
+      ls   <- sepBy1 (withSpan con) (punct ',')
+      rest <- optional (reservedOp "|" *> withSpan var)
+      punct '}'
+      pure (\s -> TRow s ls rest)
     parens = do
       ts <- punct '(' *> sepBy typeP (punct ',') <* punct ')'
       pure $ case ts of

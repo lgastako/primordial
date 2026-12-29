@@ -558,7 +558,22 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
   groups are still checked, and errors come back in source order.
 - **Function, list and tuple types are type applications** of `->`, `[]`, `(,)`,
   `(,,)`, ... and `()`, so unification has no special cases for them.
-- **No kinds yet.** Type constructors must be applied to exactly as many arguments
+- **Rows of effects** (`Eff {Llm, Console | r} a`; `TyRow` in `Types`). A row is a set of type
+  names, and perhaps a variable for the rest. Labels are always names, never variables, so
+  unification stays simple. `type Powers = {Tui, Llm}` names a row.
+  - **A closed row limits a definition, not its users.** A computation can be used where more
+    effects are allowed: where a value is passed on, `openFor` and `openRow` (`Monad`) give closed
+    rows a fresh rest. That is only sound in covariant places, so data types record whether they
+    are covariant in each parameter (`Infer.covariance`).
+  - Arguments are opened only as far as the parameter's type has rows; `if`, `case` and equations
+    open just the outermost row; what a `case` takes apart isn't opened at all. Opening more
+    would tie the effects of, say, a stream to those of the code that reads it.
+  - For the same reason the types of parameters are known before a body is checked, from a
+    signature or from the function that a lambda is passed to (`expectParams`).
+  - If the effects of a value get mixed up with its user's anyway, a signature with closed rows
+    on the function that takes the value fixes it.
+- **No kinds yet.** A row can only be written as an argument of a type, but nothing checks that the
+  parameter is meant for one (`Maybe {Llm}` is accepted). Type constructors must be applied to exactly as many arguments
   as they declare (so `Maybe` unapplied is an error, and so is passing `Maybe` to
   a higher-kinded parameter). Type synonyms must be fully applied and are expanded
   during conversion.
@@ -667,16 +682,21 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ## Effects and the host (`host/`, `Primordial.Host`)
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
-  `data Eff a = Done a | Perform String Wire (Wire -> Eff a)`, with `pure`,
+  `data Eff r a = Done a | Perform String Wire (Wire -> Eff r a)`, with `pure`,
   `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
   perform the request, resume the program with the response. Reading a request forces
   all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
   module is async, so no JSPI is needed.
+- **`Eff r a` says which effects it may have**, as a row of the interfaces whose endpoints it
+  uses (see "The type checker"). Using an endpoint is an effect (`consolePrint : Handle Console ->
+  String -> Eff {Console} ()`); resolving one, waiting for a task and `narrow` are not (`Eff r`).
+  Write wrappers with closed rows. `Stream` has a row as well, because it contains an `Eff`.
+  Rows find mistakes but guarantee nothing, because `perform` has any row; the handles do.
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
   that crosses the boundary in both directions, so the host needs no knowledge of
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
   it in the prelude without changing the host.
-- **Endpoints.** `main : Resolver -> Eff ()`; the host passes a resolver for every bound
+- **Endpoints.** `main : Resolver -> Eff r ()`, for any row; the host passes a resolver for every bound
   name. `resolve res llm "Chat"` returns `Result ResolveError (Handle Llm)`, and
   `narrow res "Chat*"` returns a weaker resolver. Interfaces so far: `console`, `llm`,
   `tui`, `compiler`, `self`.
@@ -701,8 +721,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   pieces. It must throw if the reply was cut off (a limit of tokens, a lost connection), so
   that half a reply is never taken for a whole one.
 - **Streaming** (`host/reply.mjs`, `Stream` in the prelude). `llmStream` starts a reply
-  (`llm.stream`) and gives `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff
-  (Task (Stream e a)))`. `Wait` is a task, so `awaitAny` can wait for keys as well; it runs
+  (`llm.stream`) and gives `data Stream r e a = End | Failed e | Next a (Stream r e a) | Wait
+  (Eff r (Task (Stream r e a)))`. `Wait` is a task, so `awaitAny` can wait for keys as well; it runs
   `llm.next`, which returns everything that has arrived since the last time, so a slow
   program gets fewer and longer pieces. Read a stream only once. Cancelling the task that waits
   for it, or `stopStream`, stops the HTTP request. A failure comes last, after all that arrived
@@ -717,10 +737,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   escape sequences (raw mode, alternate screen, diffing renderer, `keys.mjs` input
   decoder) with no TUI library.
 - **Entry points are type checked** by `compileProgram` (`run`, and `build --program`):
-  `main : Resolver -> Eff ()`, and `resume : Resolver -> Wire -> Eff ()` if there is a
+  `main : Resolver -> Eff r ()`, and `resume : Resolver -> Wire -> Eff r ()` if there is a
   definition of that name. Plain `build` (`compileModule`) accepts any `main`.
 - **Tasks (concurrency).** A request can be started in the background and collected
-  later: `spawn op request decode : Eff (Task a)`, `awaitAny : [Task a] -> Eff (Maybe a)`
+  later: `spawn op request decode : Eff r (Task a)`, `awaitAny : [Task a] -> Eff r (Maybe a)`
   (the first to finish, which it consumes; the rest keep running, so a lost race drops
   nothing) and `cancelTask`. `mapTask` lets differently typed tasks share one sum type,
   as `chat.prim` does (`Msg = Ev Event | Reply ...`). Typed wrappers exist as
@@ -808,8 +828,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 - The model gets a short guide to the language (`guide`) and the whole source, and replies
   with only the top-level definitions it changes; `merge` puts them in by name. It
-  can't delete a definition. Compile errors go back to the model, four attempts in all.
-  **When the language changes, update `guide`.**
+  can't delete a definition. `Powers` is the row of everything the bot may use, so a change that
+  needs a new effect has to change it, which shows on the approval screen.
+  Compile errors go back to the model, four attempts in all. **When the language changes, update `guide`.**
 - The new version stays on trial until the next message is sent, which is what makes
   `/undo` and recovery from a crash work. `/versions` goes back further.
 - Thinking stays on the screen, dim, above the answer it led to (`Turn`), and is handed over in a

@@ -95,7 +95,7 @@ async function runVersions(host, first, load, drop) {
           const next = await load(await host.versions.load(request.artifact));
           try {
             if (!next.program.canResume) {
-              throw new Error("the new version has no 'resume : Resolver -> Wire -> Eff ()'");
+              throw new Error("the new version has no 'resume : Resolver -> Wire -> Eff r ()'");
             }
             if (step.stateError !== undefined) throw new Error(step.stateError);
             if (!await host.approves(self, current.artifact.source, next.artifact.source)) {

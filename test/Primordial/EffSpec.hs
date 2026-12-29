@@ -37,11 +37,11 @@ import Primordial.Run     ( runMain
 console :: Text
 console = "{\"Out\": {\"interface\": \"console\"}}"
 
--- | Run @main : Resolver -> Eff ()@ with the "Out" console bound, given the
+-- | Run a program with the "Out" console bound, given the
 -- body of main after it has resolved the console as @out@.
 withOut :: [Text] -> Text
 withOut body = T.unlines $
-  [ "main : Resolver -> Eff ()"
+  [ "main : Resolver -> Eff {Console, Llm} ()"
   , "main res = do"
   , "  r <- resolve res console \"Out\""
   , "  case r of"
@@ -78,11 +78,11 @@ spec_do = describe "do notation" $ do
       ] console >>= (`shouldBe` Right "3")
   it "loops without growing the stack" $
     runProgram (T.unlines
-      [ "count : Handle Console -> Int -> Eff ()"
+      [ "count : Handle Console -> Int -> Eff {Console} ()"
       , "count out n = if n == 0 then consolePrint out \"done\" else do"
       , "  _ <- perform \"nothing\" WNull"
       , "  count out (n - 1)"
-      , "main : Resolver -> Eff ()"
+      , "main : Resolver -> Eff {Console, Llm} ()"
       , "main res = do"
       , "  r <- resolve res console \"Out\""
       , "  case r of"
@@ -91,15 +91,15 @@ spec_do = describe "do notation" $ do
       >>= (`shouldBe` Right "done")
   it "rejects an empty do block and one that ends in a bind" $ do
     compileProgram "t" "main : Int\nmain = do\n" `shouldSatisfy` isLeft
-    compileProgram "t" "main : Eff ()\nmain = do\n  x <- pure 1\n" `shouldSatisfy` isLeft
+    compileProgram "t" "main : Eff r ()\nmain = do\n  x <- pure 1\n" `shouldSatisfy` isLeft
   it "rejects a main the host can't run, and says why" $ do
     compileProgram "t" "main : Int\nmain = 1\n"
-      `shouldBe` Left "t: 'main' must have the type Resolver -> Eff (), but it is Int"
+      `shouldBe` Left "t: 'main' must have the type Resolver -> Eff r (), but it is Int"
     compileProgram "t" "other : Int\nother = 1\n" `shouldSatisfy` isLeft
     compileProgram "t" "main _ = pure ()\n" `shouldSatisfy` isRight
   it "rejects a refutable pattern in a bind, since it isn't exhaustive" $
     compileProgram "t" (T.unlines
-      [ "main : Eff Int"
+      [ "main : Eff r Int"
       , "main = do"
       , "  Just x <- pure (Just 1)"
       , "  pure x" ]) `shouldSatisfy` isLeft
@@ -108,7 +108,7 @@ spec_endpoints :: Spec
 spec_endpoints = describe "endpoints" $ do
   it "reports an unbound name as a Result, not a crash" $
     runProgram (T.unlines
-      [ "main : Resolver -> Eff ()"
+      [ "main : Resolver -> Eff {Console, Llm} ()"
       , "main res = do"
       , "  bad <- resolve res console \"Missing\""
       , "  r <- resolve res console \"Out\""
@@ -120,7 +120,7 @@ spec_endpoints = describe "endpoints" $ do
       >>= (`shouldBe` Right "unbound")
   it "reports an endpoint of the wrong interface" $
     runProgram (T.unlines
-      [ "main : Resolver -> Eff ()"
+      [ "main : Resolver -> Eff {Console, Llm} ()"
       , "main res = do"
       , "  bad <- resolve res llm \"Out\""
       , "  r <- resolve res console \"Out\""
@@ -159,6 +159,9 @@ spec_endpoints = describe "endpoints" $ do
           , "  Ok h -> consolePrint h \"hi\"" ])
     program "console" `shouldSatisfy` isRight
     program "llm" `shouldSatisfy` either (T.isInfixOf "type mismatch") (const False)
+  it "rejects a program that uses more than its type says" $
+    compileProgram "t" (T.replace "{Console, Llm}" "{Llm}" (withOut ["consolePrint out \"hi\""]))
+      `shouldSatisfy` either (T.isInfixOf "the effect Console is not allowed here") (const False)
   it "still checks a handle whose type was made up" $
     printed
       [ "model <- resolve res llm \"Chat\""
@@ -317,7 +320,7 @@ spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
 -- | A program that prints a model's reply piece by piece.
 readsReply :: [Text]
 readsReply =
-  [ "readOn : Handle Console -> Stream LlmError String -> Eff ()"
+  [ "readOn : Handle Console -> Stream {Llm} LlmError String -> Eff {Console, Llm} ()"
   , "readOn out End = consolePrint out \"end\""
   , "readOn out (Failed (LlmError e)) = consolePrint out (\"failed: \" <> e)"
   , "readOn out (Next s rest) = do"

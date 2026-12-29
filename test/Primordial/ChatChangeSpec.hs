@@ -183,7 +183,7 @@ spec_chat_change = describe "the chat bot changing itself" $ do
   it "says how to get out of a change that breaks starting" $ withVersions $ \dir -> do
     let runs = chatWith identity (Just dir)
     _    <- runs [] (say "/change break main" "I have changed" <> [ key "Ctrl-C" ]) yes
-              [ "```\nmain : Resolver -> Eff ()\nmain res = if 1 `div` 0 == 0 then pure () else pure ()\n```" ]
+              [ "```\nmain : Resolver -> Eff r ()\nmain res = if 1 `div` 0 == 0 then pure () else pure ()\n```" ]
     out  <- runs [] [ key "Ctrl-C" ] [] []
     shows' out "divide by zero\n(next time the program starts from version 2; use --version N to start from another, or --fresh"
     out' <- runs [ "--fresh" ] (say "hi" "bot: Hello!" <> [ key "Ctrl-C" ]) [] [ "Hello!" ]

@@ -25,6 +25,7 @@ import Prettyprinter                    ( Doc
                                         , LayoutOptions( LayoutOptions )
                                         , PageWidth( Unbounded )
                                         , align
+                                        , braces
                                         , brackets
                                         , comma
                                         , concatWith
@@ -185,6 +186,8 @@ prettyTypeAt lvl = \case
   TFun _ a b  -> wrapIf (lvl > 0) (prettyTypeAt 1 a <+> "->" <+> prettyTypeAt 0 b)
   TTuple _ ts -> parens (hsep (punctuate comma (map prettyType ts)))
   TList _ t   -> brackets (prettyType t)
+  TRow _ ls r -> braces $ hsep (punctuate comma (map prettyType ls))
+    <> maybe mempty (\t -> " |" <+> prettyType t) r
 
 -- * Names and literals
 

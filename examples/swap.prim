@@ -6,11 +6,11 @@
 step : Int
 step = 1
 
-main : Resolver -> Eff ()
+main : Resolver -> Eff {Console, Self, Compiler} ()
 main res = count res 0
 
 -- Where a new version takes over, with the total so far.
-resume : Resolver -> Wire -> Eff ()
+resume : Resolver -> Wire -> Eff {Console, Self, Compiler} ()
 resume res state = do
   self <- resolve res self "Self"
   case self of
@@ -21,7 +21,7 @@ resume res state = do
         count res total
       _ -> selfDecline me "the state is not a number"
 
-count : Resolver -> Int -> Eff ()
+count : Resolver -> Int -> Eff {Console, Self, Compiler} ()
 count res total = do
   console <- resolve res console "Out"
   case console of
@@ -32,7 +32,7 @@ count res total = do
       if step == 1 then improve res out (total + 3 * step) else consolePrint out "done"
 
 -- Replace this program with one that takes bigger steps.
-improve : Resolver -> Handle Console -> Int -> Eff ()
+improve : Resolver -> Handle Console -> Int -> Eff {Console, Self, Compiler} ()
 improve res out total = do
   self <- resolve res self "Self"
   compiler <- resolve res compiler "Compiler"

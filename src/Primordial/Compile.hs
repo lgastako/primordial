@@ -114,7 +114,7 @@ compileProgram file src = do
   c <- checkProgram file src
   when (Name "main" `Map.notMember` checkedTypes c) . Left $
     file' <> ": a program needs a definition of 'main : " <> mainType <> "'"
-  for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff ()") ] $ \(name, ty) ->
+  for_ [ ("main", mainType), ("resume", "Resolver -> Wire -> Eff r ()") ] $ \(name, ty) ->
     for_ (Map.lookup (Name name) (checkedTypes c)) $ \actual ->
       unless (hasType c name ty) . Left $
         file' <> ": '" <> name <> "' must have the type " <> ty
@@ -122,13 +122,14 @@ compileProgram file src = do
   generate c
   where
     file'    = cs file
-    mainType = "Resolver -> Eff ()"
+    mainType = "Resolver -> Eff r ()"
 
--- | Whether a definition can be used at a type: checked by adding another
--- definition that does so. The name can't clash, as it can't be written.
+-- | Whether a definition can be used at a type, for some choice of the type's
+-- variables: checked by adding another definition that does so. The name can't
+-- clash, as it can't be written.
 hasType :: Checked -> Text -> Text -> Bool
 hasType c name ty = isRight $ do
-  Module probe <- first (renderSyntaxError "") (parseProgram "" ("probe : " <> ty <> "\nprobe = " <> name))
+  Module probe <- first (renderSyntaxError "") (parseProgram "" ("probe =\n  let\n    accept : (" <> ty <> ") -> ()\n    accept _ = ()\n  in accept " <> name))
   let Module ds = checkedModule c
   first (renderTypeErrors "") (typeCheck (Module (ds <> map rename probe)))
   where

@@ -40,7 +40,7 @@ runs src = bindings >>= runProgram src
 -- | Resolves an endpoint or ends the program quietly.
 need :: [Text]
 need =
-  [ "need : Resolver -> Iface i -> String -> (Handle i -> Eff ()) -> Eff ()"
+  [ "need : Resolver -> Iface i -> String -> (Handle i -> Eff r ()) -> Eff r ()"
   , "need res iface name k = do"
   , "  r <- resolve res iface name"
   , "  case r of"
@@ -55,9 +55,9 @@ swapTo handed = swapWith [] handed []
 
 swapWith :: [Text] -> Text -> [Text] -> Text -> Text
 swapWith before handed after new = T.unlines $ need <>
-  [ "main : Resolver -> Eff ()"
+  [ "main : Resolver -> Eff {Console, Self, Compiler, Llm} ()"
   , "main res = need res console \"Out\" (\\out -> need res self \"Self\" (\\self -> need res compiler \"Compiler\" (\\c -> go res out self c)))"
-  , "go : Resolver -> Handle Console -> Handle Self -> Handle Compiler -> Eff ()"
+  , "go : Resolver -> Handle Console -> Handle Self -> Handle Compiler -> Eff {Console, Self, Compiler, Llm} ()"
   , "go res out self c = do" ] <> map ("  " <>) before <>
   [ "  r <- compileSource c new"
   , "  case r of"
@@ -78,11 +78,11 @@ swapWith before handed after new = T.unlines $ need <>
 -- @res@ and @state@.
 version :: [Text] -> Text
 version body = T.unlines $ need <>
-  [ "main : Resolver -> Eff ()"
+  [ "main : Resolver -> Eff {Console, Self, Compiler, Llm} ()"
   , "main _ = pure ()"
-  , "resume : Resolver -> Wire -> Eff ()"
+  , "resume : Resolver -> Wire -> Eff {Console, Self, Compiler, Llm} ()"
   , "resume res state = need res console \"Out\" (\\out -> need res self \"Self\" (\\self -> go res out self state))"
-  , "go : Resolver -> Handle Console -> Handle Self -> Wire -> Eff ()"
+  , "go : Resolver -> Handle Console -> Handle Self -> Wire -> Eff {Console, Self, Compiler, Llm} ()"
   , "go res out self state = do" ] <> map ("  " <>) body
 
 spec_swap :: Spec
@@ -117,16 +117,16 @@ spec_swap = describe "hot swapping" $ do
     fails "ends before confirming" [ "consolePrint out \"new\"" ]
       "new\nold: the new version ended before it confirmed"
   it "stays with the old version when the new one has no resume" $
-    runs (swapTo "WNull" "main : Resolver -> Eff ()\nmain _ = pure ()\n")
-      >>= (`shouldBe` Right "old: the new version has no 'resume : Resolver -> Wire -> Eff ()'")
+    runs (swapTo "WNull" "main : Resolver -> Eff r ()\nmain _ = pure ()\n")
+      >>= (`shouldBe` Right "old: the new version has no 'resume : Resolver -> Wire -> Eff r ()'")
   it "stays with the old version when the state can't be evaluated" $
     runs (swapTo "WInt (1 `div` 0)" (version [ "selfConfirm self" ]))
       >>= (`shouldBe` Right "old: runtime error: divide by zero")
   it "gives the program the compiler's errors" $ do
-    r <- runs (swapTo "WNull" "main : Resolver -> Eff ()\nmain _ = nonsense\n")
+    r <- runs (swapTo "WNull" "main : Resolver -> Eff r ()\nmain _ = nonsense\n")
     r `shouldSatisfy` either (const False) (T.isPrefixOf "not compiled: program.prim:2:10")
     r' <- runs (swapTo "WNull" "main _ = pure ()\nresume : Int\nresume = 1\n")
-    r' `shouldSatisfy` either (const False) (T.isInfixOf "'resume' must have the type Resolver -> Wire -> Eff (), but it is Int")
+    r' `shouldSatisfy` either (const False) (T.isInfixOf "'resume' must have the type Resolver -> Wire -> Eff r (), but it is Int")
   it "does not go back once the new version has confirmed" $ do
     r <- runs (swapTo "WNull" (version [ "selfConfirm self", "consolePrint out (showInt (1 `div` 0))" ]))
     r `shouldBe` Left "primordial: runtime error: divide by zero"
@@ -166,7 +166,7 @@ spec_swap = describe "hot swapping" $ do
       , "  Just t -> Wait (pure t)"
       , "  Nothing -> End)" ]
     textOf =
-      [ "textOf : Stream LlmError Piece -> Eff String"
+      [ "textOf : Stream {Llm} LlmError Piece -> Eff {Llm} String"
       , "textOf s = case s of"
       , "  End -> pure \"\""
       , "  Failed (LlmError e) -> pure (\", then \" <> (if e == \"not a valid stream\" then \"no stream\" else e))"

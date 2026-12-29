@@ -181,6 +181,85 @@ spec_typecheck = do
     it "stops an annotation's variable from escaping" $
       failsWith "the type variable 'a' would escape" "f x = (x : a)\n" `shouldBe` True
 
+  describe "rows of effects" $ do
+    it "infers the effects of a computation, open to more" $ do
+      typeIn "f" (rows "f x = bind (useA x) (\\_ -> useB x)\n")
+        `shouldBe` Right "forall a. Int -> Eff {A, B | a} ()"
+      typeIn "f" (rows "f = done 1\n") `shouldBe` Right "forall a. Eff a Int"
+    it "keeps to the effects of a signature" $ do
+      typeIn "f" (rows "f : Int -> Eff {B, A} ()\nf x = bind (useA x) (\\_ -> useB x)\n")
+        `shouldBe` Right "Int -> Eff {A, B} ()"
+      failsWith "the effect B is not allowed here"
+        (rows "f : Int -> Eff {A} ()\nf x = bind (useA x) (\\_ -> useB x)\n") `shouldBe` True
+      failsWith "the effect A is not allowed here" (rows "f : Int -> Eff {} ()\nf x = useA x\n") `shouldBe` True
+      failsWith "the effect A is not allowed here" (rows "f : Int -> Eff r ()\nf x = useA x\n") `shouldBe` True
+    it "lets a signature allow more than is used" $
+      typeIn "f" (rows "f : Eff {A, B} ()\nf = useA 1\n") `shouldBe` Right "Eff {A, B} ()"
+    it "uses a computation where more is allowed, wherever its value is passed on" $ do
+      let ok src = typeIn "g" (rows src) `shouldBe` Right "Int -> Eff {A, B} ()"
+          g body = "g : Int -> Eff {A, B} ()\ng x = " <> body <> "\n"
+      ok (g "useA x")
+      ok (g "if x == 1 then useA x else useB x")
+      ok (g "case x of\n  1 -> useA x\n  _ -> useB x")
+      ok (g "case [useA x, useB x] of\n  e :: _ -> e\n  [] -> done ()")
+      ok (g "case (useA, useB) of\n  (a, b) -> bind (a x) (\\_ -> b x)")
+      ok (g "let h : Int -> Eff {A} ()\n          h y = useA y\n    in bind (h x) (\\_ -> useB x)")
+      ok (g "bind (bind (useA x) (\\_ -> done 1)) useB")
+      ok ("k : Eff {A} () -> Eff {A, B} ()\nk e = bind e (\\_ -> useB 1)\n" <> g "k (useA x)")
+    it "does not let a function be called with more effects than it takes" $ do
+      failsWith "the effect B is not allowed here"
+        (rows "k : Eff {A} () -> Int\nk e = 1\nf = k (useB 1)\n") `shouldBe` True
+      failsWith "the effect B is not allowed here"
+        (rows "h : (Int -> Eff {A} ()) -> Int\nh e = 1\nf = h (\\x -> bind (useA x) useC)\nuseC : () -> Eff {B} ()\nuseC _ = useB 1\n")
+        `shouldBe` True
+    it "only adds effects where a type produces values" $ do
+      let sink = "data Sink r = Sink (Eff r () -> Int)\ns : Sink {A}\ns = Sink (\\e -> 1)\nk : Sink {A, B} -> Int\nk x = 1\n"
+          nested = "data Box r = Box (Sink r)\nb : Box {A}\nb = Box s\nl : Box {A, B} -> Int\nl x = 1\n"
+          source = "data Source r = Source (Int -> Eff r ()) | More (Source r)\ns : Source {A}\ns = Source useA\nk : Source {A, B} -> Int\nk x = 1\n"
+      failsWith "the effect B is not allowed here" (rows (sink <> "f = k s\n")) `shouldBe` True
+      failsWith "the effect B is not allowed here" (rows (sink <> nested <> "f = l b\n")) `shouldBe` True
+      typeIn "f" (rows (source <> "f = k s\n")) `shouldBe` Right "Int"
+    it "keeps the effects of what is taken out of a value apart from those of its use" $
+      typeIn "f" (rows (T.unlines
+        [ "data Str r = End | Wait (Eff r (Str r))"
+        , "keep : Str {A} -> Int"
+        , "keep s = 1"
+        , "f : Str {A} -> Eff {A, B} Int"
+        , "f s = case s of"
+        , "  End -> done 0"
+        , "  Wait next -> bind next (\\more -> bind (useB 1) (\\_ -> done (keep more)))" ]))
+        `shouldBe` Right "Str {A} -> Eff {A, B} Int"
+    it "does the same for a value that comes out of a computation" $
+      typeIn "f" (rows (T.unlines
+        [ "data Str r = End | Wait (Eff r (Str r))"
+        , "keep : Str {A} -> Int"
+        , "keep s = 1"
+        , "open : Int -> Eff {A} (Str {A})"
+        , "open n = done End"
+        , "f : Bool -> Eff {A, B} Int"
+        , "f b = bind (if b then open 1 else done End) (\\s -> case s of"
+        , "  Wait next -> bind next (\\more -> bind (useB 1) (\\_ -> done (keep more)))"
+        , "  End -> done (keep s))" ]))
+        `shouldBe` Right "Bool -> Eff {A, B} Int"
+    it "opens rows inside other types where a parameter has more effects" $
+      typeIn "f" (rows "k : [(Int, Eff {A, B} ())] -> Int\nk es = 1\nes : [(Int, Eff {A} ())]\nes = [(1, useA 1)]\nf = k es\n")
+        `shouldBe` Right "Int"
+    it "passes on the effects of arguments" $ do
+      let twice = "twice : Eff r a -> Eff {B | r} a\ntwice m = bind (useB 1) (\\_ -> wrap m)\nwrap : Eff r a -> Eff {B | r} a\nwrap m = wrap m\n"
+      typeIn "f" (rows (twice <> "f = twice (useA 1)\n")) `shouldBe` Right "forall a. Eff {A, B | a} ()"
+      failsWith "the effect A is not allowed here"
+        (rows (twice <> "f : Eff {B} ()\nf = twice (useA 1)\n")) `shouldBe` True
+    it "allows a synonym for a row" $
+      typeIn "f" (rows "type Both = {A, B}\nf : Eff Both ()\nf = useB 1\n") `shouldBe` Right "Eff {A, B} ()"
+    it "infers recursive computations" $
+      typeIn "f" (rows "f n = if n == 0 then done () else bind (useA n) (\\_ -> f (n - 1))\n")
+        `shouldBe` Right "forall a. Int -> Eff {A | a} ()"
+    it "rejects what is not a row of effects" $ do
+      failsWith "a row of effects can only be the argument" (rows "f : {A}\nf = f\n") `shouldBe` True
+      failsWith "'List' can't be an effect" (rows "data List a = Nil\nf : Eff {List} ()\nf = f\n") `shouldBe` True
+      failsWith "SCOPE ERROR: type not in scope: 'C'" (rows "f : Eff {C} ()\nf = f\n") `shouldBe` True
+      failsWith "PARSE ERROR" (rows "f : Eff {a} ()\nf = f\n") `shouldBe` True
+
   describe "type errors" $ do
     it "reports a mismatched argument at the argument" $
       case typeCheckMessages "f = 1 + 'c'\n" of
@@ -224,3 +303,20 @@ typeCheckMessages src = case programOf src of
   Right m  -> case typeCheck m of
     Left errs -> [ renderTypeErrors "t.prim" [e] | e <- errs ]
     Right _   -> []
+
+-- | A module with an effect type, two effects and a way to use each.
+rows :: Text -> Text
+rows src = T.unlines
+  [ "data A"
+  , "data B"
+  , "data Eff r a = Done a | Perform Int (Int -> Eff r a)"
+  , "done : a -> Eff r a"
+  , "done x = Done x"
+  , "bind : Eff r a -> (a -> Eff r b) -> Eff r b"
+  , "bind (Done a) f = f a"
+  , "bind (Perform n k) f = Perform n (\\r -> bind (k r) f)"
+  , "useA : Int -> Eff {A} ()"
+  , "useA n = Perform n (\\_ -> Done ())"
+  , "useB : Int -> Eff {B} ()"
+  , "useB n = Perform n (\\_ -> Done ())"
+  ] <> src

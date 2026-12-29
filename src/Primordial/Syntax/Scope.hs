@@ -270,6 +270,7 @@ checkType scope tvars = go
       TFun _ a b  -> go a <> go b
       TTuple _ ts -> concatMap go ts
       TList _ t   -> go t
+      TRow _ ls r -> concatMap go (ls <> toList r)
 
 typeCons :: Type -> [Name]
 typeCons = \case
@@ -279,6 +280,7 @@ typeCons = \case
   TFun _ a b  -> typeCons a <> typeCons b
   TTuple _ ts -> concatMap typeCons ts
   TList _ t   -> typeCons t
+  TRow _ ls _ -> concatMap typeCons ls
 
 -- * Helpers
 

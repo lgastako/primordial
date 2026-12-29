@@ -15,6 +15,7 @@ module Primordial.Typecheck.Types
   , tyFun
   , tyInt
   , tyList
+  , tyRow
   , tyString
   , tyTuple
   , unwindApp
@@ -23,6 +24,7 @@ module Primordial.Typecheck.Types
 import Primordial.Prelude
 
 import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
 import qualified Data.Text       as T
 
 import Primordial.Syntax.AST ( Name( Name, unName ) )
@@ -38,6 +40,9 @@ data Ty
   | TyBound Name       -- ^ a variable bound by a 'Scheme'; only inside one
   | TyCon Name
   | TyApp Ty Ty
+  | TyRow (Set Name) (Maybe Ty)
+    -- ^ a row of effects: these, and those of the rest if there is one. Make
+    -- them with 'tyRow'. The rest is a variable once 'Primordial.Typecheck.Monad.resolve'd.
   deriving (Eq, Show)
 
 -- | A type quantified over the named variables.
@@ -58,6 +63,14 @@ tyFun a = TyApp (TyApp (TyCon (Name "->")) a)
 
 tyList :: Ty -> Ty
 tyList = TyApp (TyCon (Name "[]"))
+
+-- | A row of effects. Rows are sets, so merging what is known of the rest is a
+-- union, and a row of nothing but a rest is the rest.
+tyRow :: Set Name -> Maybe Ty -> Ty
+tyRow ls = \case
+  Just (TyRow ms rest) -> tyRow (Set.union ls ms) rest
+  Just rest | Set.null ls -> rest
+  rest -> TyRow ls rest
 
 -- | The type of a tuple: @()@ for none (never one).
 tyTuple :: [Ty] -> Ty
@@ -82,6 +95,7 @@ metasOf = ordNub . go
     go = \case
       TyMeta i  -> [i]
       TyApp f x -> go f <> go x
+      TyRow _ r -> foldMap go r
       _         -> []
 
 -- * Rendering
@@ -126,6 +140,8 @@ renderWith meta = go (0 :: Int)
       TyRigid n _ -> unName n
       TyBound n   -> unName n
       TyCon n     -> unName n
+      TyRow ls r  -> "{" <> T.intercalate ", " (map unName (Set.toList ls))
+        <> maybe "" ((" | " <>) . go 0) r <> "}"
       t@(TyApp _ _) -> "(" <> go 0 t <> ")"
     atom' h = case h of
       TyApp _ _ -> "(" <> go 0 h <> ")"
