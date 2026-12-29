@@ -115,6 +115,7 @@ genPat = sized go
           [ (3, atom)
           , (2, PCon noSpan <$> used conIds <*> upTo 2 sub)
           , (2, (\o l r -> PCon noSpan o [l, r]) <$> used conOps <*> sub <*> sub)
+          , (1, PRecord noSpan <$> used conIds <*> genFields sub)
           , (1, PTuple noSpan <$> tupleOf sub)
           , (1, PList noSpan <$> upTo 3 sub)
           ]
@@ -127,6 +128,9 @@ genPat = sized go
       , (\c -> PCon noSpan c []) <$> used conIds
       ]
 
+genFields :: Gen a -> Gen [Field a]
+genFields g = choose (1, 2) >>= \k -> vectorOf k (Field noSpan <$> name varIds <*> g)
+
 -- * Expressions
 
 genExpr :: Gen Expr
@@ -138,6 +142,9 @@ genExpr = sized go
           [ (3, atom)
           , (3, EApp noSpan <$> sub <*> sub)
           , (3, EOp noSpan <$> anyOp used <*> sub <*> sub)
+          , (1, ERecord noSpan <$> used conIds <*> genFields sub)
+          , (2, (\e f -> EField noSpan e f []) <$> sub <*> name varIds)
+          , (1, (\e fs -> EUpdate noSpan e fs []) <$> sub <*> genFields sub)
           , (1, ENeg noSpan <$> sub)
           , (1, ELam noSpan <$> pats1 <*> sub)
           , (1, ELet noSpan <$> smaller (genDecls localDecl) <*> sub)
@@ -228,10 +235,14 @@ genData :: Gen Decl
 genData = DData noSpan
   <$> name conIds
   <*> upTo 2 genParam
-  <*> upTo 3 (oneof [prefixCon, infixCon])
+  <*> upTo 3 (oneof [prefixCon, recordCon, infixCon])
   where
-    prefixCon = ConDecl noSpan <$> name conIds <*> upTo 2 (smaller genType)
-    infixCon  = ConDecl noSpan <$> name conOps <*> vectorOf 2 (smaller genType)
+    prefixCon = ConDecl noSpan <$> name conIds <*> pure [] <*> upTo 2 (smaller genType)
+    recordCon = do
+      fs <- choose (1, 3) >>= \k -> vectorOf k ((,) <$> name varIds <*> smaller genType)
+      n  <- name conIds
+      pure (ConDecl noSpan n (map fst fs) (map snd fs))
+    infixCon  = ConDecl noSpan <$> name conOps <*> pure [] <*> vectorOf 2 (smaller genType)
 
 genModule :: Gen Module
 genModule = Module <$> oneof [pure Nothing, Just <$> genHeader] <*> upTo 2 genImport <*> genDecls topDecl

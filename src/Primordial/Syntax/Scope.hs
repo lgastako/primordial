@@ -74,7 +74,7 @@ builtinScope :: Scope
 builtinScope = Scope
   { valueNames = Set.fromList (map fst builtinSigs)
   , conArities = Map.fromList
-      [ (n, length ts) | DData _ _ _ condecls <- builtinDataDecls, ConDecl _ n ts <- condecls ]
+      [ (n, length ts) | DData _ _ _ condecls <- builtinDataDecls, ConDecl _ n _ ts <- condecls ]
   , typeNames  = Set.fromList $
       builtinPrimTypes <> [ n | DData _ n _ _ <- builtinDataDecls ]
   }
@@ -100,7 +100,7 @@ checkModule :: Scope -> Module -> [ScopeError]
 checkModule builtin (Module _ _ ds) = sortOn (spanStart . errorSpan) . concat $
   [ dupErrors "multiple declarations of type" typeDecls
   , dupErrors "multiple declarations of data constructor"
-      [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ <- condecls ]
+      [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ _ <- condecls ]
   , concatMap (checkTypeDecl scope) ds
   , synonymCycles ds
   , checkDecls scope ds
@@ -111,7 +111,7 @@ checkModule builtin (Module _ _ ds) = sortOn (spanStart . errorSpan) . concat $
     scope = builtin
       & #typeNames  %~ Set.union (Set.fromList (map snd typeDecls))
       & #conArities %~ Map.union (Map.fromList
-          [ (n, length ts) | DData _ _ _ condecls <- ds, ConDecl _ n ts <- condecls ])
+          [ (n, length ts) | DData _ _ _ condecls <- ds, ConDecl _ n _ ts <- condecls ])
       & bindValues (map snd (declBinders ds))
 
 -- | One error per line of output, like a compiler: @file:line:col: error:@.
@@ -126,7 +126,10 @@ checkTypeDecl :: Scope -> Decl -> [ScopeError]
 checkTypeDecl scope = \case
   DData s _ ps condecls -> let vs = map paramName ps in
     distinctVars s vs
-      <> concat [ checkType scope (Just (Set.fromList vs)) t | ConDecl _ _ ts <- condecls, t <- ts ]
+      <> concat [ checkType scope (Just (Set.fromList vs)) t | ConDecl _ _ _ ts <- condecls, t <- ts ]
+      <> concat [ dupErrors "multiple declarations of field" (map ((,) s') fs) | ConDecl s' _ fs _ <- condecls ]
+      <> [ ScopeError s' "only a type with one constructor can have names for its fields"
+         | length condecls > 1, ConDecl s' _ (_ : _) _ <- condecls ]
   DType s _ ps t -> let vs = map paramName ps in
     distinctVars s vs <> checkType scope (Just (Set.fromList vs)) t
   _ -> []
@@ -208,6 +211,9 @@ checkExpr scope = go
       ECon s n       -> constructor s n
       ELit _ _       -> []
       EApp _ f x     -> go f <> go x
+      ERecord s n fs -> constructor s n <> concatMap (foldMap go) fs
+      EField _ e _ _ -> go e
+      EUpdate _ e fs _ -> go e <> concatMap (foldMap go) fs
       ELam _ ps b    -> checkPats scope ps <> checkExpr (bindPats ps scope) b
       ELet _ ds b    ->
         let scope' = bindValues (map snd (declBinders ds)) scope
@@ -251,6 +257,9 @@ checkPats scope ps =
       PWild _      -> []
       PLit _ _     -> []
       PCon s n qs  -> constructor s n (length qs) <> concatMap go qs
+      PRecord s n fs ->
+        [ ScopeError s ("data constructor not in scope: '" <> unName n <> "'")
+        | missing n (`Map.member` (scope ^. #conArities)) ] <> concatMap (foldMap go) fs
       PTuple _ qs  -> concatMap go qs
       PList _ qs   -> concatMap go qs
       POpSeq _ _   -> unresolved "pattern operator sequence"

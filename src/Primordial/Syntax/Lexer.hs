@@ -30,6 +30,7 @@ module Primordial.Syntax.Lexer
   , charLiteral
   , conId
   , conSym
+  , fieldAccess
   , integer
   , keyword
   , lexeme
@@ -233,6 +234,15 @@ varId = lexeme (try (ident (\c -> C.isLower c || c == '_'))) <?> "identifier"
 -- | Not the @S@ of the operator @S.<+>@: in @x S.<+> y@ that isn't an operand.
 conId :: Parser Text
 conId = lexeme (try (ident C.isUpper <* notFollowedBy (char '.' *> operator (const True)))) <?> "constructor"
+
+-- | The @.text@ of @m.text@: there are no spaces around the dot, so @f . g@ is a
+-- composition.
+fieldAccess :: Parser Text
+fieldAccess = do
+  end   <- get
+  start <- currentPos
+  guard (end == start)
+  try (char '.' *> varId)
 
 ident :: (Char -> Bool) -> Parser Text
 ident firstOk = do

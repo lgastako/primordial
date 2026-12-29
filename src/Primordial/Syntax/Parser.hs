@@ -18,7 +18,8 @@
 -- >           | 'type' Con param* '=' type
 -- >           | decl
 -- > param   ::= var | '{' var '}'
--- > condecl ::= btype conop btype | Con atype*
+-- > condecl ::= btype conop btype | Con atype* | Con '{' fields (',' fields)* '}'
+-- > fields  ::= var (',' var)* ':' type
 -- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
 -- > atype   ::= var | Con | '(' [type (',' type)*] ')' | '[' type ']'
 -- >           | '{' [Con (',' Con)* ['|' var]] '}'
@@ -30,11 +31,15 @@
 -- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
 -- >           | 'do' { stmt }
 -- >           | aexp+
+-- > aexp    ::= atom ('.' var | record(exp))*
+-- > atom    ::= var | Con [record(exp)] | literal | '(' ... ')' | '[' ... ']'
+-- > record(x) ::= '{' var ['=' x] (',' var ['=' x])* '}'
 -- > alt     ::= pat rhs('->')
 -- > stmt    ::= pat '<-' exp | 'let' { decl } | exp
 --
 -- Where a name is used rather than defined, it can have a module before it:
--- @Shapes.area@, @Shapes.Shape@, @x Shapes.<+> y@.
+-- @Shapes.area@, @Shapes.Shape@, @x Shapes.<+> y@. In an expression, a dot without spaces
+-- after anything else is the access to a field: @m.text@.
 --
 -- A @do@ block is desugared as it is parsed, into applications of the
 -- prelude's @bindEff@ (see "Primordial.Syntax.Parser.desugarDo"); there is no
@@ -156,11 +161,18 @@ dataDecl = withSpan $ do
       l <- btype
       n <- Name <$> (conSym <|> backtick conId)
       r <- btype
-      pure (\s -> ConDecl s n [l, r])
+      pure (\s -> ConDecl s n [] [l, r])
     prefixCon = do
-      n  <- Name <$> conId
-      ts <- many atype
-      pure (\s -> ConDecl s n ts)
+      n         <- Name <$> conId
+      (fs, ts)  <- unzip <$> fields <|> (,) [] <$> many atype
+      pure (\s -> ConDecl s n fs ts)
+    -- Braces can also be a row of effects, which starts with a constructor.
+    fields = try (punct '{' *> MP.lookAhead varId) *> (concat <$> sepBy1 sameType (punct ',')) <* punct '}'
+    sameType = do
+      ns <- sepBy1 (Name <$> varId) (punct ',')
+      reservedOp ":"
+      t  <- typeP
+      pure [ (n, t) | n <- ns ]
 
 typeDecl :: Parser Decl
 typeDecl = withSpan $ do
@@ -292,7 +304,9 @@ conAppPat :: Parser Pat
 conAppPat = conApp <|> apat
   where
     conApp = withSpan $ do
-      n    <- qualified conId
+      n <- qualified conId
+      flip (`PRecord` n) <$> record pat PVar <|> conArgs n
+    conArgs n = do
       args <- many apat
       pure (\s -> PCon s n args)
 
@@ -302,7 +316,9 @@ apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
   where
     wild   = PWild <$ keyword "_"
     var    = flip PVar . Name <$> varId
-    con    = (\n s -> PCon s n []) <$> qualified conId
+    con    = do
+      n <- qualified conId
+      flip (`PRecord` n) <$> record pat PVar <|> pure (\s -> PCon s n [])
     lit    = flip PLit <$> literal
     listP  = flip PList <$> (punct '[' *> sepBy pat (punct ',') <* punct ']')
     parens = do
@@ -429,11 +445,36 @@ fexp = do
   where
     eapp f x = EApp (joinSpan (exprSpan f) (exprSpan x)) f x
 
+-- | What follows an operand without being applied to it, @.text@ or @{ text = x }@, is part
+-- of it, so @f m { text = x }@ and @f m.text@ have one argument.
 aexp :: Parser Expr
-aexp = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
+aexp = atom >>= postfix
+  where
+    postfix e = (withSpan (accessed e <|> updated e) >>= postfix) <|> pure e
+    accessed e = do
+      n <- Name <$> fieldAccess
+      pure (\s -> EField (joinSpan (exprSpan e) s) e n [])
+    updated e = do
+      fs <- record expr EVar
+      pure (\s -> EUpdate (joinSpan (exprSpan e) s) e fs [])
+
+-- | The fields of a record in an expression or a pattern. @{ text }@ is short for
+-- @{ text = text }@, given how to make a variable.
+record :: Parser a -> (Span -> Name -> a) -> Parser [Field a]
+record p var = punct '{' *> sepBy1 field (punct ',') <* punct '}'
+  where
+    field = withSpan $ do
+      n <- Name <$> varId
+      x <- optional (reservedOp "=" *> p)
+      pure (\s -> Field s n (fromMaybe (var s n) x))
+
+atom :: Parser Expr
+atom = withSpan (MP.choice [var, con, lit, parens, listE]) <?> "expression"
   where
     var  = flip EVar <$> qualified varId
-    con  = flip ECon <$> qualified conId
+    con  = do
+      n <- qualified conId
+      flip (`ERecord` n) <$> record expr EVar <|> pure (`ECon` n)
     lit  = flip ELit <$> literal
     listE = flip EList <$> (punct '[' *> sepBy expr (punct ',') <* punct ']')
     parens = do

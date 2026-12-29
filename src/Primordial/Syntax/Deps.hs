@@ -91,6 +91,7 @@ patBinders = \case
   PWild _        -> []
   PLit _ _       -> []
   PCon _ _ ps    -> concatMap patBinders ps
+  PRecord _ _ fs -> concat [ patBinders p | Field _ _ p <- fs ]
   PTuple _ ps    -> concatMap patBinders ps
   PList _ ps     -> concatMap patBinders ps
   POpSeq _ _     -> unresolved "pattern operator sequence"
@@ -118,6 +119,9 @@ freeVars = \case
   ECon _ _       -> mempty
   ELit _ _       -> mempty
   EApp _ f x     -> freeVars f <> freeVars x
+  ERecord _ _ fs -> foldMap (foldMap freeVars) fs
+  EField _ e _ _ -> freeVars e
+  EUpdate _ e fs _ -> freeVars e <> foldMap (foldMap freeVars) fs
   ELam _ ps b    -> freeVars b `Set.difference` bindersOf ps
   ELet _ ds b    -> (foldMap declFreeVars ds <> freeVars b) `Set.difference` declNames ds
   EIf _ c t e    -> freeVars c <> freeVars t <> freeVars e

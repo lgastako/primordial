@@ -57,7 +57,7 @@ inferKinds known ds = foldl' inferGroup known (map fst (components nodes)) `Map.
     declared = Set.fromList [ n | (_, n, _) <- nodes ]
     nodes    = [ (d, n, concatMap typeCons ts) | d@(TypeDecl n _ ts _) <- mapMaybe typeDecl ds ]
     typeDecl = \case
-      DData _ n ps cons -> Just (TypeDecl n ps (concat [ ts | ConDecl _ _ ts <- cons ]) Nothing)
+      DData _ n ps cons -> Just (TypeDecl n ps (concat [ ts | ConDecl _ _ _ ts <- cons ]) Nothing)
       DType _ n ps t    -> Just (TypeDecl n ps [t] (Just t))
       _                 -> Nothing
 

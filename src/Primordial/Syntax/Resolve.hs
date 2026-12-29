@@ -66,15 +66,20 @@ import Primordial.Syntax.Scope  ( Scope(..)
 -- | What a module offers to others, by the names it is written with.
 data Exports = Exports
   { exValues   :: Map Name Name
-  , exCons     :: Map Name (Name, Int)    -- ^ with the number of fields
+  , exCons     :: Map Name (Name, ConShape)
   , exTypes    :: Map Name (Name, [Name]) -- ^ with the constructors, if they are offered too
   , exFixities :: FixityEnv
   } deriving (Eq, Show)
 
+-- | What is known of a constructor's arguments: how many there are, and in a record,
+-- their names. Whoever can use the constructor can use the fields.
+data ConShape = ConShape Int [Name]
+  deriving (Eq, Show)
+
 builtinExports :: Exports
 builtinExports = Exports
   { exValues   = Map.fromSet builtinValue (valueNames builtinScope)
-  , exCons     = Map.mapWithKey (,) (conArities builtinScope)
+  , exCons     = Map.mapWithKey (\n k -> (n, ConShape k [])) (conArities builtinScope)
   , exTypes    = Map.fromSet (\n -> (n, [ c | n == Name "Bool", c <- [Name "False", Name "True"] ]))
                    (typeNames builtinScope)
   , exFixities = defaultFixities
@@ -89,9 +94,9 @@ definitionsOf :: Module -> Exports
 definitionsOf m = Exports
   { exValues   = Map.fromList [ (n, global n) | DFun _ n _ <- ds ]
   , exCons     = Map.fromList
-      [ (c, (global c, length ts)) | DData _ _ _ cons <- ds, ConDecl _ c ts <- cons ]
+      [ (c, (global c, ConShape (length ts) fs)) | DData _ _ _ cons <- ds, ConDecl _ c fs ts <- cons ]
   , exTypes    = Map.fromList $
-      [ (n, (global n, [ c | ConDecl _ c _ <- cons ])) | DData _ n _ cons <- ds ]
+      [ (n, (global n, [ c | ConDecl _ c _ _ <- cons ])) | DData _ n _ cons <- ds ]
       <> [ (n, (global n, [])) | DType _ n _ _ <- ds ]
   , exFixities = Map.fromList [ (n, f) | DFixity _ f ns <- ds, n <- ns ]
   }
@@ -150,7 +155,7 @@ overriding a b = Exports
 -- names as they are written, and each has everything it could stand for.
 data InScope = InScope
   { inValues   :: Map Name (Set Name)
-  , inCons     :: Map Name (Map Name Int)  -- ^ with the numbers of fields
+  , inCons     :: Map Name (Map Name ConShape)
   , inTypes    :: Map Name (Set Name)
   , inFixities :: FixityEnv
   , inModules  :: Map Text Text            -- ^ what modules are called here, and which they are
@@ -272,7 +277,7 @@ importCycles ms = concat [ cycleError grp | (grp, True) <- components nodes ]
 scopeOf :: InScope -> Scope
 scopeOf names = Scope
   { valueNames = fold (inValues names)
-  , conArities = fold (inCons names)
+  , conArities = fold (inCons names) <&> \(ConShape k _) -> k
   , typeNames  = fold (inTypes names)
   }
 
@@ -343,6 +348,43 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
     global :: Name -> Name
     global = Global self . unName
 
+    -- The records in scope, with their fields.
+    records :: Map Name [Name]
+    records = Map.mapMaybe (\(ConShape _ fs) -> if null fs then Nothing else Just fs) (fold (inCons names))
+
+    withFields :: [Name] -> [Name]
+    withFields fs = Map.keys (Map.filter (\own -> all (`elem` own) fs) records)
+
+    -- What is given for each field of a constructor, in the order of the declaration.
+    -- Nothing, if there is something wrong with it.
+    arranged :: Span -> Name -> [Field a] -> Resolved (Maybe [Maybe a])
+    arranged s c fs = case Map.lookup c records of
+      Just own
+        | null wrong -> pure (Just [ Map.lookup f given | f <- own ])
+        | otherwise  -> (wrong, Nothing)
+        where
+          given = Map.fromList [ (f, x) | Field _ f x <- fs ]
+          wrong = repeated fs <>
+            [ ScopeError s' ("'" <> unName c <> "' has no field '" <> unName f <> "'; it has " <> listed own)
+            | Field s' f _ <- fs, f `notElem` own ]
+      Nothing
+        | c `Set.member` foldMap Map.keysSet (inCons names) ->
+            ([ScopeError s ("the fields of '" <> unName c <> "' have no names")], Nothing)
+        | otherwise -> pure Nothing  -- the scope check reports it
+    listed fs = T.intercalate ", " [ "'" <> unName f <> "'" | f <- fs ]
+
+    repeated :: [Field a] -> [ScopeError]
+    repeated = go Set.empty
+      where
+        go seen = \case
+          []                 -> []
+          Field s f _ : rest ->
+            [ ScopeError s ("the field '" <> unName f <> "' is given more than once") | f `Set.member` seen ]
+              <> go (Set.insert f seen) rest
+
+    fields' :: (a -> Resolved a) -> [Field a] -> Resolved [Field a]
+    fields' = traverse . traverse
+
     top :: Decl -> Resolved Decl
     top = \case
       DSig s ns t       -> DSig s (map global ns) <$> type' t
@@ -351,7 +393,7 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
       DType s n vs t    -> DType s (global n) vs <$> type' t
       DFixity s f ns    -> pure (DFixity s f (map global ns))
 
-    conDecl (ConDecl s c ts) = ConDecl s (global c) <$> traverse type' ts
+    conDecl (ConDecl s c fs ts) = ConDecl s (global c) fs <$> traverse type' ts
 
     -- The set holds the local variables in scope.
     local' :: Set Name -> Decl -> Resolved Decl
@@ -376,6 +418,20 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
       ECon s n     -> ECon s <$> con s n
       e@ELit{}     -> pure e
       EApp s f x   -> EApp s <$> go f <*> go x
+      ERecord s n fs -> do
+        c     <- con s n
+        fs'   <- fields' go fs
+        given <- arranged s c fs'
+        case given of
+          Nothing -> pure (ERecord s c fs')
+          Just xs -> case [ f | (f, Nothing) <- zip (Map.findWithDefault [] c records) xs ] of
+            []      -> pure (foldl' (EApp s) (ECon s c) (catMaybes xs))
+            missing -> ([ScopeError s ("'" <> unName c <> "' also needs " <> listed missing)], ERecord s c fs')
+      EField s e n _ -> (\e' -> EField s e' n (withFields [n])) <$> go e
+      EUpdate s e fs _ -> (repeated fs, ()) *> do
+        e'  <- go e
+        fs' <- fields' go fs
+        pure (EUpdate s e' fs' (withFields [ f | Field _ f _ <- fs ]))
       ELam s ps b  -> ELam s <$> traverse pat ps <*> expr (bindPats ps vars) b
       ELet s ds' b -> let vars' = bindDecls ds' vars
                       in ELet s <$> traverse (local' vars') ds' <*> expr vars' b
@@ -397,6 +453,11 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
     pat :: Pat -> Resolved Pat
     pat = \case
       PCon s n ps -> PCon s <$> con s n <*> traverse pat ps
+      PRecord s n fs -> do
+        c     <- con s n
+        fs'   <- fields' pat fs
+        given <- arranged s c fs'
+        pure (maybe (PRecord s c fs') (PCon s c . map (fromMaybe (PWild s))) given)
       PTuple s ps -> PTuple s <$> traverse pat ps
       PList s ps  -> PList s <$> traverse pat ps
       p           -> pure p

@@ -12,7 +12,6 @@ import Test.Hspec      ( Spec
                        , describe
                        , it
                        , shouldBe
-                       , shouldSatisfy
                        )
 import Test.QuickCheck ( Property
                        , forAll
@@ -21,6 +20,9 @@ import Test.QuickCheck ( Property
 import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
+import Primordial.Compile        ( checkProgram
+                                 , checkedDefinitions
+                                 )
 import Primordial.Syntax.AST     ( Name( Name ) )
 import Primordial.Syntax.Gen     ( genModule )
 import Primordial.Syntax.Helpers ( programOf )
@@ -335,10 +337,12 @@ spec_typecheck = do
   describe "the example program" $ do
     it "type checks" $ do
       src <- readFile "examples/basics.prim"
-      typeIn "main" src `shouldBe` Right "Int"
-      typeIn "length" src `shouldBe` Right "forall a. List a -> Int"
-      typeIn "classify" src `shouldBe` Right "Int -> String"
-      typesOf src `shouldSatisfy` isRight
+      let types = Map.fromList . checkedDefinitions <$> checkProgram "examples/basics.prim" src
+          typeOf' n = map renderScheme . Map.lookup n <$> types
+      typeOf' "main" `shouldBe` Right (Just "Int")
+      typeOf' "length" `shouldBe` Right (Just "forall a. List a -> Int")
+      typeOf' "classify" `shouldBe` Right (Just "Int -> String")
+      typeOf' "widen" `shouldBe` Right (Just "Int -> Rectangle -> Rectangle")
 
 -- | The rendered errors of a module, as the command line shows them.
 typeCheckMessages :: Text -> [Text]

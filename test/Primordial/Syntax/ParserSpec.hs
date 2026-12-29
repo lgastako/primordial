@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -freduction-depth=400 #-}
 {-# LANGUAGE LambdaCase        #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -87,13 +88,24 @@ spec_parser = do
     it "parses data declarations" $
       declsOf "data Maybe a = Nothing | Just a\ndata Void\n" `shouldBe` Right
         [ DData noSpan (n "Maybe") [AnyParam (n "a")]
-            [ ConDecl noSpan (n "Nothing") []
-            , ConDecl noSpan (n "Just") [TVar noSpan (n "a")]
+            [ ConDecl noSpan (n "Nothing") [] []
+            , ConDecl noSpan (n "Just") [] [TVar noSpan (n "a")]
             ]
         , DData noSpan (n "Void") [] []
         ]
     it "parses type synonyms" $
       moduleAs "type Pair a b = (a, b)" `shouldBe` Right "type Pair a b = (a, b)\n"
+    it "parses records" $ do
+      moduleAs "data P = P\n  { x, y : Int\n  , f : a -> b\n  }\n" `shouldBe`
+        Right "data P = P { x : Int, y : Int, f : a -> b }\n"
+      moduleAs "a = P { x = 1, y }\nb = p { x = 2 }.x\nc = f m.at.x p { x = 1 }\n" `shouldBe`
+        Right "a = P { x = 1, y = y }\n\nb = p { x = 2 }.x\n\nc = f m.at.x p { x = 1 }\n"
+      moduleAs "f P { x } (Just Q { y = [z] }) = 1\n" `shouldBe` Right "f P { x = x } (Just Q { y = [z] }) = 1\n"
+      moduleAs "a = P {}\n" `shouldSatisfy` isLeft
+      moduleAs "a = S.p.x\nb = S.P { x = 1 }\n" `shouldBe` Right "a = S.p.x\n\nb = S.P { x = 1 }\n"
+    it "takes a dot for a field only without spaces" $
+      moduleAs "a = f . g\nb = f. g\nc = f .g\nd = f.g\n" `shouldBe`
+        Right "a = (f . g)\n\nb = (f . g)\n\nc = (f . g)\n\nd = f.g\n"
     it "parses parameters that are rows of effects" $ do
       moduleAs "data Eff {r} a = Done a\ntype T { r } = Int" `shouldBe`
         Right "data Eff {r} a = Done a\n\ntype T {r} = Int\n"
@@ -116,8 +128,8 @@ spec_parser = do
     it "parses infix constructor declarations" $
       declsOf "data L a = Nil | a :+ L a" `shouldBe` Right
         [ DData noSpan (n "L") [AnyParam (n "a")]
-            [ ConDecl noSpan (n "Nil") []
-            , ConDecl noSpan (n ":+")
+            [ ConDecl noSpan (n "Nil") [] []
+            , ConDecl noSpan (n ":+") []
                 [ TVar noSpan (n "a")
                 , TApp noSpan (TCon noSpan (n "L")) (TVar noSpan (n "a"))
                 ]
@@ -153,7 +165,7 @@ spec_parser = do
       exprAs "Shapes . area" `shouldBe` Right "(Shapes . area)"
       exprAs "Shapes .area" `shouldBe` Right "(Shapes . area)"
       exprAs "Shapes. area" `shouldBe` Right "(Shapes . area)"
-      exprAs "f.g . h" `shouldBe` Right "(f . (g . h))"
+      exprAs "f.g . h" `shouldBe` Right "(f.g . h)"
       exprAs "Just.(f)" `shouldBe` Right "(Just . f)"
     it "can be constructors, operators and types" $ do
       exprAs "S.Square 1 S.:+ x S.<+> (S.+) `S.f` S.-1" `shouldSatisfy` isLeft'

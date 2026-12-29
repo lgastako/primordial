@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds         #-}
 {-# LANGUAGE LambdaCase        #-}
+{-# LANGUAGE MultiWayIf        #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedLabels  #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -23,6 +24,7 @@ module Primordial.Typecheck.Infer
 import Primordial.Prelude hiding ( TypeError )
 
 import Control.Lens ( (%~)
+                    , (.~)
                     , (^.)
                     )
 
@@ -30,6 +32,7 @@ import Data.List ( zip3 )
 
 import qualified Data.Map.Strict as Map
 import qualified Data.Set        as Set
+import qualified Data.Text       as T
 
 import Primordial.Syntax.AST
 import Primordial.Syntax.Builtins ( builtinDataDecls
@@ -47,6 +50,9 @@ import Primordial.Typecheck.Kinds ( Kind( KRow, KType )
                                   , spine
                                   )
 import Primordial.Typecheck.Monad
+import Primordial.Typecheck.Records ( Record( Record )
+                                    , moduleOf
+                                    )
 import Primordial.Typecheck.Types
 
 -- | Infer the top-level bindings of a module. Errors that were recovered from
@@ -61,7 +67,7 @@ inferModule (Module _ _ ds) = do
 -- | The environment of the built-in types, constructors and values.
 builtinEnv :: Infer Env
 builtinEnv = do
-  let prims = Env Map.empty (Map.fromList [ (n, DataType (KindSig [] KType) []) | n <- builtinPrimTypes ]) Map.empty
+  let prims = Env Map.empty (Map.fromList [ (n, DataType (KindSig [] KType) []) | n <- builtinPrimTypes ]) Map.empty mainModule
   env <- extendDecls prims builtinDataDecls
   local (const env) $ do
     vals <- for builtinSigs $ \(n, t) -> (,) n <$> schemeOfType t
@@ -99,7 +105,7 @@ extendDecls env ds = do
 covariance :: Map Name TypeInfo -> [Decl] -> Map Name [Bool]
 covariance known ds = go (Map.fromList [ (n, map (const True) vs) | (n, vs, _) <- types' ])
   where
-    types' = [ (n, map paramName vs, concat [ ts | ConDecl _ _ ts <- cons ]) | DData _ n vs cons <- ds ]
+    types' = [ (n, map paramName vs, concat [ ts | ConDecl _ _ _ ts <- cons ]) | DData _ n vs cons <- ds ]
           <> [ (n, map paramName vs, [t]) | DType _ n vs t <- ds ]
     go acc
       | acc' == acc = acc
@@ -131,14 +137,14 @@ covariance known ds = go (Map.fromList [ (n, map (const True) vs) | (n, vs, _) <
 
 dataCons :: Decl -> Infer [(Name, ConInfo)]
 dataCons = \case
-  DData _ owner ps cds -> declVars owner ps >>= \vars -> for cds $ \(ConDecl _ c fields) -> do
+  DData _ owner ps cds -> declVars owner ps >>= \vars -> for cds $ \(ConDecl _ c names fields) -> do
     let vs       = map paramName ps
-        siblings = [ n | ConDecl _ n _ <- cds ]
+        siblings = [ n | ConDecl _ n _ _ <- cds ]
         result   = foldl' TyApp (TyCon owner) (map TyBound vs)
     scheme <- recording (traverse (toTy vars) fields) <&> \case
       Just tys -> Forall vs (foldr tyFun result tys)
       Nothing  -> poison
-    pure (c, ConInfo scheme (length fields) owner siblings)
+    pure (c, ConInfo scheme (length fields) names owner siblings)
   _ -> pure []
 
 -- | The type variables in scope, with their kinds.
@@ -290,7 +296,7 @@ inferBlock ds = do
     signed  = [ (n, t) | DSig _ ns t <- ds, n <- ns, n `elem` defined ]
 
 inferGroup :: Map Name Scheme -> BindGroup -> Infer (Map Name Scheme)
-inferGroup sigs (BindGroup members _) = case members of
+inferGroup sigs (BindGroup members _) = inModule $ case members of
   [DFun sp n clauses] | Just sch <- Map.lookup n sigs -> do
     _ <- recording (checkSigned sp sch clauses)
     pure (Map.singleton n sch)
@@ -300,10 +306,15 @@ inferGroup sigs (BindGroup members _) = case members of
     pure . Map.fromList $ case r of
       Just schemes -> schemes
       Nothing      -> [ (n, poison) | (_, n, _) <- fs ]
+  where
+    -- Only top-level definitions say what module they are in.
+    inModule = case members of
+      DFun _ n@Global{} _ : _ -> local (#envModule .~ moduleOf n)
+      _                       -> identity
 
 -- | Check a binding against its signature.
 checkSigned :: Span -> Scheme -> [Clause] -> Infer ()
-checkSigned sp sch clauses = inLevel $ do
+checkSigned sp sch clauses = settling $ do
   expected <- skolemize sch
   actual   <- inferClauses (Just expected) clauses >>= openFor expected
   unify sp expected actual
@@ -312,7 +323,7 @@ checkSigned sp sch clauses = inLevel $ do
 -- and generalise them together.
 inferUnsigned :: [(Span, Name, [Clause])] -> Infer [(Name, Scheme)]
 inferUnsigned fs = do
-  tys <- inLevel $ do
+  tys <- settling $ do
     metas <- traverse (const freshMeta) fs
     let mono = Map.fromList (zip [ n | (_, n, _) <- fs ] (map monoScheme metas))
     local (extendValues mono) . for_ (zip fs metas) $ \((sp, _, clauses), m) -> do
@@ -399,6 +410,18 @@ infer = \case
   EApp _ f x -> do
     tf <- infer f
     applyTo (exprSpan f) tf x
+  ERecord sp _ _ -> throwError (TypeError sp "internal error: unresolved record")
+  EField sp e f cons -> do
+    te <- infer e
+    ts <- fieldTypes sp te [f] cons
+    maybe freshMeta pure (head ts)
+  EUpdate sp e fs cons -> do
+    te <- infer e
+    ts <- fieldTypes sp te [ f | Field _ f _ <- fs ] cons
+    for_ (zip ts fs) $ \(t, Field _ _ x) -> do
+      tx <- inferFor (Just t) x >>= openFor t
+      unify (exprSpan x) t tx
+    pure te
   e@ELam{} -> inferFor Nothing e
   ELet _ ds b -> do
     schemes <- inferBlock ds
@@ -426,7 +449,7 @@ infer = \case
     pure (tyList element)
   EAnn _ e t -> do
     sch <- schemeOfType t
-    _ <- inLevel $ do
+    _ <- settling $ do
       expected <- skolemize sch
       actual   <- inferFor (Just expected) e >>= openFor expected
       unify (exprSpan e) expected actual
@@ -455,6 +478,99 @@ applyTo fsp tf x = resolve tf >>= \tf' -> case unwindApp tf' of
     result <- freshMeta
     unify fsp (tyFun ta result) tf'
     pure result
+
+-- * Records
+
+-- Fields belong to a record, and several records can have a field of the same name. So the
+-- type of a value decides what @m.text@ is. If it isn't known yet and there are several
+-- records in scope that it could be, that waits until more has been inferred, at most until
+-- the type of the value would be generalised.
+
+-- | The types of some fields of a value, given its type and the constructors in scope that
+-- have all of these fields.
+fieldTypes :: Span -> Ty -> [Name] -> [Name] -> Infer [Ty]
+fieldTypes sp te fs cons = do
+  t <- zonk te
+  case (fst (unwindApp t), cons) of
+    (TyMeta _, [])    -> throwError (TypeError sp ("no record in scope has " <> theFields fs <> spacesHint fs))
+    (TyMeta _, [c])   -> ofRecord c
+    (TyMeta _, _)     -> do
+      ts <- traverse (const freshMeta) fs
+      postpone (Pending sp te (zip fs ts) cons)
+      pure ts
+    (TyCon owner, _)  -> do
+      infos <- for cons $ \c -> (,) c <$> lookupCon sp c
+      case [ c | (c, ci) <- infos, conOwner ci == owner ] of
+        c : _ -> ofRecord c
+        []    -> noField t owner
+    _                 -> throwError . TypeError sp $
+      "a value of the type " <> T.concat (renderTys [t]) <> " has no fields"
+  where
+    ofRecord :: Name -> Infer [Ty]
+    ofRecord c = do
+      ci <- lookupCon sp c
+      choose sp (Record c (conFields ci))
+      (ts, result) <- splitFun (conArity ci) <$> instantiate (conScheme ci)
+      unify sp result te
+      let types = Map.fromList (zip (conFields ci) ts)
+      for fs $ \f -> maybe (throwError (TypeError sp "internal error: a field without a type")) pure (Map.lookup f types)
+
+    noField :: Ty -> Name -> Infer a
+    noField t owner = do
+      siblings <- asks (filter ((== owner) . conOwner) . Map.elems . (^. #envCons))
+      here     <- asks (^. #envModule)
+      let own = concatMap conFields siblings
+      throwError . TypeError sp $ if
+        | owner == Name "->" -> "a function has no fields" <> spacesHint fs
+        -- Those of other modules may be private.
+        | not (null own), Global m _ <- owner, m /= here, all (`elem` own) fs ->
+            "the fields of '" <> unName owner <> "' are private to the module '" <> m <> "'"
+        | null own  -> "a value of the type " <> T.concat (renderTys [t]) <> " has no fields"
+        | otherwise -> "'" <> unName owner <> "' has no " <> theFields' [ f | f <- fs, f `notElem` own ]
+            <> "; it has " <> quoted own
+
+theFields, theFields' :: [Name] -> Text
+theFields fs = (if length fs == 1 then "the " else "all of the ") <> theFields' fs
+theFields' fs = (if length fs == 1 then "field " else "fields ") <> quoted fs
+
+quoted :: [Name] -> Text
+quoted ns = T.intercalate ", " [ "'" <> unName n <> "'" | n <- ns ]
+
+-- | For what may have been meant as a composition.
+spacesHint :: [Name] -> Text
+spacesHint = \case
+  [_] -> "\n(to compose functions, put spaces around the dot)"
+  _   -> ""
+
+-- | Run a computation one level deeper, and decide what was postponed in it as far as
+-- that can't wait: the types of values that are about to be generalised.
+settling :: Infer a -> Infer a
+settling m = inLevel (m <* settle)
+
+settle :: Infer ()
+settle = takePending >>= go
+  where
+    go ps = do
+      -- What one is can tell what another one is.
+      waiting <- fmap concat . for ps $ \p -> do
+        t <- zonk (pendingValue p)
+        case fst (unwindApp t) of
+          TyMeta _ -> pure [p]
+          _        -> do
+            ts <- fieldTypes (pendingAt p) t (map fst (pendingFields p)) (pendingCons p)
+            for_ (zip ts (pendingFields p)) $ \(expected, (_, actual)) -> unify (pendingAt p) expected actual
+            pure []
+      if length waiting < length ps then go waiting else for_ waiting leave
+    leave p = do
+      lvl <- zonk (pendingValue p) >>= levelOf . fst . unwindApp
+      cur <- gets (^. #curLevel)
+      -- After another error the type may only be unknown because of that.
+      broken <- not . null <$> foundErrors
+      when (lvl >= cur && not broken) . throwError . TypeError (pendingAt p) $
+        "several records have " <> theFields (map fst (pendingFields p)) <> ": " <> quoted (pendingCons p)
+          <> "\n(say which one it is with a type signature or an annotation)"
+      for_ (pendingFields p) $ lowerTo lvl . snd
+      postpone p
 
 litType :: Literal -> Ty
 litType = \case
@@ -506,6 +622,7 @@ inferPat = \case
     for_ (zip3 ps fieldTys (map fst rs)) $ \(p, expected, actual) ->
       unify (patSpan p) expected actual
     pure (result, concatMap snd rs)
+  PRecord sp _ _ -> throwError (TypeError sp "internal error: unresolved record pattern")
   PTuple _ ps -> do
     (ts, binds) <- inferPats ps
     pure (tyTuple ts, binds)

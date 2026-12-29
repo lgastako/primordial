@@ -14,6 +14,7 @@ module Primordial.Typecheck
   , renderScheme
   , renderTypeErrors
   , typeCheck
+  , typeCheckModule
   ) where
 
 import Primordial.Prelude hiding ( TypeError )
@@ -35,6 +36,7 @@ import Primordial.Typecheck.Infer  ( inferModule )
 import Primordial.Typecheck.Monad  ( TypeError( TypeError )
                                    , runInfer
                                    )
+import Primordial.Typecheck.Records ( elaborate )
 import Primordial.Typecheck.Types  ( Scheme
                                    , renderScheme
                                    )
@@ -43,10 +45,15 @@ import Primordial.Typecheck.Types  ( Scheme
 -- order. The input should have passed the scope check; without it, an unbound
 -- name is reported as an error here too, but less helpfully.
 typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
-typeCheck m = case runInfer (inferModule m) of
-  (Right schemes, [])   -> Right schemes
-  (Right _, errs)       -> Left (sorted errs)
-  (Left e, errs)        -> Left (sorted (errs <> [e]))
+typeCheck = map fst . typeCheckModule
+
+-- | Also gives the module with what depends on types made explicit, which the passes
+-- after this need: see "Primordial.Typecheck.Records".
+typeCheckModule :: Module -> Either [TypeError] (Map Name Scheme, Module)
+typeCheckModule m = case runInfer (inferModule m) of
+  (Right schemes, [], chosen) -> Right (schemes, elaborate chosen m)
+  (Right _, errs, _)          -> Left (sorted errs)
+  (Left e, errs, _)           -> Left (sorted (errs <> [e]))
   where
     -- A mistake in a type synonym is found again wherever the synonym is used.
     sorted = sortOn (\(TypeError s _) -> spanStart s) . ordNub

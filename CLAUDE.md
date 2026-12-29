@@ -540,8 +540,8 @@ files, and `examples/chat.prim` is the chat bot.
   list only adds plain names: `import Shapes (area)` gives `area` and still all of `Shapes.`. Only the
   prelude is imported openly, and only it can be imported with `hiding`.
 - An alias can stand for one module only, and modules can't import each other in a circle.
-- **`Shapes.area` has no spaces around the dot**; with a space on either side it is composition. So
-  `Just.f` is a qualified name. The error says what to do.
+- **`Shapes.area` has no spaces around the dot**, and neither has `m.text` (see "Records"); with a space on
+  either side it is composition. So `Just.f` is a qualified name. The error says what to do.
 - **A module is a file**: `Shapes.prim`, in the directory of the program's file (with that exact case, also
   where the file system ignores it). Names are a single
   word for now. The file holds that module and nothing else.
@@ -566,9 +566,27 @@ files, and `examples/chat.prim` is the chat bot.
 - Every program is parsed twice, once to find its imports. This is some tens of milliseconds for the
   chat bot.
 
+### Records
+
+`data Message = Message { role : Role, text : String }`. The design is in git-bug b996aef.
+
+- **Fields aren't names of values.** `text` by itself is never a field, so fields can't clash with anything, and two
+  records can have the same one. There are no functions for them: `\m -> m.text`.
+- **`m.text` and `m { text = x }` bind tighter than application**, so `f m { text = x }` has one argument. Only types with
+  one constructor can have fields, so no access can fail. An update can't change the type of the record.
+- Fields come with the constructor: `T(..)` exports both, and no import has to list them.
+- **`Resolve` replaces what only needs the declaration**: `Message { ... }` becomes a `PCon`, or applications of the
+  constructor. `EField` and `EUpdate` stay, with the constructors in this module's scope that have the fields.
+- **The type of the value decides which record it is** (`fieldTypes` in `Infer`). If it isn't known yet, the only
+  candidate is taken, and if there are several, that waits (`postpone`) until a type would be
+  generalised (`settle`). Until then the types of its fields can't be generalised either.
+- **`Typecheck.Records` then makes a `case` of both**, so exhaustiveness and code generation know nothing of records. They
+  need the module that `typeCheckModule` returns, not the one that it was given. Type classes can use the same way.
+- A record is an ordinary constructor in every other way: `Message User "hi"` works, too.
+
 ### Not supported yet
 
-Operator sections, records, `newtype`, type classes, exporting what is imported,
+Operator sections, `newtype`, records with several constructors, changing a record's type in an update, type classes, exporting what is imported,
 as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
@@ -582,7 +600,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 ## The type checker (`Primordial.Typecheck.*`)
 
 Runs after the scope check, on the fixity-resolved module. `Primordial.Typecheck`
-is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)`.
+is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)`, and
+`typeCheckModule`, which also returns the module for the passes after it.
 
 | Module                         | Role                                                          |
 |--------------------------------|---------------------------------------------------------------|
@@ -591,6 +610,7 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 | `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
 | `Primordial.Typecheck.Kinds`   | Which parameters and variables of types are rows of effects   |
 | `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
+| `Primordial.Typecheck.Records` | Writes which record each access and update means into the module |
 | `Primordial.Typecheck.Exhaustive` | The exhaustiveness pass, separate from inference            |
 
 - **Protolude exports `TypeError` and `typeOf`**, so modules using ours write

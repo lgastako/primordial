@@ -21,6 +21,7 @@
 module Primordial.Typecheck.Monad
   ( ConInfo(..)
   , Env(..)
+  , Pending(..)
   , Infer
   , St
   , TypeError(..)
@@ -29,7 +30,12 @@ module Primordial.Typecheck.Monad
   , emptyEnv
   , freshMeta
   , generalize
+  , choose
   , inLevel
+  , levelOf
+  , lowerTo
+  , postpone
+  , takePending
   , instantiate
   , report
   , resolve
@@ -59,9 +65,13 @@ import qualified Data.Text          as T
 import Primordial.Syntax.AST   ( Name( Name )
                                , Span
                                , Type
+                               , mainModule
                                , unName
                                )
 import Primordial.Typecheck.Kinds ( KindSig )
+import Primordial.Typecheck.Records ( Chosen
+                                    , Record
+                                    )
 import Primordial.Typecheck.Types
 
 -- | A problem found by the type checker, where it was found.
@@ -81,6 +91,7 @@ data TypeInfo
 data ConInfo = ConInfo
   { conScheme   :: Scheme
   , conArity    :: Int
+  , conFields   :: [Name]   -- ^ in a record, their names
   , conOwner    :: Name     -- ^ the type it belongs to
   , conSiblings :: [Name]   -- ^ all the constructors of that type, in order
   } deriving (Eq, Generic, Show)
@@ -90,10 +101,11 @@ data Env = Env
   { envValues :: Map Name Scheme
   , envTypes  :: Map Name TypeInfo
   , envCons   :: Map Name ConInfo
+  , envModule :: Text       -- ^ the module of the definition that is being checked
   } deriving (Eq, Generic, Show)
 
 emptyEnv :: Env
-emptyEnv = Env Map.empty Map.empty Map.empty
+emptyEnv = Env Map.empty Map.empty Map.empty mainModule
 
 data St = St
   { nextId      :: !Int
@@ -102,16 +114,26 @@ data St = St
   , metaLevels  :: IntMap Int
   , rigidLevels :: IntMap Int
   , found       :: [TypeError]  -- ^ recovered-from errors, latest first
+  , pending     :: [Pending]
+  , chosen      :: Chosen
   } deriving (Generic)
+
+-- | Fields of a value whose type isn't known yet, so neither is which record it is.
+data Pending = Pending
+  { pendingAt     :: Span
+  , pendingValue  :: Ty            -- ^ the type of the value
+  , pendingFields :: [(Name, Ty)]  -- ^ and what those of its fields have to be
+  , pendingCons   :: [Name]        -- ^ the constructors in scope that have these fields
+  }
 
 -- | Errors abort the binding group they occur in; the group's owner catches
 -- them with 'attempt', records them with 'report' and carries on.
 type Infer = ReaderT Env (ExceptT TypeError (State St))
 
 -- | Run a computation; also returns the errors that were recovered from, in
--- order.
-runInfer :: Infer a -> (Either TypeError a, [TypeError])
-runInfer m = (r, reverse (st ^. #found))
+-- order, and the records that were chosen.
+runInfer :: Infer a -> (Either TypeError a, [TypeError], Chosen)
+runInfer m = (r, reverse (st ^. #found), st ^. #chosen)
   where
     (r, st) = runState (runExceptT (runReaderT m emptyEnv)) St
       { nextId      = 0
@@ -120,6 +142,8 @@ runInfer m = (r, reverse (st ^. #found))
       , metaLevels  = IntMap.empty
       , rigidLevels = IntMap.empty
       , found       = []
+      , pending     = []
+      , chosen      = Map.empty
       }
 
 -- | The errors recovered from so far, in order.
@@ -127,12 +151,15 @@ foundErrors :: Infer [TypeError]
 foundErrors = gets (reverse . (^. #found))
 
 -- | Run a computation, turning a failure into a value. The level is restored
--- (it is left incremented when a failure unwinds out of 'inLevel').
+-- (it is left incremented when a failure unwinds out of 'inLevel'), and what the
+-- computation has postponed is forgotten.
 attempt :: Infer a -> Infer (Either TypeError a)
 attempt m = do
   lvl <- gets (^. #curLevel)
+  ps  <- gets (^. #pending)
   r <- (Right <$> m) `catchError` (pure . Left)
   modify' (#curLevel .~ lvl)
+  when (isLeft r) $ modify' (#pending .~ ps)
   pure r
 
 report :: TypeError -> Infer ()
@@ -141,6 +168,25 @@ report e = modify' (#found %~ (e :))
 -- | A strict 'modify'; the state is updated on every unification.
 modify' :: (St -> St) -> Infer ()
 modify' f = state (\s -> let s' = f s in s' `seq` ((), s'))
+
+-- * Records
+
+-- | Decide later which record it is.
+postpone :: Pending -> Infer ()
+postpone p = modify' (#pending %~ (p :))
+
+-- | What has been postponed, in the order that happened. Nothing is, after this.
+takePending :: Infer [Pending]
+takePending = do
+  ps <- gets (^. #pending)
+  modify' (#pending .~ [])
+  pure (reverse ps)
+
+-- | Note which record the expression at a place is about.
+choose :: Span -> Record -> Infer ()
+choose sp r = do
+  m <- asks (^. #envModule)
+  modify' (#chosen %~ Map.insert (m, sp) r)
 
 -- * Fresh variables and levels
 
@@ -175,6 +221,20 @@ inLevel m = do
 
 metaLevel :: Int -> Infer Int
 metaLevel i = gets (IntMap.findWithDefault 0 i . (^. #metaLevels))
+
+-- | The current level, if there is no variable, and otherwise that of the variable. Until
+-- that level is left, something can still be found out about it.
+levelOf :: Ty -> Infer Int
+levelOf = \case
+  TyMeta i -> metaLevel i
+  _        -> gets (^. #curLevel)
+
+-- | Give the variables of a type at most this level, so that they aren't generalised
+-- before it is left.
+lowerTo :: Int -> Ty -> Infer ()
+lowerTo lvl t = do
+  is <- metasOf <$> zonk t
+  for_ is $ \i -> modify' (#metaLevels %~ IntMap.adjust (min lvl) i)
 
 -- * Substitution
 

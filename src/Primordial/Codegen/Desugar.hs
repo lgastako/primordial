@@ -109,7 +109,7 @@ conTable :: [Decl] -> Map Name ConInfo
 conTable ds = Map.fromList
   [ (n, ConInfo tag (length ts) (length cons > 1))
   | DData _ _ _ cons <- ds
-  , (tag, ConDecl _ n ts) <- zip [0 ..] cons
+  , (tag, ConDecl _ n _ ts) <- zip [0 ..] cons
   ]
 
 -- * Definitions
@@ -187,6 +187,7 @@ patCore env = \case
   PList _ ps -> do
     (subs, bs) <- unzip <$> traverse (patCore env) ps
     pure (foldr (\p rest -> CPCon 1 True [p, rest]) (CPCon 0 True []) subs, concat bs)
+  PRecord{}  -> failWith "unresolved record pattern"
   POpSeq _ _ -> failWith "unresolved pattern operator sequence"
 
 litPat :: Literal -> CPat
@@ -220,6 +221,9 @@ expr env = \case
   EAnn _ e _     -> expr env e
   ENeg _ e       -> (\x -> CPrim PNeg [x]) <$> expr env e
   EOp _ n l r    -> app env (opHead n) [l, r]
+  ERecord{}      -> failWith "unresolved record"
+  EField{}       -> failWith "unresolved access to a field"
+  EUpdate{}      -> failWith "unresolved record update"
   EOpSeq _ _     -> failWith "unresolved operator sequence"
   where
     opHead n = if isConName n then ECon noSpan n else EVar noSpan n

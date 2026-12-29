@@ -39,6 +39,7 @@ module Primordial.Syntax.AST
   , Decl(..)
   , Entity(..)
   , Expr(..)
+  , Field(..)
   , Guard(..)
   , Header(..)
   , Import(..)
@@ -58,6 +59,9 @@ module Primordial.Syntax.AST
   , exprSpan
   , patSpan
   , typeSpan
+    -- * Traversals
+  , declExprs
+  , subExprs
   ) where
 
 import Primordial.Prelude
@@ -179,6 +183,8 @@ data Pat
   | PWild Span
   | PLit Span Literal
   | PCon Span Name [Pat]     -- ^ also resolved constructor operators: @x :: xs@
+  | PRecord Span Name [Field Pat]
+    -- ^ @Message { text = t }@; name resolution makes a 'PCon' of it
   | PTuple Span [Pat]        -- ^ @()@ is the empty tuple; never one element
   | PList Span [Pat]
   | POpSeq Span [OpItem Pat] -- ^ unresolved; removed by fixity resolution
@@ -189,6 +195,13 @@ data Expr
   | ECon Span Name
   | ELit Span Literal
   | EApp Span Expr Expr
+  | ERecord Span Name [Field Expr]
+    -- ^ @Message { text = "hi" }@; name resolution makes applications of it
+  | EField Span Expr Name [Name]
+    -- ^ @m.text@. The type of @m@ decides which record that is: name resolution adds the
+    -- constructors in scope that have the field, and the type checker makes a 'ECase' of it.
+  | EUpdate Span Expr [Field Expr] [Name]
+    -- ^ @m { text = "hi" }@, likewise with the constructors that have all the fields
   | ELam Span [Pat] Expr
   | ELet Span [Decl] Expr
   | EIf Span Expr Expr Expr
@@ -200,6 +213,11 @@ data Expr
   | EOp Span Name Expr Expr   -- ^ binary operator, after fixity resolution
   | EOpSeq Span [OpItem Expr] -- ^ unresolved; removed by fixity resolution
   deriving (Eq, Generic, Show)
+
+-- | @text = x@ in an expression or a pattern. Fields have a namespace of their own, so
+-- these names are never resolved.
+data Field a = Field Span Name a
+  deriving (Eq, Foldable, Functor, Generic, Show, Traversable)
 
 -- | The right-hand side of an equation or case alternative, with its @where@
 -- bindings (which scope over all guards).
@@ -242,7 +260,9 @@ paramName = \case
   AnyParam n -> n
   RowParam n -> n
 
-data ConDecl = ConDecl Span Name [Type]
+-- | A constructor with the types of its arguments. In a record, each has a name; otherwise
+-- there are no names.
+data ConDecl = ConDecl Span Name [Name] [Type]
   deriving (Eq, Generic, Show)
 
 data Decl
@@ -292,6 +312,9 @@ exprSpan = \case
   ECon s _     -> s
   ELit s _     -> s
   EApp s _ _   -> s
+  ERecord s _ _ -> s
+  EField s _ _ _ -> s
+  EUpdate s _ _ _ -> s
   ELam s _ _   -> s
   ELet s _ _   -> s
   EIf s _ _ _  -> s
@@ -309,6 +332,7 @@ patSpan = \case
   PWild s    -> s
   PLit s _   -> s
   PCon s _ _ -> s
+  PRecord s _ _ -> s
   PTuple s _ -> s
   PList s _  -> s
   POpSeq s _ -> s
@@ -330,3 +354,40 @@ declSpan = \case
   DData s _ _ _   -> s
   DType s _ _ _   -> s
   DFixity s _ _   -> s
+
+-- * Traversals
+
+-- | The expressions directly inside an expression, also those in the bindings of a
+-- @let@ and the alternatives of a @case@.
+subExprs :: Applicative f => (Expr -> f Expr) -> Expr -> f Expr
+subExprs f = \case
+  e@EVar{}         -> pure e
+  e@ECon{}         -> pure e
+  e@ELit{}         -> pure e
+  EApp s g x       -> EApp s <$> f g <*> f x
+  ERecord s c fs   -> ERecord s c <$> traverse (traverse f) fs
+  EField s e n cons -> (\e' -> EField s e' n cons) <$> f e
+  EUpdate s e fs cons -> (\e' fs' -> EUpdate s e' fs' cons) <$> f e <*> traverse (traverse f) fs
+  ELam s ps b      -> ELam s ps <$> f b
+  ELet s ds b      -> ELet s <$> traverse (declExprs f) ds <*> f b
+  EIf s c t e      -> EIf s <$> f c <*> f t <*> f e
+  ECase s e as     -> ECase s <$> f e <*> traverse (\(CaseAlt s' p r) -> CaseAlt s' p <$> rhsExprs f r) as
+  ETuple s es      -> ETuple s <$> traverse f es
+  EList s es       -> EList s <$> traverse f es
+  EAnn s e t       -> (\e' -> EAnn s e' t) <$> f e
+  ENeg s e         -> ENeg s <$> f e
+  EOp s n l r      -> EOp s n <$> f l <*> f r
+  EOpSeq s is      -> EOpSeq s <$> traverse (traverse f) is
+
+-- | The outermost expressions of a declaration.
+declExprs :: Applicative f => (Expr -> f Expr) -> Decl -> f Decl
+declExprs f = \case
+  DFun s n clauses -> DFun s n <$> traverse (\(Clause s' ps r) -> Clause s' ps <$> rhsExprs f r) clauses
+  d                -> pure d
+
+rhsExprs :: Applicative f => (Expr -> f Expr) -> Rhs -> f Rhs
+rhsExprs f (Rhs s body ws) = Rhs s <$> body' <*> traverse (declExprs f) ws
+  where
+    body' = case body of
+      Unguarded e -> Unguarded <$> f e
+      Guarded gs  -> Guarded <$> traverse (\(Guard s' c e) -> Guard s' <$> f c <*> f e) gs

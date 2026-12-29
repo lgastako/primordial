@@ -49,6 +49,7 @@ library
       Primordial.Typecheck.Infer
       Primordial.Typecheck.Kinds
       Primordial.Typecheck.Monad
+      Primordial.Typecheck.Records
       Primordial.Typecheck.Types
       Primordial.Wasm.Encode
   other-modules:
@@ -114,6 +115,7 @@ test-suite primordial-test
       Primordial.HandlerSpec
       Primordial.LazinessSpec
       Primordial.ModulesSpec
+      Primordial.RecordsSpec
       Primordial.ResolveSpec
       Primordial.Run
       Primordial.SwapSpec

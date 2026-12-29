@@ -63,7 +63,7 @@ withDecls ds env = (`Map.union` (env `Map.withoutKeys` defined)) <$> foldlM decl
   where
     declared = [ (s, n, f) | DFixity s f ns <- ds, n <- ns ]
     defined  = Set.fromList $
-      [ n | DFun _ n _ <- ds ] <> [ c | DData _ _ _ cons <- ds, ConDecl _ c _ <- cons ]
+      [ n | DFun _ n _ <- ds ] <> [ c | DData _ _ _ cons <- ds, ConDecl _ c _ _ <- cons ]
     declare m (s, n, f)
       | Map.member n m =
           Left (FixityError s ("multiple fixity declarations for '" <> unName n <> "'"))
@@ -104,6 +104,9 @@ resolveExpr env = go
       e@ECon{}        -> pure e
       e@ELit{}        -> pure e
       EApp s f x      -> EApp s <$> go f <*> go x
+      ERecord s c fs  -> ERecord s c <$> traverse (traverse go) fs
+      EField s e n cons -> (\e' -> EField s e' n cons) <$> go e
+      EUpdate s e fs cons -> (\e' fs' -> EUpdate s e' fs' cons) <$> go e <*> traverse (traverse go) fs
       ELam s ps body  -> ELam s <$> traverse (resolvePat env) ps <*> go body
       ELet s ds body  -> do
         env' <- withDecls ds env
@@ -126,6 +129,7 @@ resolvePat env = go
   where
     go = \case
       PCon s n ps    -> PCon s n <$> traverse go ps
+      PRecord s n fs -> PRecord s n <$> traverse (traverse go) fs
       PTuple s ps    -> PTuple s <$> traverse go ps
       PList s ps     -> PList s <$> traverse go ps
       POpSeq _ items -> do

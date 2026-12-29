@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## Unreleased
 
+- Records: `data Point = Point { x : Int, y : Int }`, `Point { x = 1, y = 2 }`, `p.x`, `p { x = 5 }`, and the pattern
+  `Point { x = n }`; `{ x }` is short for `{ x = x }`. Fields have a namespace of their own, and the type of `p`
+  says which record's `x` it is. `T(..)` in an export list includes the fields.
+- **Changed:** `f.g` is the access to a field, so composition always needs spaces: `f . g`.
 - **Changed:** a row of effects is only accepted where one belongs, and a type only where a type does. So
   `Maybe {Llm}`, `Eff Int ()`, `Eff Llm ()` and `f : Powers` are errors. Whether a parameter of a type is a
   row is inferred from its declaration; if nothing in it says so, it has to be marked: `data Tag {r} = Tag`.

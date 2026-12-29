@@ -7,6 +7,8 @@
 - `Result` instead of `Either`
 - A program that defines a name the prelude has too must hide the prelude's to use its own:
   `import Prelude hiding (map)`. The prelude's is still there as `Prelude.map`.
+- The fields of a record aren't functions: `p.x` reads one, `p { x = 5 }` changes it, and several records can have a
+  field `x`. So composition needs spaces: `f . g`.
 - Modules must list what they export, and imports are qualified. See below.
 
 ## Try it

@@ -103,9 +103,11 @@ prettyDecl = \case
     prettyParam = \case
       AnyParam v -> prettyName v
       RowParam v -> braces (prettyName v)
-    prettyCon (ConDecl _ n [l, r])
+    prettyCon (ConDecl _ n _ [l, r])
       | isOperatorName n = prettyTypeAt 1 l <+> prettyName n <+> prettyTypeAt 1 r
-    prettyCon (ConDecl _ n ts) = hsep (prettyName n : map (prettyTypeAt 2) ts)
+    prettyCon (ConDecl _ n fs@(_ : _) ts) = prettyName n <+> prettyFields
+      [ prettyName f <+> ":" <+> prettyType t | (f, t) <- zip fs ts ]
+    prettyCon (ConDecl _ n [] ts) = hsep (prettyName n : map (prettyTypeAt 2) ts)
     assocKeyword = \case
       AssocLeft  -> "infixl"
       AssocRight -> "infixr"
@@ -146,6 +148,9 @@ prettyExprAt lvl = \case
   ECon _ n     -> prettyVarName n
   ELit _ l     -> prettyLit l
   EApp _ f x   -> wrapIf (lvl > 1) (prettyExprAt 1 f <+> prettyExprAt 2 x)
+  ERecord _ n fs -> prettyName n <+> prettyFields (map (fieldDoc prettyExpr) fs)
+  EField _ e n _ -> operand e <> "." <> prettyName n
+  EUpdate _ e fs _ -> operand e <+> prettyFields (map (fieldDoc prettyExpr) fs)
   ELam _ ps b  -> wrapIf (lvl > 0) $
     "\\" <> hsep (map (prettyPatAt 2) ps) <+> "->" <+> prettyExpr b
   ELet _ ds b  -> wrapIf (lvl > 0) . align $ vsep
@@ -163,6 +168,10 @@ prettyExprAt lvl = \case
   EOp _ n l r  -> parens (prettyExprAt 1 l <+> prettyOpName n <+> prettyExprAt 1 r)
   EOpSeq _ is  -> parens (hsep (map opItem is))
   where
+    -- Just.f would be a name in a module, and Just { ... } a new record.
+    operand = \case
+      ECon _ n | not (isOperatorName n) -> parens (prettyName n)
+      e                                 -> prettyExprAt 2 e
     prettyAlt (CaseAlt _ p r) = prettyPat p <> prettyRhs "->" r
     opItem = \case
       OpOperand e    -> prettyExprAt 1 e
@@ -185,6 +194,7 @@ prettyPatAt lvl = \case
     | isOperatorName n ->
         parens (prettyPatAt 1 l <+> prettyName n <+> prettyPatAt 1 r)
   PCon _ n ps   -> wrapIf (lvl > 1) (hsep (prettyName n : map (prettyPatAt 2) ps))
+  PRecord _ n fs -> prettyName n <+> prettyFields (map (fieldDoc prettyPat) fs)
   PTuple _ ps   -> parens (hsep (punctuate comma (map prettyPat ps)))
   PList _ ps    -> brackets (hsep (punctuate comma (map prettyPat ps)))
   POpSeq _ is   -> parens (hsep (map opItem is))
@@ -193,6 +203,14 @@ prettyPatAt lvl = \case
       OpOperand p    -> prettyPatAt 1 p
       OpOperator _ n -> prettyOpName n
       OpNegate _     -> "-"
+
+-- * Records
+
+prettyFields :: [Doc ann] -> Doc ann
+prettyFields fs = "{" <+> hsep (punctuate comma fs) <+> "}"
+
+fieldDoc :: (a -> Doc ann) -> Field a -> Doc ann
+fieldDoc f (Field _ n x) = prettyName n <+> "=" <+> f x
 
 -- * Types
 

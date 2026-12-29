@@ -71,8 +71,8 @@ conEnvOf :: [Decl] -> ConEnv
 conEnvOf ds = Map.fromList
   [ (c, (length ts, siblings))
   | DData _ _ _ cds <- ds
-  , let siblings = [ (n, length fs) | ConDecl _ n fs <- cds ]
-  , ConDecl _ c ts <- cds
+  , let siblings = [ (n, length fs) | ConDecl _ n _ fs <- cds ]
+  , ConDecl _ c _ ts <- cds
   ]
 
 -- | All the constructors of the type a constructor belongs to. Tuples have
@@ -100,6 +100,8 @@ simplify = \case
   PCon _ n ps -> SCon n (map simplify ps)
   PTuple _ ps -> SCon (tupleName (length ps)) (map simplify ps)
   PList _ ps  -> foldr (\p rest -> SCon (Name "::") [simplify p, rest]) (SCon (Name "[]") []) ps
+  -- Earlier passes have replaced these.
+  PRecord{}   -> SWild
   POpSeq _ _  -> SWild
 
 tupleName :: Int -> Name
@@ -222,6 +224,9 @@ checkExpr env = go
       ECon _ _      -> []
       ELit _ _      -> []
       EApp _ f x    -> go f <> go x
+      ERecord _ _ fs -> concatMap (foldMap go) fs
+      EField _ e _ _ -> go e
+      EUpdate _ e fs _ -> go e <> concatMap (foldMap go) fs
       ELam sp ps b  -> checkMatch env sp "lambda" (length ps) [ps] False <> go b
       ELet _ ds b   -> concatMap (checkDecl env) ds <> go b
       EIf _ c t e   -> go c <> go t <> go e

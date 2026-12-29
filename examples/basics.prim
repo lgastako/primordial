@@ -9,6 +9,15 @@ data Maybe a = Nothing | Just a
 
 type Pair a b = (a, b)
 
+data Rectangle = Rectangle { width : Int, height : Int }
+
+-- The dot of a field has no spaces around it; that of a composition does.
+area : Rectangle -> Int
+area r = r.width * r.height
+
+widen : Int -> Rectangle -> Rectangle
+widen n r = r { width = r.width + n }
+
 infixr 5 +++
 
 (+++) : List a -> List a -> List a

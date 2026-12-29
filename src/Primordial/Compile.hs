@@ -72,6 +72,7 @@ import Primordial.Typecheck       ( Scheme
                                   , renderScheme
                                   , renderTypeErrors
                                   , typeCheck
+                                  , typeCheckModule
                                   )
 
 -- | What a program can use of the prelude: what it exports, or everything it defines. The
@@ -89,7 +90,9 @@ provided = either (panic . show) identity . decodeUtf8'
 
 -- | A program that passed every check.
 data Checked = Checked
-  { checkedModule  :: Module               -- ^ the definitions of all modules together, with the prelude
+  { checkedModule  :: Module
+    -- ^ the definitions of all modules together, with the prelude, and with what depends on
+    -- types made explicit
   , checkedMain    :: Text                 -- ^ the name of the first module, which is the program itself
   , checkedPrelude :: Exports              -- ^ what every module can use
   , checkedTypes   :: Map Name Scheme
@@ -200,14 +203,14 @@ checkProgramWith access files src = do
       m         = Module Nothing [] (preDs <> handlerDs <> foldMap moduleDecls ms)
   -- What comes with the compiler doesn't depend on the program, so if all together has
   -- errors, those it has by itself come first, with its name.
-  types <- case checkTypes files m of
+  (types, elaborated) <- case checkTypes files m of
     Left errs -> do
       void (checkTypes preludeFile (Module Nothing [] preDs))
       void (checkTypes handlersFile (Module Nothing [] (preDs <> handlerDs)))
       Left errs
     ok        -> ok
   pure Checked
-    { checkedModule  = m
+    { checkedModule  = elaborated
     , checkedMain    = nameOfModule (NE.head ms)
     , checkedPrelude = providedExports (parsedPrelude parsed)
     , checkedTypes   = types
@@ -215,11 +218,11 @@ checkProgramWith access files src = do
 
 -- | Infer the types of resolved definitions and check that their matches are
 -- exhaustive.
-checkTypes :: Files -> Module -> Either Text (Map Name Scheme)
+checkTypes :: Files -> Module -> Either Text (Map Name Scheme, Module)
 checkTypes files m = do
-  types <- first (renderTypeErrors files) (typeCheck m)
-  case checkExhaustive (Global preludeModule "otherwise") m of
-    []   -> pure types
+  (types, elaborated) <- first (renderTypeErrors files) (typeCheckModule m)
+  case checkExhaustive (Global preludeModule "otherwise") elaborated of
+    []   -> pure (types, elaborated)
     errs -> Left (renderExhaustiveErrors files errs)
 
 -- | The types of the definitions of the program itself, not of the modules it
