@@ -103,6 +103,7 @@ simplify :: Pat -> SPat
 simplify = \case
   PVar _ _    -> SWild
   PWild _     -> SWild
+  PAs _ _ p   -> simplify p
   PLit _ l    -> SLit l
   PCon _ n ps -> SCon n (map simplify ps)
   PTuple _ ps -> SCon (tupleName (length ps)) (map simplify ps)

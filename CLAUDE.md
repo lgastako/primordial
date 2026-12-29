@@ -619,7 +619,7 @@ in git-bug fa69a2d.
 ### Not supported yet
 
 Operator sections, `newtype`, records with several constructors, changing a record's type in an update, instances for `[Int]` and the like, exporting what is imported,
-as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
+negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
 ### Verify with the real toolchain

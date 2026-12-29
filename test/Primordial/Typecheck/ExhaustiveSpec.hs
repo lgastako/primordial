@@ -93,6 +93,10 @@ spec_exhaustive = do
     it "reports a missing constructor in a function" $
       messagesOf (maybeT <> "f (Just _) = 1\n")
         `shouldBe` ["non-exhaustive patterns in 'f': not matched: Nothing"]
+    it "takes an as-pattern for the pattern in it" $ do
+      messagesOf (maybeT <> "f m@(Just _) = 1\n")
+        `shouldBe` ["non-exhaustive patterns in 'f': not matched: Nothing"]
+      messagesOf (maybeT <> "f m@(Just _) = 1\nf m@n = 2\n") `shouldBe` []
     it "reports missing nested cases" $
       messagesOf (maybeT <> "f m = case m of\n  Nothing -> 0\n  Just Nothing -> 1\n")
         `shouldBe` ["non-exhaustive patterns in case expression: not matched: Just (Just _)"]

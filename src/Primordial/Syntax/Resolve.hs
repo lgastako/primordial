@@ -482,6 +482,7 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
 
     pat :: Pat -> Resolved Pat
     pat = \case
+      PAs s n p   -> PAs s n <$> pat p
       PCon s n ps -> PCon s <$> con s n <*> traverse pat ps
       PRecord s n fs -> do
         c     <- con s n

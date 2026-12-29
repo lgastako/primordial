@@ -64,7 +64,7 @@ tokens touching (Rest (c :: cs) l k)
   | c == '-' && isLineComment cs = tokens False (skipLine cs l k)
   | otherwise = case readToken touching c cs l k of
       Trouble place message -> [wrong place message]
-      Found x (Rest more l2 k2) -> Token (Place l k) (Place l2 k2) x :: tokens True (Rest more l2 k2)
+      Found x more@(Rest _ l2 k2) -> Token (Place l k) (Place l2 k2) x :: tokens True more
 
 wrong : Place -> String -> Token
 wrong place message = Token place place (Wrong message)
@@ -105,17 +105,17 @@ spanFrom _ found cs l k = (pack (reverse found), rest cs l k)
 -- What begins with a capital letter: a constructor, or a module and a name of it. There are no
 -- spaces around that dot.
 qualified : String -> Rest -> Found
-qualified w (Rest ('.' :: c :: cs) l k)
-  | isSymbolChar c = case span isSymbolChar (rest (c :: cs) l (k + 1)) of
+qualified w here@(Rest ('.' :: cs@(c :: _)) l k)
+  | isSymbolChar c = case span isSymbolChar (rest cs l (k + 1)) of
       (o, more) -> if elem o reservedSymbols then alone else Found (Operator (Just w) o) more
-  | startsName c = case span isNameChar (rest (c :: cs) l (k + 1)) of
+  | startsName c = case span isNameChar (rest cs l (k + 1)) of
       (v, more) -> if elem v reservedWords then alone else Found (Variable (Just w) v) more
-  | isUpper c = case span isNameChar (rest (c :: cs) l (k + 1)) of
-      (v, Rest more l2 k2) -> case qualified v (Rest more l2 k2) of
+  | isUpper c = case span isNameChar (rest cs l (k + 1)) of
+      (v, more@(Rest _ l2 k2)) -> case qualified v more of
         Found (Operator _ _) _ -> Trouble (Place l2 k2) "the name of a module is a single word"
-        _ -> Found (Constructor (Just w) v) (Rest more l2 k2)
+        _ -> Found (Constructor (Just w) v) more
   where
-    alone = Found (Constructor Nothing w) (Rest ('.' :: c :: cs) l k)
+    alone = Found (Constructor Nothing w) here
 qualified w more = Found (Constructor Nothing w) more
 
 -- Comments
@@ -142,7 +142,7 @@ skipComment n (Rest (c :: cs) l k) = skipComment n (after c cs l k)
 -- Literals
 
 number : [Char] -> Result String Int
-number ('0' :: x :: d :: ds) | (x == 'x' || x == 'X') && all isHexDigit (d :: ds) = digits 16 0 (d :: ds)
+number ('0' :: x :: ds@(_ :: _)) | (x == 'x' || x == 'X') && all isHexDigit ds = digits 16 0 ds
 number ds
   | all isDigit ds = digits 10 0 ds
   | otherwise = Err "this is neither a number nor a name"

@@ -777,6 +777,7 @@ pat :: Int -> CPat -> G [Instr]
 pat w = \case
   CPAny -> pure []
   CPBind v -> [] <$ alias v w
+  CPAs v p -> alias v w *> pat w p
   CPInt n -> do
     f <- forceLocal w
     d <- failDepth

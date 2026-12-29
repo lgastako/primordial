@@ -317,6 +317,7 @@ checkPats scope ps =
     go = \case
       PVar _ _     -> []
       PWild _      -> []
+      PAs _ _ p    -> go p
       PLit s l     -> literal s l
       PCon s n qs  -> constructor s n (length qs) <> concatMap go qs
       PRecord s n fs ->

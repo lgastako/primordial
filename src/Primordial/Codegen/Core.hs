@@ -39,6 +39,7 @@ data Prim
 data CPat
   = CPAny
   | CPBind !Int
+  | CPAs !Int CPat           -- ^ bind the value, and match it
   | CPInt !Int64
   | CPStr !ByteString
   | CPCon !Int !Bool [CPat]  -- ^ tag, whether the tag needs testing, fields
@@ -67,6 +68,7 @@ data Core
 patBinds :: CPat -> Set Int
 patBinds = \case
   CPBind i    -> Set.singleton i
+  CPAs i p    -> Set.insert i (patBinds p)
   CPCon _ _ s -> foldMap patBinds s
   _           -> mempty
 
@@ -96,6 +98,7 @@ forcesPat :: CPat -> Bool
 forcesPat = \case
   CPAny     -> False
   CPBind _  -> False
+  CPAs _ p  -> forcesPat p
   CPInt _   -> True
   CPStr _   -> True
   CPCon {}  -> True
@@ -105,6 +108,7 @@ refutable :: CPat -> Bool
 refutable = \case
   CPAny            -> False
   CPBind _         -> False
+  CPAs _ p         -> refutable p
   CPInt _          -> True
   CPStr _          -> True
   CPCon _ multi ps -> multi || any refutable ps

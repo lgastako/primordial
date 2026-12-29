@@ -51,6 +51,9 @@ spec_laziness = describe "laziness" $ do
                , "main = (length [boom 1, boom 2], case (boom 1, 5) of (_, y) -> y)" ]) `evalsTo` "[0,2,5]"
     it "a value matched only by a variable" $
       (boom <> [ "main : Int", "main = case boom 1 of x -> 3" ]) `evalsTo` "3"
+    it "what an as-pattern names, unless the pattern looks at it" $ do
+      (boom <> [ "f : Int -> Int", "f x@_ = 3", "g : Int -> Int", "g x@y = 4", "main : (Int, Int)", "main = (f (boom 1), g (boom 1))" ]) `evalsTo` "[0,3,4]"
+      (boom <> [ "f : Maybe Int -> Int", "f m@(Just _) = 3", "f m = 4", "main : Int", "main = f (Just (boom 1))" ]) `evalsTo` "3"
     it "the arguments of a user's own short-circuiting function" $
       (boom <> [ "orElse : Bool -> Bool -> Bool", "orElse True _ = True", "orElse False b = b"
                , "main : Bool", "main = orElse True (boom 1 == 0)" ]) `evalsTo` "[1]"
@@ -123,6 +126,10 @@ spec_laziness_stack = describe "the stack" $ do
   it "does not build up an accumulator that each equation has a name of its own for" $
     [ "size : Int -> Int", "size n = if n > 5 then 2 else 1"
     , "total : Int -> [Int] -> Int", "total n [] = n", "total m (x :: xs) = total (m + size x) xs"
+    , "main : Int", "main = total 0 (replicate 1000000 9)" ] `evalsTo` "2000000"
+  it "does not build up an accumulator that has a name from an as-pattern" $
+    [ "size : Int -> Int", "size n = if n > 5 then 2 else 1"
+    , "total : Int -> [Int] -> Int", "total n@_ [] = n", "total m@k (x :: xs) = total (k + size x) xs"
     , "main : Int", "main = total 0 (replicate 1000000 9)" ] `evalsTo` "2000000"
   it "does not build up an accumulator in a local function" $
     [ "main : Int", "main = go 0 1000000", "  where go acc n = if n == 0 then acc else go (acc + n) (n - 1)" ]

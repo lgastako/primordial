@@ -127,6 +127,7 @@ genPat = sized go
           , (2, PCon noSpan <$> used conIds <*> upTo 2 sub)
           , (2, (\o l r -> PCon noSpan o [l, r]) <$> used conOps <*> sub <*> sub)
           , (1, PRecord noSpan <$> used conIds <*> genFields sub)
+          , (1, PAs noSpan <$> name varIds <*> sub)
           , (1, PTuple noSpan <$> tupleOf sub)
           , (1, PList noSpan <$> upTo 3 sub)
           ]

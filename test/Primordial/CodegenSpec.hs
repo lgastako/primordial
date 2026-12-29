@@ -76,6 +76,27 @@ spec_codegen = describe "generated code, run under Node" $ do
         , "area Empty = 0"
         , "main : Int"
         , "main = area (Circle 2) + area (Rect 3 4) + area Empty" ] `evalsTo` "24"
+    it "gives names to values that match, with as-patterns" $ do
+      r <- runMain (T.unlines
+        [ "data P = P { name : String, size : Int } deriving (Show)"
+        , "dedup : [Int] -> [Int]"
+        , "dedup (x :: rest@(y :: _)) | x == y = dedup rest"
+        , "dedup (x :: xs) = x :: dedup xs"
+        , "dedup [] = []"
+        , "grow : P -> P"
+        , "grow p@P { size = n } = p { size = n + 1 }"
+        , "pairs : Maybe (Int, Int)"
+        , "pairs = do"
+        , "  p@(a, _) <- Just (1, 2)"
+        , "  let twice = \\q@(b, c) -> (q, b + c)"
+        , "  pure (case twice p of (r@(d, _), e) -> (d + a, e))"
+        , "infixr 5 +++"
+        , "(+++) : [Int] -> [Int] -> [Int]"
+        , "a@(_ :: _) +++ b@all@(_ :: _) = a ++ b ++ all"
+        , "a +++ _ = a"
+        , "main : String"
+        , "main = show (dedup [1, 1, 2, 2, 2, 3, 1], pairs, [1] +++ [2]) <> show (grow (P \"a\" 1))" ])
+      r `shouldBe` Right "\"([1, 2, 3, 1], Just (2, 3), [1, 2, 2])P { name = \\\"a\\\", size = 2 }\""
     it "falls through guards to the next equation" $
       T.unlines
         [ "classify : Int -> Int"

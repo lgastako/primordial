@@ -66,6 +66,10 @@ spec_strictness = describe "strictness analysis" $ do
       sig [1, 2] (CAlt (CGuard (isZero 1) (CInt 0)) (CLocal 2)) [True, False]
     it "sees through a pattern that only names its argument" $
       sig [1] (CMatch 1 (CPBind 2) (add (CLocal 2) (CInt 1))) [True]
+    it "sees through an as-pattern, which also demands what its pattern looks at" $ do
+      sig [1] (CMatch 1 (CPAs 2 CPAny) (add (CLocal 2) (CInt 1))) [True]
+      sig [1] (CMatch 1 (CPAs 2 CPAny) (CInt 1)) [False]
+      sig [1] (CMatch 1 (CPAs 2 (CPCon 0 False [])) (CInt 1)) [True]
     it "takes an error to demand everything, so it doesn't weaken the rest" $
       sig [1, 2] (CAlt (CMatch 1 (CPInt 0) (CLocal 2)) (CError "no match")) [True, True]
     it "demands what each equation uses under a name of its own" $ do

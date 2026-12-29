@@ -205,6 +205,7 @@ prettyPatAt :: Int -> Pat -> Doc ann
 prettyPatAt lvl = \case
   PVar _ n      -> prettyName n
   PWild _       -> "_"
+  PAs _ n p     -> prettyName n <> "@" <> prettyPatAt 2 p
   PLit _ l      -> prettyLit l
   PCon _ n []   -> prettyVarName n
   PCon _ n [l, r]

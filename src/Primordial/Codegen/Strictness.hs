@@ -97,13 +97,9 @@ demand sigs = go
       CIf c t e    -> both (closed c) (oneOf (go onFail t) (go onFail e))
       CMatch v p b ->
         let d        = go onFail' b
-            -- A pattern that only names v: what runs on failure demands the name if it demands v.
-            onFail'  = case p of
-              CPBind i | demands v onFail -> both (Demands (Set.singleton i)) onFail
-              _                           -> onFail
-            viaAlias = case p of
-              CPBind i -> demands i d
-              _        -> False
+            -- What runs on failure demands the names that the pattern gives to v if it demands v.
+            onFail'  = if demands v onFail then both (Demands (Set.fromList (names p))) onFail else onFail
+            viaAlias = any (`demands` d) (names p)
             d'       = without (patBinds p) d
             matched  = if refutable p then oneOf d' onFail else d'
         in if forcesPat p || viaAlias
@@ -113,6 +109,11 @@ demand sigs = go
       CAlt a b     -> go (go onFail b) a
       CFail        -> onFail
       CError _     -> Diverges
+    -- The variables that are the matched value itself.
+    names = \case
+      CPBind i -> [i]
+      CPAs i p -> i : names p
+      _        -> []
     -- Subexpressions that cannot fail outwards.
     closed = go noDemand
 

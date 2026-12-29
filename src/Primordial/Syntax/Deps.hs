@@ -89,6 +89,7 @@ patBinders :: Pat -> [(Span, Name)]
 patBinders = \case
   PVar s n       -> [(s, n)]
   PWild _        -> []
+  PAs s n p      -> (s, n) : patBinders p
   PLit _ _       -> []
   PCon _ _ ps    -> concatMap patBinders ps
   PRecord _ _ fs -> concat [ patBinders p | Field _ _ p <- fs ]

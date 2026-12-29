@@ -906,6 +906,9 @@ inferPat = \case
   PWild _ -> do
     t <- freshMeta
     pure (t, [])
+  PAs _ n p -> do
+    (t, binds) <- inferPat p
+    pure (t, (n, t) : binds)
   PLit _ l -> pure (litType l, [])
   PCon sp n ps -> do
     ci <- lookupCon sp n

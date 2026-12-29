@@ -178,6 +178,10 @@ patCore :: Env -> Pat -> M (CPat, [(Name, Int)])
 patCore env = \case
   PVar _ n   -> (\i -> (CPBind i, [(n, i)])) <$> fresh
   PWild _    -> pure (CPAny, [])
+  PAs _ n p  -> do
+    i        <- fresh
+    (cp, bs) <- patCore env p
+    pure (CPAs i cp, (n, i) : bs)
   PLit _ l   -> pure (litPat l, [])
   PCon _ n ps -> case Map.lookup n (eCons env) of
     Nothing -> failWith ("unknown constructor " <> unName n)

@@ -75,6 +75,14 @@ spec_scope = do
       messagesOf "x = -9223372036854775809\n" `shouldBe` [tooLarge]
       messagesOf "x = 1 - 9223372036854775808\n" `shouldBe` [tooLarge]
 
+  describe "as-patterns" $ do
+    it "bind their name and those in the pattern" $
+      messagesOf "f x@(y, z@_) = (x, y, z)\n" `shouldBe` []
+    it "can't bind a name twice" $
+      length (messagesOf "f x@(x, _) = x\n") `shouldBe` 1
+    it "check the pattern" $
+      messagesOf "f x@(Mk _) = x\n" `shouldBe` ["data constructor not in scope: 'Mk'"]
+
   describe "names that are not in scope" $ do
     it "reports a variable, with its position" $ do
       messagesOf "f = x\n" `shouldBe` ["variable not in scope: 'x'"]

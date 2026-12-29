@@ -39,6 +39,9 @@
 -- > aexp    ::= atom ('.' var | record(exp))*
 -- > atom    ::= var | Con [record(exp)] | literal | '(' ... ')' | '[' ... ']'
 -- > record(x) ::= '{' var ['=' x] (',' var ['=' x])* '}'
+-- > pat     ::= pat10 (conop pat10)*
+-- > pat10   ::= Con apat* | apat
+-- > apat    ::= var ['@' apat] | '_' | Con [record(pat)] | literal | '(' ... ')' | '[' ... ']'
 -- > alt     ::= pat rhs('->')
 -- > stmt    ::= pat '<-' exp | 'let' { decl } | exp
 --
@@ -367,7 +370,9 @@ apat :: Parser Pat
 apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
   where
     wild   = PWild <$ keyword "_"
-    var    = flip PVar . Name <$> varId
+    var    = do
+      n <- Name <$> varId
+      (\p s -> PAs s n p) <$> (reservedOp "@" *> apat) <|> pure (`PVar` n)
     con    = do
       n <- qualified conId
       flip (`PRecord` n) <$> record pat PVar <|> pure (\s -> PCon s n [])

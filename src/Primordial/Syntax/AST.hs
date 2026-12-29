@@ -200,6 +200,7 @@ data OpItem a
 data Pat
   = PVar Span Name
   | PWild Span
+  | PAs Span Name Pat        -- ^ @x\@p@: the whole value, if it matches
   | PLit Span Literal
   | PCon Span Name [Pat]     -- ^ also resolved constructor operators: @x :: xs@
   | PRecord Span Name [Field Pat]
@@ -360,6 +361,7 @@ patSpan :: Pat -> Span
 patSpan = \case
   PVar s _   -> s
   PWild s    -> s
+  PAs s _ _  -> s
   PLit s _   -> s
   PCon s _ _ -> s
   PRecord s _ _ -> s

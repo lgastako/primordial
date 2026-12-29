@@ -139,6 +139,7 @@ resolvePat :: FixityEnv -> Pat -> Either FixityError Pat
 resolvePat env = go
   where
     go = \case
+      PAs s n p      -> PAs s n <$> go p
       PCon s n ps    -> PCon s n <$> traverse go ps
       PRecord s n fs -> PRecord s n <$> traverse (traverse go) fs
       PTuple s ps    -> PTuple s <$> traverse go ps
