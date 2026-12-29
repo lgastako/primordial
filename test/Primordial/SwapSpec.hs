@@ -162,8 +162,8 @@ spec_swap = describe "hot swapping" $ do
       , "  _ -> pure (Task \"\" (\\_ -> End))" ]
     -- The new version gets the task, but not the stream it is for.
     collectPiece =
-      [ "text <- textOf (case taskFromWire (decodePieces (WStr \"made up\")) state of"
-      , "  Just t -> Wait (pure t)"
+      [ "text <- textOf (case taskFromWire llmNextOp state of"
+      , "  Just t -> Wait (pure (mapTask (arrivedStream (LlmReply \"made up\")) t))"
       , "  Nothing -> End)" ]
     textOf =
       [ "textOf : Stream {Llm} LlmError Piece -> Eff {Llm} String"
@@ -182,9 +182,9 @@ spec_swap = describe "hot swapping" $ do
       [ "slow <- resolve res llm \"Slow\""
       , "task <- case slow of"
       , "  Ok llm -> llmCompleteTask llm [Message User \"hi\"]"
-      , "  Err _ -> pure (Task \"\" decodeCompletion)" ]
+      , "  Err _ -> pure (Task \"\" (\\_ -> Err (LlmError \"no model\")))" ]
     collect prefix =
-      [ "reply <- awaitAny (case taskFromWire decodeCompletion state of"
+      [ "reply <- awaitAny (case taskFromWire llmCompleteOp state of"
       , "  Just t -> [t]"
       , "  Nothing -> [])"
       , "consolePrint out (\"" <> prefix <> "\" <> (case reply of"

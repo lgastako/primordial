@@ -8,6 +8,7 @@ module Primordial.EffSpec
   , spec_do
   , spec_endpoints
   , spec_host
+  , spec_operations
   , spec_prelude
   , spec_streams
   ) where
@@ -172,6 +173,76 @@ spec_endpoints = describe "endpoints" $ do
       , "    consolePrint out \"done\"" ]
       "{\"Out\": {\"interface\": \"console\"}, \"Chat\": {\"interface\": \"llm\", \"provider\": \"fake\", \"replies\": []}}"
       >>= (`shouldBe` Right "done")
+
+spec_operations :: Spec
+spec_operations = describe "typed operations" $ do
+  it "read back every request and response they write" $
+    shows' (T.unlines $
+      [ "main : [String]"
+      , "main = concat"
+      , "  [ keeps consolePrintOp [(h, \"x\")] [()], keeps consoleReadLineOp [h] [Nothing, Just \"l\"]"
+      , "  , keeps llmCompleteOp [(h, messages), (h, [])] [\"t\"], keeps llmStreamOp [(h, messages)] [LlmReply \"r\"]"
+      , "  , keeps llmNextOp [LlmReply \"r\"] [LlmArrival [Thinking \"a\", Writing \"b\"] LlmMore, LlmArrival [] LlmFinished, LlmArrival [Writing \"c\"] (LlmCutOff \"e\")]"
+      , "  , keeps tuiDrawOp [(h, widget)] [()], keeps tuiNextEventOp [h] [Key \"a\", Resize 3 4, Closed]"
+      , "  , keeps compileSourceOp [(h, \"s\")] [Artifact \"a\"], keeps selfSourceOp [h] [Nothing, Just \"s\"]"
+      , "  , keeps selfSwapOp [(h, (Artifact \"a\", (\"n\", WList [WNull, WInt 1])))] [()]"
+      , "  , keeps selfConfirmOp [h] [()], keeps selfDeclineOp [(h, \"why\")] [()]"
+      , "  , keeps selfVersionsOp [h] [[], [Version 1 (Artifact \"a\") \"w\" \"n\", Version 2 (Artifact \"b\") \"\" \"\"]]"
+      , "  , keeps narrowOp [(Resolver \"r\", \"p\")] [Resolver \"s\"], keeps resolveOp [(Resolver \"r\", (llm, \"n\"))] [h] ]"
+      , "messages = [Message System \"a\", Message User \"b\", Message Assistant \"c\"]"
+      , "widget = Column [Lines [\"a\", \"b\"], StyledLines [(Plain, \"p\"), (Dim, \"d\")], Input \">\" \"t\", Rule, Status \"s\"]"
+      , "h : Handle i"
+      , "h = Handle \"h\""
+      , "-- The name of an operation that changes a value, or nothing."
+      , "keeps : Op r req res -> [req] -> [res] -> [String]"
+      , "keeps (Op name request response) xs ys = if all (same request) xs && all (same response) ys then [] else [name]"
+      , "same : Codec a -> a -> Bool"
+      , "same codec x = decodeWith codec (encodeWith codec x) == Ok x" ]) "[0]"
+  it "give the response, or the host's reason why there is none" $
+    telling
+      [ "ok <- call consolePrintOp (out, \"hi\")"
+      , "consolePrint out (told ok)"
+      , "forged <- call consolePrintOp (Handle \"Out\", \"hi\")"
+      , "consolePrint out (told forged)"
+      , "unknown <- call (Op \"made.up\" wireCodec doneCodec) WNull"
+      , "consolePrint out (told unknown)"
+      , "wrong <- call (Op \"console.print\" (endpointAnd (oneField \"text\" stringCodec)) (answerCodec \"number\" intCodec)) (out, \"hi\")"
+      , "consolePrint out (told (mapOk (\\_ -> ()) wrong))" ]
+      >>= (`shouldBe` Right "hi\ndone\nnot a valid handle\nunknown operation made.up\nhi\nmalformed response from the host")
+  it "can be started in the background, and collected from a Wire" $
+    telling
+      [ "missing <- spawn consolePrintOp (Handle \"Out\", \"hi\")"
+      , "a <- awaitAny [missing]"
+      , "consolePrint out (collected a)"
+      , "task <- spawn consolePrintOp (out, \"hi\")"
+      , "b <- awaitAny (case taskFromWire consolePrintOp (taskToWire task) of"
+      , "  Just t -> [t]"
+      , "  Nothing -> [])"
+      , "consolePrint out (collected b)" ]
+      >>= (`shouldBe` Right "not a valid handle\nhi\ndone")
+  it "have the effects of their row when called or started" $ do
+    let program use effects = compileProgram "t" (T.unlines
+          [ "f : Handle Console -> Eff " <> effects <> " ()"
+          , "f h = bindEff (" <> use <> " consolePrintOp (h, \"x\")) (\\_ -> pure ())"
+          , "main : Resolver -> Eff r ()"
+          , "main _ = pure ()" ])
+        refused = either (T.isInfixOf "the effect Console is not allowed here") (const False)
+    for_ ["call", "spawn"] $ \use -> do
+      program use "{Console}" `shouldSatisfy` isRight
+      program use "{Console, Llm}" `shouldSatisfy` isRight
+      program use "{Llm}" `shouldSatisfy` refused
+      program use "r" `shouldSatisfy` refused
+  it "reject a request of the wrong type" $
+    compileProgram "t" (withOut [ "_ <- call consolePrintOp (out, 1)", "pure ()" ])
+      `shouldSatisfy` either (T.isInfixOf "type mismatch") (const False)
+  where
+    telling body = runProgram (withOut body <> T.unlines
+      [ "told : Result OpError () -> String"
+      , "told (Ok _) = \"done\""
+      , "told (Err (OpError e)) = e"
+      , "collected : Maybe (Result OpError ()) -> String"
+      , "collected (Just r) = told r"
+      , "collected Nothing = \"no task\"" ]) console
 
 spec_prelude :: Spec
 spec_prelude = describe "the prelude" $ do

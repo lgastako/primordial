@@ -42,6 +42,23 @@ fromMaybe : a -> Maybe a -> a
 fromMaybe d Nothing = d
 fromMaybe _ (Just x) = x
 
+-- The value of a Result, or something else in place of an error.
+fromOk : a -> Result e a -> a
+fromOk d (Err _) = d
+fromOk _ (Ok x) = x
+
+mapOk : (a -> b) -> Result e a -> Result e b
+mapOk _ (Err e) = Err e
+mapOk f (Ok x) = Ok (f x)
+
+mapErr : (e -> f) -> Result e a -> Result f a
+mapErr f (Err e) = Err (f e)
+mapErr _ (Ok x) = Ok x
+
+bindResult : Result e a -> (a -> Result e b) -> Result e b
+bindResult (Err e) _ = Err e
+bindResult (Ok x) f = f x
+
 mapMaybe : (a -> Maybe b) -> [a] -> [b]
 mapMaybe _ [] = []
 mapMaybe f (x :: xs) = case f x of
@@ -315,6 +332,118 @@ wireInt : Wire -> Maybe Int
 wireInt (WInt n) = Just n
 wireInt _ = Nothing
 
+-- The host's reason for refusing a request.
+wireError : Wire -> String
+wireError r = fromMaybe "malformed response from the host" (wireField "error" r `andThen` wireString)
+
+-- Codecs: how values of a type are written as a Wire, and read back. Reading
+-- can fail, with a reason.
+
+data Codec a = Codec (a -> Wire) (Wire -> Result String a)
+
+encodeWith : Codec a -> a -> Wire
+encodeWith (Codec encode _) x = encode x
+
+decodeWith : Codec a -> Wire -> Result String a
+decodeWith (Codec _ decode) w = decode w
+
+-- For a type that has the same information as another.
+mapCodec : (a -> b) -> (b -> a) -> Codec a -> Codec b
+mapCodec to from (Codec encode decode) = Codec (\x -> encode (from x)) (\w -> mapOk to (decode w))
+
+-- A Wire as it is.
+wireCodec : Codec Wire
+wireCodec = Codec identity Ok
+
+stringCodec : Codec String
+stringCodec = Codec WStr (\w -> decodeExpected "a string" (wireString w))
+
+intCodec : Codec Int
+intCodec = Codec WInt (\w -> decodeExpected "a number" (wireInt w))
+
+decodeExpected : String -> Maybe a -> Result String a
+decodeExpected what Nothing = Err ("expected " <> what)
+decodeExpected _ (Just x) = Ok x
+
+listCodec : Codec a -> Codec [a]
+listCodec (Codec encode decode) = Codec (\xs -> WList (map encode xs)) read
+  where
+    read (WList ws) = decodeAll decode [] ws
+    read _ = Err "expected a list"
+
+-- Collects in reverse, so that a long list doesn't need a deep stack.
+decodeAll : (Wire -> Result String a) -> [a] -> [Wire] -> Result String [a]
+decodeAll _ acc [] = Ok (reverse acc)
+decodeAll decode acc (w :: ws) = case decode w of
+  Err e -> Err e
+  Ok x -> decodeAll decode (x :: acc) ws
+
+-- What can be read of a list, leaving out the rest.
+decodeSome : (Wire -> Result String a) -> Maybe Wire -> [a]
+decodeSome decode (Just (WList ws)) = mapMaybe (\w -> fromOk Nothing (mapOk Just (decode w))) ws
+decodeSome _ _ = []
+
+-- Fields of an object. They are put together with bothFields and made a codec with
+-- objectCodec.
+data ObjectFields a = ObjectFields (a -> [(String, Wire)]) (Wire -> Result String a)
+
+oneField : String -> Codec a -> ObjectFields a
+oneField name (Codec encode decode) = ObjectFields (\x -> [(name, encode x)]) read
+  where
+    read w = case wireField name w of
+      Nothing -> Err ("there is no '" <> name <> "'")
+      Just v -> decode v
+
+bothFields : ObjectFields a -> ObjectFields b -> ObjectFields (a, b)
+bothFields (ObjectFields encode1 decode1) (ObjectFields encode2 decode2) = ObjectFields
+  (\(a, b) -> encode1 a ++ encode2 b)
+  (\w -> bindResult (decode1 w) (\a -> mapOk (\b -> (a, b)) (decode2 w)))
+
+objectCodec : ObjectFields a -> Codec a
+objectCodec (ObjectFields encode decode) = Codec (\x -> WObj (encode x)) decode
+
+-- Operations: what the host can be asked to do. An Op has the name of one, the types of
+-- its request and its response, and the codecs for them; its row says which effects
+-- using it has, like that of an Eff (and is as little enforced). A Wire is only seen here,
+-- where a request leaves the program, so everything else can work with proper types.
+
+data Op r req res = Op String (Codec req) (Codec res)
+
+-- Why there is no response: the host refused the request, or carrying it out failed.
+data OpError = OpError String
+
+call : Op r req res -> req -> Eff r (Result OpError res)
+call (Op name request response) x =
+  mapEff (decodeResponse response) (perform name (encodeWith request x))
+
+decodeResponse : Codec res -> Wire -> Result OpError res
+decodeResponse codec w = mapErr OpError (decodeWith codec w)
+
+-- The codec of a response. One that isn't what it should be says why in "error". (That
+-- there is an "error" doesn't mean that there is nothing else: see llmNextOp.)
+responseCodec : Codec a -> Codec a
+responseCodec (Codec encode decode) = Codec encode (\w -> mapErr (\_ -> wireError w) (decode w))
+
+-- A response with nothing in it.
+doneCodec : Codec ()
+doneCodec = Codec (\_ -> WObj []) (\w -> case wireField "error" w of
+  Nothing -> Ok ()
+  Just _ -> Err (wireError w))
+
+-- A response with one field.
+answerCodec : String -> Codec a -> Codec a
+answerCodec name codec = responseCodec (objectCodec (oneField name codec))
+
+-- A response with one field that can be missing.
+maybeCodec : String -> Codec a -> Codec (Maybe a)
+maybeCodec name codec = Codec write read
+  where
+    write Nothing = WObj []
+    write (Just x) = WObj [(name, encodeWith codec x)]
+    read w = case wireField name w `andThen` (\v -> fromOk Nothing (mapOk Just (decodeWith codec v))) of
+      Just x -> Ok (Just x)
+      Nothing -> mapOk (\_ -> Nothing) (decodeWith doneCodec w)
+
 -- Tasks. A request can be started in the background and collected later, so
 -- a program can wait for several things at once (a key press and a model
 -- reply, say). awaitAny returns the first of the listed tasks to finish and
@@ -329,10 +458,11 @@ mapTask f (Task i decode) = Task i (\w -> f (decode w))
 taskId : Task a -> String
 taskId (Task i _) = i
 
-spawn : String -> Wire -> (Wire -> a) -> Eff r (Task a)
-spawn op request decode = do
-  r <- perform "task.spawn" (WObj [("op", WStr op), ("request", request)])
-  pure (Task (fromMaybe "" (wireField "id" r `andThen` wireString)) decode)
+-- Start an operation in the background.
+spawn : Op r req res -> req -> Eff r (Task (Result OpError res))
+spawn (Op name request response) x = do
+  r <- perform "task.spawn" (WObj [("op", WStr name), ("request", encodeWith request x)])
+  pure (Task (fromMaybe "" (wireField "id" r `andThen` wireString)) (decodeResponse response))
 
 -- Nothing if a listed task does not exist (or was already consumed).
 awaitAny : [Task a] -> Eff r (Maybe a)
@@ -352,13 +482,14 @@ cancelTask t = do
   pure ()
 
 -- Tasks keep running when the program is replaced, so one can be part of the
--- state that is handed over. The new version says how to read the result.
+-- state that is handed over. The new version says which operation it was, which
+-- nothing checks; mapTask does the rest.
 taskToWire : Task a -> Wire
 taskToWire t = WStr (taskId t)
 
-taskFromWire : (Wire -> a) -> Wire -> Maybe (Task a)
-taskFromWire decode w = case w of
-  WStr i -> Just (Task i decode)
+taskFromWire : Op r req res -> Wire -> Maybe (Task (Result OpError res))
+taskFromWire (Op _ _ response) w = case w of
+  WStr i -> Just (Task i (decodeResponse response))
   _ -> Nothing
 
 -- Streams: values that arrive over time. What comes next is there already
@@ -436,39 +567,58 @@ self = Iface "self"
 
 data ResolveError = ResolveError String
 
+resolverCodec : Codec Resolver
+resolverCodec = mapCodec Resolver (\(Resolver token) -> token) stringCodec
+
+handleCodec : Codec (Handle i)
+handleCodec = mapCodec Handle (\(Handle token) -> token) stringCodec
+
+ifaceCodec : Codec (Iface i)
+ifaceCodec = mapCodec Iface (\(Iface name) -> name) stringCodec
+
+narrowOp : Op r (Resolver, String) Resolver
+narrowOp = Op "narrow"
+  (objectCodec (bothFields (oneField "resolver" resolverCodec) (oneField "pattern" stringCodec)))
+  (answerCodec "resolver" resolverCodec)
+
 -- A resolver for only the names that match a pattern: "*", a prefix followed
 -- by "*", or an exact name. If the original doesn't allow all of them, the
 -- result resolves nothing.
 narrow : Resolver -> String -> Eff r Resolver
-narrow (Resolver token) pattern = do
-  r <- perform "narrow" (WObj [("resolver", WStr token), ("pattern", WStr pattern)])
-  pure (Resolver (fromMaybe "" (wireField "resolver" r `andThen` wireString)))
+narrow res pattern = mapEff (fromOk (Resolver "")) (call narrowOp (res, pattern))
+
+resolveOp : Op r (Resolver, (Iface i, String)) (Handle i)
+resolveOp = Op "resolve"
+  (objectCodec (bothFields (oneField "resolver" resolverCodec)
+    (bothFields (oneField "interface" ifaceCodec) (oneField "name" stringCodec))))
+  (answerCodec "handle" handleCodec)
 
 -- Ask for the endpoint of the given interface bound to a name.
 resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))
-resolve (Resolver token) (Iface iface) name = do
-  r <- perform "resolve" (WObj [("resolver", WStr token), ("interface", WStr iface), ("name", WStr name)])
-  pure (case wireField "handle" r of
-    Just (WStr h) -> Ok (Handle h)
-    _ -> Err (ResolveError (wireError r)))
+resolve res iface name =
+  mapEff (mapErr (\(OpError e) -> ResolveError e)) (call resolveOp (res, (iface, name)))
 
--- The host's reason for refusing a request.
-wireError : Wire -> String
-wireError r = fromMaybe "malformed response from the host" (wireField "error" r `andThen` wireString)
+-- The request of an operation on an endpoint: its handle, and more fields if there are any.
+endpointCodec : Codec (Handle i)
+endpointCodec = objectCodec (oneField "endpoint" handleCodec)
+
+endpointAnd : ObjectFields a -> Codec (Handle i, a)
+endpointAnd fields = objectCodec (bothFields (oneField "endpoint" handleCodec) fields)
 
 -- Console: text lines in and out.
 
+consolePrintOp : Op {Console} (Handle Console, String) ()
+consolePrintOp = Op "console.print" (endpointAnd (oneField "text" stringCodec)) doneCodec
+
 consolePrint : Handle Console -> String -> Eff {Console} ()
-consolePrint (Handle token) text = do
-  _ <- perform "console.print" (WObj [("endpoint", WStr token), ("text", WStr text)])
-  pure ()
+consolePrint h text = mapEff (fromOk ()) (call consolePrintOp (h, text))
+
+-- The next line, or Nothing at the end of the input.
+consoleReadLineOp : Op {Console} (Handle Console) (Maybe String)
+consoleReadLineOp = Op "console.readLine" endpointCodec (maybeCodec "line" stringCodec)
 
 consoleReadLine : Handle Console -> Eff {Console} (Maybe String)
-consoleReadLine (Handle token) = do
-  r <- perform "console.readLine" (WObj [("endpoint", WStr token)])
-  pure (case wireField "line" r of
-    Just (WStr s) -> Just s
-    _ -> Nothing)
+consoleReadLine h = mapEff (fromOk Nothing) (call consoleReadLineOp h)
 
 -- Language models: text completion over a conversation.
 
@@ -487,54 +637,95 @@ encodeMessage : Message -> Wire
 encodeMessage (Message role content) =
   WObj [("role", WStr (roleName role)), ("content", WStr content)]
 
-completeRequest : Handle Llm -> [Message] -> Wire
-completeRequest (Handle token) messages =
-  WObj [("endpoint", WStr token), ("messages", WList (map encodeMessage messages))]
+decodeMessage : Wire -> Result String Message
+decodeMessage w = case (wireField "role" w, wireField "content" w) of
+  (Just (WStr "system"), Just (WStr text)) -> Ok (Message System text)
+  (Just (WStr "user"), Just (WStr text)) -> Ok (Message User text)
+  (Just (WStr "assistant"), Just (WStr text)) -> Ok (Message Assistant text)
+  _ -> Err "expected a message"
 
-decodeCompletion : Wire -> Result LlmError String
-decodeCompletion r = case wireField "text" r of
-  Just (WStr t) -> Ok t
-  _ -> Err (LlmError (wireError r))
+promptCodec : Codec (Handle Llm, [Message])
+promptCodec = endpointAnd (oneField "messages" (listCodec (Codec encodeMessage decodeMessage)))
+
+toLlmError : OpError -> LlmError
+toLlmError (OpError e) = LlmError e
+
+llmCompleteOp : Op {Llm} (Handle Llm, [Message]) String
+llmCompleteOp = Op "llm.complete" promptCodec (answerCodec "text" stringCodec)
 
 llmComplete : Handle Llm -> [Message] -> Eff {Llm} (Result LlmError String)
-llmComplete h messages = do
-  r <- perform "llm.complete" (completeRequest h messages)
-  pure (decodeCompletion r)
+llmComplete h messages = mapEff (mapErr toLlmError) (call llmCompleteOp (h, messages))
 
 -- The same, started in the background.
 llmCompleteTask : Handle Llm -> [Message] -> Eff {Llm} (Task (Result LlmError String))
-llmCompleteTask h messages = spawn "llm.complete" (completeRequest h messages) decodeCompletion
+llmCompleteTask h messages = mapEff (mapTask (mapErr toLlmError)) (spawn llmCompleteOp (h, messages))
 
 -- The same, as it is being written. Some models think first, and show it.
 
 data Piece = Thinking String | Writing String
 
-llmStream : Handle Llm -> [Message] -> Eff {Llm} (Stream {Llm} LlmError Piece)
-llmStream h messages = do
-  r <- perform "llm.stream" (completeRequest h messages)
-  pure (case wireField "stream" r of
-    Just stream -> Wait (nextPieces stream)
-    Nothing -> Failed (LlmError (wireError r)))
+-- A reply that is on its way, as a token like that of a handle.
+data LlmReply = LlmReply String
 
-nextPieces : Wire -> Eff {Llm} (Task (Stream {Llm} LlmError Piece))
-nextPieces stream = spawn "llm.next" (WObj [("stream", stream)]) (decodePieces stream)
+llmReplyCodec : Codec LlmReply
+llmReplyCodec = mapCodec LlmReply (\(LlmReply token) -> token) stringCodec
+
+-- Pieces that have arrived, and whether there will be more.
+data LlmArrival = LlmArrival [Piece] LlmEnding
+
+data LlmEnding = LlmMore | LlmFinished | LlmCutOff String
+
+llmStreamOp : Op {Llm} (Handle Llm, [Message]) LlmReply
+llmStreamOp = Op "llm.stream" promptCodec (answerCodec "stream" llmReplyCodec)
+
+-- Everything that has arrived since the last time, as soon as there is something.
+llmNextOp : Op {Llm} LlmReply LlmArrival
+llmNextOp = Op "llm.next" (objectCodec (oneField "stream" llmReplyCodec)) (Codec encodeArrival decodeArrival)
+
+llmStream : Handle Llm -> [Message] -> Eff {Llm} (Stream {Llm} LlmError Piece)
+llmStream h messages = mapEff opened (call llmStreamOp (h, messages))
+  where
+    opened (Err e) = Failed (toLlmError e)
+    opened (Ok reply) = Wait (nextPieces reply)
+
+nextPieces : LlmReply -> Eff {Llm} (Task (Stream {Llm} LlmError Piece))
+nextPieces reply = mapEff (mapTask (arrivedStream reply)) (spawn llmNextOp reply)
 
 -- What has arrived, and then the end if that was all.
-decodePieces : Wire -> Wire -> Stream {Llm} LlmError Piece
-decodePieces stream r = case wireField "pieces" r of
-  Just (WList pieces) -> foldr Next rest (mapMaybe decodePiece pieces)
-  _ -> rest
+arrivedStream : LlmReply -> Result OpError LlmArrival -> Stream {Llm} LlmError Piece
+arrivedStream _ (Err e) = Failed (toLlmError e)
+arrivedStream reply (Ok (LlmArrival pieces ending)) = foldr Next rest pieces
   where
-    rest = case (wireField "error" r, wireField "end" r) of
-      (Just _, _) -> Failed (LlmError (wireError r))
-      (_, Just _) -> End
-      _ -> Wait (nextPieces stream)
+    rest = case ending of
+      LlmMore -> Wait (nextPieces reply)
+      LlmFinished -> End
+      LlmCutOff e -> Failed (LlmError e)
 
-decodePiece : Wire -> Maybe Piece
+encodeArrival : LlmArrival -> Wire
+encodeArrival (LlmArrival pieces ending) = WObj (("pieces", WList (map encodePiece pieces)) :: last)
+  where
+    last = case ending of
+      LlmMore -> []
+      LlmFinished -> [("end", WBool True)]
+      LlmCutOff e -> [("error", WStr e)]
+
+-- An error can come with the pieces that arrived before it.
+decodeArrival : Wire -> Result String LlmArrival
+decodeArrival w = case (wireField "pieces" w, wireField "error" w, wireField "end" w) of
+  (Nothing, Just _, _) -> Err (wireError w)
+  (pieces, Just _, _) -> Ok (LlmArrival (decodeSome decodePiece pieces) (LlmCutOff (wireError w)))
+  (pieces, _, Just _) -> Ok (LlmArrival (decodeSome decodePiece pieces) LlmFinished)
+  (pieces, _, _) -> Ok (LlmArrival (decodeSome decodePiece pieces) LlmMore)
+
+encodePiece : Piece -> Wire
+encodePiece (Thinking text) = WObj [("thinking", WStr text)]
+encodePiece (Writing text) = WObj [("text", WStr text)]
+
+decodePiece : Wire -> Result String Piece
 decodePiece w = case (wireField "thinking" w, wireField "text" w) of
-  (Just (WStr text), _) -> Just (Thinking text)
-  (_, Just (WStr text)) -> Just (Writing text)
-  _ -> Nothing
+  (Just (WStr text), _) -> Ok (Thinking text)
+  (_, Just (WStr text)) -> Ok (Writing text)
+  _ -> Err "expected a piece of a reply"
 
 -- Terminals: a screen described as a tree of widgets, and a stream of events.
 
@@ -566,31 +757,57 @@ encodeLine : (Style, String) -> Wire
 encodeLine (Plain, text) = WStr text
 encodeLine (Dim, text) = WObj [("text", WStr text), ("style", WStr "dim")]
 
+decodeWidget : Wire -> Result String Widget
+decodeWidget w = case wireField "type" w of
+  Just (WStr "lines") -> mapOk lines (decodeWith (objectCodec (oneField "lines" (listCodec (Codec encodeLine decodeLine)))) w)
+  Just (WStr "input") -> mapOk (\(prompt, text) -> Input prompt text)
+    (decodeWith (objectCodec (bothFields (oneField "prompt" stringCodec) (oneField "text" stringCodec))) w)
+  Just (WStr "rule") -> Ok Rule
+  Just (WStr "status") -> mapOk Status (decodeWith (objectCodec (oneField "text" stringCodec)) w)
+  Just (WStr "column") ->
+    mapOk Column (decodeWith (objectCodec (oneField "children" (listCodec (Codec encodeWidget decodeWidget)))) w)
+  _ -> Err "expected a widget"
+  where
+    -- Lines and StyledLines are the same to the host.
+    lines ls = if all (\(style, _) -> style == Plain) ls then Lines (map (\(_, text) -> text) ls) else StyledLines ls
+
+decodeLine : Wire -> Result String (Style, String)
+decodeLine w = case (w, wireField "text" w, wireField "style" w) of
+  (WStr text, _, _) -> Ok (Plain, text)
+  (_, Just (WStr text), Just (WStr "dim")) -> Ok (Dim, text)
+  _ -> Err "expected a line"
+
+tuiDrawOp : Op {Tui} (Handle Tui, Widget) ()
+tuiDrawOp = Op "tui.draw" (endpointAnd (oneField "widget" (Codec encodeWidget decodeWidget))) doneCodec
+
 tuiDraw : Handle Tui -> Widget -> Eff {Tui} ()
-tuiDraw (Handle token) widget = do
-  _ <- perform "tui.draw" (WObj [("endpoint", WStr token), ("widget", encodeWidget widget)])
-  pure ()
+tuiDraw h widget = mapEff (fromOk ()) (call tuiDrawOp (h, widget))
 
-nextEventRequest : Handle Tui -> Wire
-nextEventRequest (Handle token) = WObj [("endpoint", WStr token)]
+encodeEvent : Event -> Wire
+encodeEvent (Key key) = WObj [("type", WStr "key"), ("key", WStr key)]
+encodeEvent (Resize width height) = WObj [("type", WStr "resize"), ("width", WInt width), ("height", WInt height)]
+encodeEvent Closed = WObj [("type", WStr "closed")]
 
-decodeEvent : Wire -> Event
-decodeEvent r = case wireField "type" r of
-  Just (WStr "key") -> Key (fromMaybe "" (wireField "key" r `andThen` wireString))
-  Just (WStr "resize") -> Resize (fromMaybe 0 (wireField "width" r `andThen` wireInt))
-                                 (fromMaybe 0 (wireField "height" r `andThen` wireInt))
-  _ -> Closed
+decodeEvent : Wire -> Result String Event
+decodeEvent w = case wireField "type" w of
+  Just (WStr "key") -> Ok (Key (fromMaybe "" (wireField "key" w `andThen` wireString)))
+  Just (WStr "resize") -> Ok (Resize (fromMaybe 0 (wireField "width" w `andThen` wireInt))
+                                     (fromMaybe 0 (wireField "height" w `andThen` wireInt)))
+  Just (WStr "closed") -> Ok Closed
+  _ -> Err (wireError w)
 
+tuiNextEventOp : Op {Tui} (Handle Tui) Event
+tuiNextEventOp = Op "tui.nextEvent" endpointCodec (Codec encodeEvent decodeEvent)
+
+-- A terminal that can't be read is as good as closed.
 tuiNextEvent : Handle Tui -> Eff {Tui} Event
-tuiNextEvent h = do
-  r <- perform "tui.nextEvent" (nextEventRequest h)
-  pure (decodeEvent r)
+tuiNextEvent h = mapEff (fromOk Closed) (call tuiNextEventOp h)
 
 -- The same, started in the background. A terminal supports one waiting
 -- request at a time, so keep a single such task and start the next as each
 -- one is consumed.
 tuiNextEventTask : Handle Tui -> Eff {Tui} (Task Event)
-tuiNextEventTask h = spawn "tui.nextEvent" (nextEventRequest h) decodeEvent
+tuiNextEventTask h = mapEff (mapTask (fromOk Closed)) (spawn tuiNextEventOp h)
 
 -- The compiler: source text to a compiled program, named by a hash of both.
 
@@ -598,22 +815,21 @@ data Artifact = Artifact String
 
 data CompileError = CompileError String
 
-decodeArtifact : Wire -> Result CompileError Artifact
-decodeArtifact r = case wireField "artifact" r of
-  Just (WStr hash) -> Ok (Artifact hash)
-  _ -> Err (CompileError (wireError r))
+artifactCodec : Codec Artifact
+artifactCodec = mapCodec Artifact (\(Artifact hash) -> hash) stringCodec
+
+toCompileError : OpError -> CompileError
+toCompileError (OpError e) = CompileError e
+
+compileSourceOp : Op {Compiler} (Handle Compiler, String) Artifact
+compileSourceOp = Op "compiler.compile" (endpointAnd (oneField "source" stringCodec)) (answerCodec "artifact" artifactCodec)
 
 compileSource : Handle Compiler -> String -> Eff {Compiler} (Result CompileError Artifact)
-compileSource h source = do
-  r <- perform "compiler.compile" (compileRequest h source)
-  pure (decodeArtifact r)
+compileSource h source = mapEff (mapErr toCompileError) (call compileSourceOp (h, source))
 
 -- The same, started in the background.
 compileSourceTask : Handle Compiler -> String -> Eff {Compiler} (Task (Result CompileError Artifact))
-compileSourceTask h source = spawn "compiler.compile" (compileRequest h source) decodeArtifact
-
-compileRequest : Handle Compiler -> String -> Wire
-compileRequest (Handle token) source = WObj [("endpoint", WStr token), ("source", WStr source)]
+compileSourceTask h source = mapEff (mapTask (mapErr toCompileError)) (spawn compileSourceOp (h, source))
 
 -- The program itself, through an endpoint of interface "self". Holding one is
 -- as good as holding every endpoint there is, because the program that takes
@@ -621,11 +837,12 @@ compileRequest (Handle token) source = WObj [("endpoint", WStr token), ("source"
 
 data SwapError = SwapError String
 
+selfSourceOp : Op {Self} (Handle Self) (Maybe String)
+selfSourceOp = Op "self.source" endpointCodec (maybeCodec "source" stringCodec)
+
 -- The source this program was compiled from, if it is known.
 selfSource : Handle Self -> Eff {Self} (Maybe String)
-selfSource (Handle token) = do
-  r <- perform "self.source" (WObj [("endpoint", WStr token)])
-  pure (wireField "source" r `andThen` wireString)
+selfSource h = mapEff (fromOk Nothing) (call selfSourceOp h)
 
 -- Replace this program with a new version, handing it some state. The new
 -- version starts at its own
@@ -641,39 +858,56 @@ selfSwap h artifact state = selfSwapNoted h "" artifact state
 
 -- The same, with a note on what is new, for the list of versions.
 selfSwapNoted : Handle Self -> String -> Artifact -> Wire -> Eff {Self} SwapError
-selfSwapNoted (Handle token) note (Artifact hash) state = do
-  r <- perform "self.swap" (WObj [("endpoint", WStr token), ("artifact", WStr hash), ("note", WStr note), ("state", state)])
-  pure (SwapError (wireError r))
+selfSwapNoted h note artifact state = mapEff reason (call selfSwapOp (h, (artifact, (note, state))))
+  where
+    reason (Err (OpError e)) = SwapError e
+    reason (Ok _) = SwapError (wireError WNull)
+
+-- The artifact, the note and the state, which the host reads apart from the rest, and exactly.
+-- There is no response unless it fails.
+selfSwapOp : Op {Self} (Handle Self, (Artifact, (String, Wire))) ()
+selfSwapOp = Op "self.swap"
+  (endpointAnd (bothFields (oneField "artifact" artifactCodec)
+    (bothFields (oneField "note" stringCodec) (oneField "state" wireCodec))))
+  doneCodec
+
+selfConfirmOp : Op {Self} (Handle Self) ()
+selfConfirmOp = Op "self.confirm" endpointCodec doneCodec
 
 -- Called by a new version: it works, so drop the old one for good.
 selfConfirm : Handle Self -> Eff {Self} ()
-selfConfirm (Handle token) = do
-  _ <- perform "self.confirm" (WObj [("endpoint", WStr token)])
-  pure ()
+selfConfirm h = mapEff (fromOk ()) (call selfConfirmOp h)
+
+selfDeclineOp : Op {Self} (Handle Self, String) ()
+selfDeclineOp = Op "self.decline" (endpointAnd (oneField "reason" stringCodec)) doneCodec
 
 -- Called by a new version: go back to the old one, for the given reason.
 selfDecline : Handle Self -> String -> Eff {Self} ()
-selfDecline (Handle token) reason = do
-  _ <- perform "self.decline" (WObj [("endpoint", WStr token), ("reason", WStr reason)])
-  pure ()
+selfDecline h reason = mapEff (fromOk ()) (call selfDeclineOp (h, reason))
 
 -- A version of this program that was installed: its number, the time and the note.
 data Version = Version Int Artifact String String
 
+versionCodec : Codec Version
+versionCodec = mapCodec
+  (\((number, artifact), (when, note)) -> Version number artifact when note)
+  (\(Version number artifact when note) -> ((number, artifact), (when, note)))
+  (objectCodec (bothFields
+    (bothFields (oneField "number" intCodec) (oneField "artifact" artifactCodec))
+    (bothFields (oneField "when" stringCodec) (oneField "note" stringCodec))))
+
+selfVersionsOp : Op {Self} (Handle Self) [Version]
+selfVersionsOp = Op "self.versions" endpointCodec (Codec write read)
+  where
+    write versions = WObj [("versions", encodeWith (listCodec versionCodec) versions)]
+    read w = case wireField "versions" w of
+      Nothing -> Err (wireError w)
+      versions -> Ok (decodeSome (decodeWith versionCodec) versions)
+
 -- Every version there has been, the oldest first. Swapping to the artifact of
 -- one goes back to it.
 selfVersions : Handle Self -> Eff {Self} [Version]
-selfVersions (Handle token) = do
-  r <- perform "self.versions" (WObj [("endpoint", WStr token)])
-  pure (case wireField "versions" r of
-    Just (WList versions) -> mapMaybe decodeVersion versions
-    _ -> [])
-
-decodeVersion : Wire -> Maybe Version
-decodeVersion w = case (wireField "number" w, wireField "artifact" w, wireField "when" w, wireField "note" w) of
-  (Just (WInt number), Just (WStr hash), Just (WStr when), Just (WStr note)) ->
-    Just (Version number (Artifact hash) when note)
-  _ -> Nothing
+selfVersions h = mapEff (fromOk []) (call selfVersionsOp h)
 
 andThen : Maybe a -> (a -> Maybe b) -> Maybe b
 andThen Nothing _ = Nothing

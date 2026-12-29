@@ -126,22 +126,15 @@ showTurn (Turn thought message) = case encodeMessage message of
 
 readState : Wire -> Maybe ([Turn], Task Msg)
 readState state = case (wireField "history" state, wireField "keys" state) of
-  (Just (WList messages), Just keys) -> case taskFromWire (\w -> Ev (decodeEvent w)) keys of
-    Just task -> Just (mapMaybe readTurn messages, task)
+  (Just (WList messages), Just keys) -> case taskFromWire tuiNextEventOp keys of
+    Just task -> Just (mapMaybe readTurn messages, mapTask (\event -> Ev (fromOk Closed event)) task)
     Nothing -> Nothing
   _ -> Nothing
 
 readTurn : Wire -> Maybe Turn
-readTurn w = case readMessage w of
-  Nothing -> Nothing
-  Just message -> Just (Turn (fromMaybe "" (wireField "thinking" w `andThen` wireString)) message)
-
-readMessage : Wire -> Maybe Message
-readMessage w = case (wireField "role" w, wireField "content" w) of
-  (Just (WStr "user"), Just (WStr text)) -> Just (Message User text)
-  (Just (WStr "assistant"), Just (WStr text)) -> Just (Message Assistant text)
-  (Just (WStr "system"), Just (WStr text)) -> Just (Message System text)
-  _ -> Nothing
+readTurn w = case decodeMessage w of
+  Err _ -> Nothing
+  Ok message -> Just (Turn (fromMaybe "" (wireField "thinking" w `andThen` wireString)) message)
 
 -- The event loop
 

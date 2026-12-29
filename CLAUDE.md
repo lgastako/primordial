@@ -692,6 +692,21 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   String -> Eff {Console} ()`); resolving one, waiting for a task and `narrow` are not (`Eff r`).
   Write wrappers with closed rows. `Stream` has a row as well, because it contains an `Eff`.
   Rows find mistakes but guarantee nothing, because `perform` has any row; the handles do.
+- **Operations are typed.** `Op r req res` is the name of an operation with a `Codec` for its
+  request and one for its response, and `call : Op r req res -> req -> Eff r (Result OpError res)`
+  performs it. Each wrapper in the prelude is made from an `Op` (`consolePrint` from
+  `consolePrintOp`), and only decides what to do with an `OpError`. A new operation needs an `Op`
+  with a signature: without one its row fits any effects.
+  - Codecs work in both directions, although a program only writes requests and reads
+    responses, because handlers (git-bug eea0ebb) will do the opposite. Build them with
+    `objectCodec`, `oneField`, `bothFields`, `listCodec` and `mapCodec`. `EffSpec` tests that every
+    `Op` reads back what it writes; add new ones there.
+  - The codec of a response looks for `error`, not `call`, because a response can have an error and
+    more (`llmNextOp`). `responseCodec`, `answerCodec`, `maybeCodec` and `doneCodec` do that.
+  - The state in `selfSwapOp` stays a plain `Wire`: the host reads it apart from the rest and exactly.
+  - Only the requests about tasks (`task.*`) are performed without an `Op`.
+  - A program that defines a name of the prelude replaces it there too, and then the prelude may no
+    longer compile. So give helpers and constructors specific names (`LlmReply`, not `Reply`).
 - **`Wire`** (`WNull | WBool | WInt | WStr | WList | WObj`) is the JSON-like tree
   that crosses the boundary in both directions, so the host needs no knowledge of
   program types. Its constructor order is fixed (see `host/wire.mjs`); do not reorder
@@ -740,7 +755,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   `main : Resolver -> Eff r ()`, and `resume : Resolver -> Wire -> Eff r ()` if there is a
   definition of that name. Plain `build` (`compileModule`) accepts any `main`.
 - **Tasks (concurrency).** A request can be started in the background and collected
-  later: `spawn op request decode : Eff r (Task a)`, `awaitAny : [Task a] -> Eff r (Maybe a)`
+  later: `spawn : Op r req res -> req -> Eff r (Task (Result OpError res))`, `awaitAny : [Task a] -> Eff r (Maybe a)`
   (the first to finish, which it consumes; the rest keep running, so a lost race drops
   nothing) and `cancelTask`. `mapTask` lets differently typed tasks share one sum type,
   as `chat.prim` does (`Msg = Ev Event | Reply ...`). Typed wrappers exist as
@@ -772,8 +787,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   first, the old one resumes. Confirm as late as is practical: after it, a crash ends
   the program. A version on trial can't itself swap.
 - **Tasks outlive versions.** Hand over the ones still running with `taskToWire` and
-  `taskFromWire`, in particular a waiting `tuiNextEventTask`, since a terminal supports
-  only one. A rollback returns the tasks the trial consumed or cancelled. Handles
+  `taskFromWire` (which is told the `Op`, and can't check it), in particular a waiting
+  `tuiNextEventTask`, since a terminal supports only one. A rollback returns the tasks the trial consumed or cancelled. Handles
   don't carry over; resolve them again.
 - **Approval belongs to the kernel** (`host/approve.mjs`), so that no change to a program
   can take the question away. A `self` binding must state `approve`: the name of a
