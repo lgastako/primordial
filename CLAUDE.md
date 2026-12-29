@@ -475,8 +475,11 @@ files, and `examples/chat.prim` is the chat bot.
   Run the stress settings above after touching either.
 - **Literal escapes** are `\n \t \r \0 \\ \" \'` and `\u{hex}` for any Unicode
   scalar value. These deliberately differ from Haskell's decimal and `\&` escapes,
-  which are ambiguous. Integers are decimal or `0x` hex. There are no float
-  literals yet.
+  which are ambiguous. Integers are decimal or `0x` hex, and one
+  that doesn't fit in an `Int` is an error (`Scope`). There are no float literals yet.
+- **ASCII only, except in strings, characters and comments** (John's choice, for now). The language can't tell
+  which other characters are letters, and names that only look the same could fool someone at the approval
+  screen. Whitespace is spaces, tabs and line breaks.
 - **`:` and `::` are swapped relative to Haskell.** `:` means "has type", in
   signatures (`f : Int -> Int`) and annotations (`(e : Int)`), and is reserved.
   `::` is the list cons constructor (`x :: xs`, `infixr 5`). Remember this when

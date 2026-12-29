@@ -65,7 +65,6 @@ import Text.Megaparsec      ( ParseErrorBundle
                             )
 import Text.Megaparsec.Char ( char
                             , char'
-                            , space1
                             , string
                             )
 
@@ -188,9 +187,15 @@ withSpan p = do
 
 -- * Tokens
 
--- | Skip whitespace and comments: @-- line@ and nested @{- block -}@.
+-- | Skip whitespace and comments: @-- line@ and nested @{- block -}@. Whitespace is spaces,
+-- tabs and line breaks. No token starts with a character outside of ASCII, so it is an error if
+-- one comes next.
 sc :: Parser ()
-sc = L.space space1 lineComment (L.skipBlockCommentNested "{-" "-}")
+sc = do
+  L.space (void (takeWhile1P Nothing (`elem` (" \t\r\n" :: [Char])))) lineComment (L.skipBlockCommentNested "{-" "-}")
+  next <- T.uncons <$> MP.getInput
+  for_ next $ \(c, _) -> unless (C.isAscii c) $
+    fail "only ASCII characters can be used here; others can be in strings, characters and comments"
   where
     -- A run of two or more dashes starts a comment only if it isn't part of a
     -- longer operator such as @-->@.
@@ -229,11 +234,11 @@ backtick :: Parser a -> Parser a
 backtick p = punct '`' *> p <* punct '`'
 
 varId :: Parser Text
-varId = lexeme (try (ident (\c -> C.isLower c || c == '_'))) <?> "identifier"
+varId = lexeme (try (ident (\c -> C.isAsciiLower c || c == '_'))) <?> "identifier"
 
 -- | Not the @S@ of the operator @S.<+>@: in @x S.<+> y@ that isn't an operand.
 conId :: Parser Text
-conId = lexeme (try (ident C.isUpper <* notFollowedBy (char '.' *> operator (const True)))) <?> "constructor"
+conId = lexeme (try (ident C.isAsciiUpper <* notFollowedBy (char '.' *> operator (const True)))) <?> "constructor"
 
 -- | The @.text@ of @m.text@: there are no spaces around the dot, so @f . g@ is a
 -- composition.
@@ -264,9 +269,9 @@ qualified p = do
     then try (Qualified <$> prefix <*> p) <|> Name <$> p
     else Name <$> p
   where
-    prefix = checkIndent *> ident C.isUpper <* char '.'
+    prefix = checkIndent *> ident C.isAsciiUpper <* char '.'
     startsWithModule t = case T.uncons t of
-      Just (c, rest) -> C.isUpper c && "." `T.isPrefixOf` T.dropWhile isIdChar rest
+      Just (c, rest) -> C.isAsciiUpper c && "." `T.isPrefixOf` T.dropWhile isIdChar rest
       Nothing        -> False
 
 -- | A variable operator: symbol characters, not starting with @:@.
@@ -327,8 +332,9 @@ litChar quote = escape <|> satisfy plain
 
 -- * Character classes
 
+-- | Names are ASCII only, so that two that look the same are the same.
 isIdChar :: Char -> Bool
-isIdChar c = C.isAlphaNum c || c == '_' || c == '\''
+isIdChar c = C.isAsciiLower c || C.isAsciiUpper c || C.isDigit c || c == '_' || c == '\''
 
 isSymbolChar :: Char -> Bool
 isSymbolChar c = c `elem` ("!#$%&*+./<=>?@\\^|-~:" :: [Char])

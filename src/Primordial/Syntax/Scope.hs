@@ -18,6 +18,7 @@
 -- * equations of one function with different numbers of arguments;
 -- * type signatures without a binding;
 -- * constructor patterns with the wrong number of arguments;
+-- * integers that are too large for an @Int@;
 -- * cyclic type synonyms.
 --
 -- Scoping follows Haskell: top-level declarations scope over the whole
@@ -254,7 +255,7 @@ checkExpr scope = go
     go = \case
       EVar s n       -> variable s n
       ECon s n       -> constructor s n
-      ELit _ _       -> []
+      ELit s l       -> literal s l
       EApp _ f x     -> go f <> go x
       ERecord s n fs -> constructor s n <> concatMap (foldMap go) fs
       EField _ e _ _ -> go e
@@ -269,6 +270,8 @@ checkExpr scope = go
       ETuple _ es    -> concatMap go es
       EList _ es     -> concatMap go es
       EAnn _ e t     -> go e <> checkType scope Nothing t
+      -- The smallest Int is the negation of a number that is too large by itself.
+      ENeg _ (ELit _ (LInt n)) | negate n == toInteger (minBound :: Int64) -> []
       ENeg _ e       -> go e
       EOp s n l r    -> operator s n <> go l <> go r
       EOpSeq _ _     -> unresolved "operator sequence"
@@ -296,6 +299,12 @@ checkExpr scope = go
       | missing n (`Map.member` (scope ^. #conArities))
       ]
 
+literal :: Span -> Literal -> [ScopeError]
+literal s = \case
+  LInt n | n > toInteger (maxBound :: Int64) ->
+    [ScopeError s ("this number is too large for an Int, which goes up to " <> show (maxBound :: Int64))]
+  _ -> []
+
 -- * Patterns
 
 -- | Constructors exist and are applied to the right number of arguments, and
@@ -308,7 +317,7 @@ checkPats scope ps =
     go = \case
       PVar _ _     -> []
       PWild _      -> []
-      PLit _ _     -> []
+      PLit s l     -> literal s l
       PCon s n qs  -> constructor s n (length qs) <> concatMap go qs
       PRecord s n fs ->
         [ ScopeError s ("data constructor not in scope: '" <> unName n <> "'")

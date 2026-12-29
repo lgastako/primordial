@@ -216,6 +216,11 @@ spec_parser = do
     it "rejects keywords as identifiers" $
       moduleAs "let = 1" `shouldSatisfy` isLeft'
 
+    it "allows other than ASCII characters only in strings, characters and comments" $ do
+      moduleAs "x = (\"\246\", '\246') -- \246 {-\n{- \246 -}\n" `shouldBe` Right "x = (\"\246\", '\246')\n"
+      for_ ["gr\246\223e = 1\n", "\246 = 1\n", "x = \1072\n", "x =\160\&1\n", "x = 1 \8800 2\n"] $ \src ->
+        moduleAs src `shouldSatisfy` either (T.isInfixOf "only ASCII characters can be used here") (const False)
+
   describe "layout" $ do
     it "does not accept explicit semicolons (yet)" $
       exprAs "let x = 1; in x" `shouldSatisfy` isLeft'  -- no explicit semicolons (yet)

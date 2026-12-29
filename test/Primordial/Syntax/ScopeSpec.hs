@@ -35,6 +35,9 @@ messagesOf src = case programOf src of
   Left err -> ["PARSE ERROR: " <> err]
   Right m  -> map (scopeMessage "t") (checkModule builtinScope m)
 
+tooLarge :: Text
+tooLarge = "this number is too large for an Int, which goes up to 9223372036854775807"
+
 -- | The checker handles every form of syntax: it neither crashes nor loops.
 prop_totalOnGeneratedModules :: Property
 prop_totalOnGeneratedModules = forAll genModule $ \m ->
@@ -61,6 +64,16 @@ spec_scope = do
       messagesOf "data Bool = Yes | No\notherwise = Yes\nf : Bool\nf = otherwise\n" `shouldBe` []
     it "allows forward references to types and constructors" $
       messagesOf "f = Mk\ndata T = Mk U\ndata U = U\n" `shouldBe` []
+
+  describe "integers" $ do
+    it "can be as large as an Int" $
+      messagesOf "f 9223372036854775807 = 0x7fffffffffffffff\n" `shouldBe` []
+    it "can't be larger, in an expression or a pattern" $
+      messagesOf "f 9223372036854775808 = 99999999999999999999\n" `shouldBe` replicate 2 tooLarge
+    it "can be as small as an Int, but not smaller" $ do
+      messagesOf "x = -9223372036854775808\n" `shouldBe` []
+      messagesOf "x = -9223372036854775809\n" `shouldBe` [tooLarge]
+      messagesOf "x = 1 - 9223372036854775808\n" `shouldBe` [tooLarge]
 
   describe "names that are not in scope" $ do
     it "reports a variable, with its position" $ do
