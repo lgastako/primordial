@@ -131,6 +131,15 @@ spec_chat_change = describe "the chat bot changing itself" $ do
           , "speaker Assistant = \"bot: \"", "", "module Names (me) where", "", "me : String", "me = \"john: \"", "```" ] ]
     shows' out "+ module Names (me) where"
     shows' (lastFrame out) "john: hi"
+  it "can replace an instance of a class, also if its variables are called something else" $ do
+    let withClass src = T.replace "speaker User = \"you: \"" "speaker User = label [User]" src <> T.unlines
+          [ "", "class Label a where", "  label : a -> String", "", "instance Label Role where", "  label _ = \"you: \"", ""
+          , "instance Label a => Label [a] where", "  label xs = concatMap' label xs", ""
+          , "concatMap' : (a -> String) -> [a] -> String", "concatMap' f xs = concatStrings (map f xs)" ]
+    out <- chatWith withClass Nothing [] (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
+      [ "Hello!", T.unlines [ "```", "instance Label Role where", "  label _ = \"john\"", ""
+          , "instance (Label b) => Label [b] where", "  label xs = concatMap' label xs <> \": \"", "```" ] ]
+    shows' (lastFrame out) "john: hi"
   it "keeps what the model thought on the screen, too" $ do
     out <- chatReplying (say "hi" "bot: Hello!" <> say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes
       [ "[{\"thinking\": \"hmm\"}, \"Hello!\"]", quoted (relabel "john: ") ]

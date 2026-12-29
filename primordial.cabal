@@ -45,11 +45,12 @@ library
       Primordial.Syntax.Resolve
       Primordial.Syntax.Scope
       Primordial.Typecheck
+      Primordial.Typecheck.Deriving
+      Primordial.Typecheck.Elaborate
       Primordial.Typecheck.Exhaustive
       Primordial.Typecheck.Infer
       Primordial.Typecheck.Kinds
       Primordial.Typecheck.Monad
-      Primordial.Typecheck.Records
       Primordial.Typecheck.Types
       Primordial.Wasm.Encode
   other-modules:
@@ -108,6 +109,7 @@ test-suite primordial-test
   other-modules:
       Primordial.BrowserSpec
       Primordial.ChatChangeSpec
+      Primordial.ClassesSpec
       Primordial.Codegen.StrictnessSpec
       Primordial.CodegenSpec
       Primordial.EffSpec

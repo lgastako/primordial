@@ -1,0 +1,157 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Type classes, from the source to what programs with them give.
+module Primordial.ClassesSpec
+  ( spec_classes
+  ) where
+
+import Primordial.Prelude
+
+import Test.Hspec ( Expectation
+                  , Spec
+                  , describe
+                  , it
+                  , shouldBe
+                  , shouldSatisfy
+                  )
+
+import qualified Data.Text as T
+
+import Primordial.Compile ( checkProgram )
+import Primordial.Run     ( runMain )
+
+infix 1 `gives`, `rejected`
+
+-- | What a program with a @main : String@ gives.
+gives :: [Text] -> Text -> Expectation
+gives src expected = runMain (T.unlines src) >>= (`shouldBe` Right (show expected))
+
+rejected :: [Text] -> Text -> Expectation
+rejected src why = either identity (const "accepted") (void (checkProgram "t" (T.unlines src))) `shouldSatisfy` T.isInfixOf why
+
+spec_classes :: Spec
+spec_classes = do
+  describe "a class" $ do
+    it "has methods with defaults, for each of its instances" $
+      [ "class Pretty a where", "  pretty, loudly : a -> String", "  loudly x = pretty x <> \"!\""
+        , "data A = A", "data B = B"
+        , "instance Pretty A where", "  pretty _ = \"a\""
+        , "instance Pretty B where", "  pretty _ = \"b\"", "  loudly _ = \"B\""
+        , "main = pretty A <> loudly A <> pretty B <> loudly B" ] `gives` "aa!bB"
+    it "can have superclasses, which come with the constraint" $
+      [ "class Eq a => Next a where", "  next : a -> a"
+        , "class (Next a, Show a) => Counter a where", "  start : a"
+        , "instance Next Int where", "  next n = n + 1"
+        , "instance Counter Int where", "  start = 5"
+        , "f : Counter a => a -> String", "f x = show (next x) <> show (x == start, x /= start)"
+        , "main = f 5" ] `gives` "6(True, False)"
+    it "can have operators and methods with constraints of their own" $
+      [ "infixr 5 +++"
+        , "class Plus a where", "  (+++) : a -> a -> a", "  labelled : Show b => b -> a -> (String, a)", "  labelled b x = (show b, x)"
+        , "instance Plus Int where", "  a +++ b = a * 10 + b"
+        , "main = show (labelled 'c' (1 +++ 2 +++ 3), labelled [True] (4 : Int))" ] `gives` "((\"'c'\", 33), (\"[True]\", 4))"
+    it "can be used by other modules, which can add instances for their own types" $ do
+      let shapes = [ "module Shapes (Area(..), Sq(..), total) where"
+                   , "class Area a where", "  area : a -> Int", "  twice : a -> Int", "  twice x = 2 * area x"
+                   , "data Sq = Sq Int", "instance Area Sq where", "  area (Sq n) = n * n"
+                   , "total : Area a => [a] -> Int", "total xs = foldl (\\n x -> n + area x) 0 xs" ]
+      ([ "import Shapes", "data R = R Int Int", "instance Shapes.Area R where", "  area (R a b) = a * b"
+       , "main = show (Shapes.total [R 1 2, R 3 4], Shapes.twice (R 1 5), Shapes.total [Shapes.Sq 3])" ] <> shapes) `gives` "(14, 10, 9)"
+      ([ "import Shapes (Area(..), Sq(..))", "area2 : Area a => a -> Int", "area2 x = area x", "main = show (area2 (Sq 2))" ] <> shapes) `gives` "4"
+      ([ "import Shapes", "instance Shapes.Area Int where", "  area n = n", "main = show (Shapes.twice (4 : Int))" ] <> shapes)
+        `rejected` "an instance has to be in the module that defines the class or the type"
+    it "can have the name of one in another module" $
+      [ "import A", "class C a where", "  c : a -> Int", "data T = T", "instance C T where", "  c _ = 1", "instance A.C T where", "  c _ = 2"
+        , "main = show (c T, A.c T, A.c A.T)"
+        , "module A (C(..), T(..)) where", "class C a where", "  c : a -> Int", "data T = T", "instance C T where", "  c _ = 3" ] `gives` "(1, 2, 3)"
+    it "can replace one of the prelude" $
+      [ "import Prelude hiding (Show(..))", "class Show a where", "  show : a -> String"
+        , "instance Show Int where", "  show _ = \"mine\"", "main = show 1 <> Prelude.show 1" ] `gives` "mine1"
+
+    it "is checked where it is declared" $ do
+      [ "class C r where", "  c : Eff r ()" ] `rejected` "the variable of a class is a type"
+      [ "class B a => A a where", "  a : a", "class A a => B a where", "  b : a" ] `rejected` "the class 'A' is its own superclass"
+      [ "class C a where", "  c : Int" ] `rejected` "the type of a method has to mention 'a'"
+
+  describe "constraints" $ do
+    it "are inferred, without those that follow from others" $ do
+      [ "biggest x y = if x < y || x == y then show y else show x", "main = biggest 1 2 <> biggest 'b' 'a'" ] `gives` "2'b'"
+      [ "f x y = x == y || x < y", "g : Eq a => a -> Bool", "g x = f x x", "main = \"\"" ] `rejected` "this needs an instance of 'Ord' for the type 'a'"
+    it "are shared by definitions that refer to each other" $
+      [ "same n x y = if n == 0 then x == y else other (n - 1) x y"
+        , "other n x y = if n == 0 then x /= y else same (n - 1) x y"
+        , "main = show (same 2 'a' 'a', same 3 \"a\" \"a\", other 0 [1] [2])" ] `gives` "(True, False, True)"
+    it "work for local definitions, which can use those around them" $ do
+      [ "count : Eq a => a -> [a] -> Int", "count x ys = length (filter same ys)", "  where", "    same y = y == x"
+        , "main = show (count 'a' (unpack \"banana\"))" ] `gives` "3"
+      [ "f x = let eq a b = a == b in (eq x x, eq 'a' 'b', let g f = f x in g show)", "main = show (f 1)" ] `gives` "(True, False, \"1\")"
+    it "work for definitions that hide others of the same name" $
+      [ "f x = if x == x then (\\f -> f 1) (\\n -> n + 1) else f x", "main = show (f 'a')" ] `gives` "2"
+    it "work with recursion at other types" $
+      [ "data Nest a = Flat a | Nest (Nest (a, a))", "f : Show a => Nest a -> String", "f (Flat x) = show x", "f (Nest n) = f n"
+        , "main = f (Nest (Nest (Flat ((1, 2), (3, 4)))))" ] `gives` "((1, 2), (3, 4))"
+    it "can be in annotations" $
+      [ "main = ((\\x -> show x) : Show a => a -> String) 1" ] `gives` "1"
+    it "are not given to values, which are computed only once" $ do
+      [ "showAll = map show", "main = concatStrings (showAll [1, 2])" ] `gives` "12"
+      [ "showAll = map show", "main = concatStrings (showAll [1, 2] ++ showAll \"a\")" ] `rejected` "type mismatch"
+      [ "showAll = map show", "main = concatStrings (showAll [1, 2] ++ showAll ['a'])" ] `rejected` "type mismatch"
+      [ "showAll : Show a => [a] -> [String]", "showAll = map show", "main = concatStrings (showAll [1, 2] ++ showAll ['a'])" ] `gives` "12'a'"
+    it "need a type that is known" $
+      [ "main = show []" ] `rejected` "it is not known for which type this needs an instance of 'Show'"
+    it "are about a variable of the type" $ do
+      [ "f : Eq b => a -> a", "f x = x" ] `rejected` "the constraint is about 'b', which the type doesn't mention"
+      [ "f : Eq [a] => a -> a", "f x = x" ] `rejected` "a constraint has to be about a type variable"
+      [ "f : Maybe a => a -> a", "f x = x" ] `rejected` "'Maybe' is not a class"
+      [ "f : Eq -> Int", "f _ = 1" ] `rejected` "'Eq' is a class, not a type"
+
+  describe "an instance" $ do
+    it "can depend on others" $
+      [ "class Size a where", "  size : a -> Int", "instance Size Int where", "  size n = n"
+        , "instance Size a => Size [a] where", "  size xs = foldl (\\n x -> n + size x) 0 xs"
+        , "instance (Size a, Size b) => Size (a, b) where", "  size (a, b) = size a * size b"
+        , "main = show (size [([1, 2], 3), ([4], 5)])" ] `gives` "29"
+    it "needs the instances of the superclasses" $
+      [ "data T = T", "instance Ord T where", "  compare _ _ = EQ" ] `rejected` "the type 'T' has no instance of 'Eq'"
+    it "has exactly the methods of the class" $ do
+      [ "data T = T", "instance Show T" ] `rejected` "this instance needs a definition of 'show'"
+      [ "data T = T", "instance Show T where", "  show _ = \"\"", "  shout _ = \"\"" ] `rejected` "the class 'Show' has no method 'shout'"
+      [ "data T = T", "instance Show T where", "  show _ = 1" ] `rejected` "type mismatch"
+    it "has to cover all cases" $
+      [ "data T = A | B", "instance Eq T where", "  A == A = True", "  B == B = True" ] `rejected` "non-exhaustive patterns in '== of Eq T'"
+    it "is for a type with variables, and the only one" $ do
+      [ "class C a where", "  c : a -> Int", "instance C [Int] where", "  c _ = 1" ] `rejected` "a different variable for each parameter"
+      [ "class C a where", "  c : a -> Int", "type I = Int", "instance C I where", "  c _ = 1" ] `rejected` "can't be for a type synonym"
+      [ "data T = T deriving (Eq)", "instance Eq T where", "  _ == _ = True" ] `rejected` "there is already an instance of 'Eq' for the type 'T'"
+
+  describe "deriving" $ do
+    let shape = [ "data Shape a = Circle a | Rect Int (Shape a) | Empty | a :+ Int deriving (Eq, Ord, Show)" ]
+    it "compares constructors in their order, and then what is in them" $
+      (shape <> [ "xs = zip [1, 2, 3, 4, 5, 6, 7, 8] [Circle 1, Circle 2, Rect 0 Empty, Rect 1 (Circle 9), Rect 1 Empty, Empty, 0 :+ 5, 1 :+ 2]"
+                , "agree (i, x) (j, y) = (x == y) == (i == j) && compare x y == compare i j && (x < y) == (i < j) && (x >= y) == (i >= j)"
+                , "main = show (all (\\a -> all (agree a) xs) xs)" ]) `gives` "True"
+    it "shows a value as it would be written" $ do
+      (shape <> [ "main = show [Circle (-1), Rect (-2) (Rect 3 Empty), 4 :+ 5]" ]) `gives` "[Circle (-1), Rect (-2) (Rect 3 Empty), 4 :+ 5]"
+      [ "data P = P { x : Int, y : Maybe Int } deriving (Show)", "main = show (Just (P 1 (Just 2)))" ] `gives` "Just P { x = 1, y = Just 2 }"
+      [ "main = show \"a\\\"b\\\\\\n\\u{1}'\" <> show '\\''" ] `gives` "\"a\\\"b\\\\\\n\\u{1}'\"'\\''"
+    it "asks only for the instances that the fields need" $ do
+      [ "data T f a = T a (U a) deriving (Eq)", "data U a = U (Maybe a) (T Char a) | V deriving (Eq)", "data N = N"
+        , "t : T N Int", "t = T 1 V", "main = show (t == t)" ] `gives` "True"
+      [ "data F = F (Int -> Int) deriving (Eq)" ] `rejected` "functions have no instance of 'Eq'"
+      [ "data N = N", "data T a = T a N deriving (Show)" ] `rejected` "the type 'N' has no instance of 'Show'\n  (add it where the type is declared: deriving (Show))"
+    it "is only for some classes" $
+      [ "data T = T deriving (Semigroup)" ] `rejected` "instances of 'Semigroup' can't be derived"
+
+  describe "the prelude's instances" $ do
+    it "compare long values without a deep stack" $ do
+      [ "main = show (replicate 1000000 1 == replicate 1000000 1, compare (replicate 1000000 'a') (replicate 1000001 'a'))" ] `gives` "(True, LT)"
+      [ "data L = N | C Int L deriving (Eq, Ord)", "long : Int -> L -> L", "long n l = if n == 0 then l else long (n - 1) (C n l)"
+        , "main = show (long 1000000 N == long 1000000 N, compare (long 1000000 N) (long 1000000 (C 1 N)))" ] `gives` "(True, LT)"
+      [ "main = show (stringLength (show (replicate 100000 1)), stringLength (show (pack (replicate 100000 'a'))))" ] `gives` "(300000, 100002)"
+    it "join strings and lists" $
+      [ "twice x = x <> x", "main = twice \"ab\" <> show (twice [1])" ] `gives` "abab[1, 1]"
+    it "leave out what must not be looked into" $ do
+      [ "f : Handle i -> String", "f h = show h" ] `rejected` "the type 'Handle' has no instance of 'Show'"
+      [ "f h = pure h == pure h" ] `rejected` "the type 'Eff' has no instance of 'Eq'"
+      [ "f a b = primEq a b" ] `rejected` "primEq"

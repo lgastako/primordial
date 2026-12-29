@@ -108,6 +108,7 @@ typeCons = \case
   TTuple _ ts -> concatMap typeCons ts
   TList _ t   -> typeCons t
   TRow _ ls _ -> concatMap typeCons ls
+  TQual _ _ t -> typeCons t
 
 -- * Free variables
 

@@ -13,6 +13,8 @@
 module Prelude
   ( -- booleans and functions
     not, otherwise, (&&), (||), identity, (.), ($), ($!)
+    -- classes
+  , Eq(..), Ord(..), Ordering(..), Show(..), Semigroup(..)
     -- Maybe and Result
   , Maybe(..), Result(..), fromMaybe, andThen, mapMaybe, fromOk, mapOk, mapErr, bindResult
     -- lists
@@ -22,7 +24,7 @@ module Prelude
   , Fold(..), makeFold, stepFold, foldResult, foldList, bothFolds, mapFold, mapFoldInput, mapMaybeFold
   , foldSum, foldCount, foldLast, foldText
     -- strings
-  , (<>), stringLength, unpack, pack, charToString, concatStrings, intercalate, showInt, splitLines, splitOn
+  , stringLength, unpack, pack, charToString, concatStrings, intercalate, showInt, splitLines, splitOn
     -- effects
   , Wire(..), wireField, wireString, wireInt, Eff, pure, bindEff, mapEff
     -- codecs and operations
@@ -53,6 +55,7 @@ module Prelude
 infixr 9 .
 infixr 6 <>
 infixr 5 ++
+infix 4 ==, /=, <, <=, >, >=
 infixr 3 &&
 infixr 2 ||
 infixr 0 $, $!
@@ -87,11 +90,193 @@ f $ x = f x
 ($!) : (a -> b) -> a -> b
 f $! x = x `seq` f x
 
+-- Classes. An instance is written with the class or with the type, and those of Eq, Ord and Show
+-- can be derived. The methods of Int, Char and String are primitives where that is
+-- possible, so they cost nothing extra.
+
+class Eq a where
+  (==), (/=) : a -> a -> Bool
+  a /= b = not (a == b)
+
+data Ordering = LT | EQ | GT deriving (Eq, Ord, Show)
+
+class Eq a => Ord a where
+  compare : a -> a -> Ordering
+  (<), (<=), (>), (>=) : a -> a -> Bool
+  a < b = case compare a b of
+    LT -> True
+    _ -> False
+  a <= b = case compare a b of
+    GT -> False
+    _ -> True
+  a > b = case compare a b of
+    GT -> True
+    _ -> False
+  a >= b = case compare a b of
+    LT -> False
+    _ -> True
+
+-- The second one decides if the first says that they are equal.
+thenCompare : Ordering -> Ordering -> Ordering
+thenCompare EQ o = o
+thenCompare o _ = o
+
+-- show gives a value the way it would be written in a program, and showArg does that for the
+-- argument of a constructor, with parentheses if it needs them.
+class Show a where
+  show, showArg : a -> String
+  showArg x = show x
+
+class Semigroup a where
+  (<>) : a -> a -> a
+
+instance Eq Int where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Int where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+instance Eq Char where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Char where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+instance Eq String where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord String where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+-- Private, because it can compare what has no instance.
+primCompare : a -> a -> Ordering
+primCompare a b = if primLt a b then LT else if primEq a b then EQ else GT
+
+instance Eq Bool where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Bool where
+  compare a b = primCompare a b
+
+instance Eq a => Eq [a] where
+  [] == [] = True
+  (x :: xs) == (y :: ys) = x == y && xs == ys
+  _ == _ = False
+
+instance Ord a => Ord [a] where
+  compare [] [] = EQ
+  compare [] _ = LT
+  compare _ [] = GT
+  compare (x :: xs) (y :: ys) = case compare x y of
+    EQ -> compare xs ys
+    o -> o
+
+instance Show Int where
+  show n = showInt n
+  showArg n = if n < 0 then "(" <> showInt n <> ")" else showInt n
+
+instance Show Char where
+  show c = pack ('\'' :: escaped '\'' c ++ ['\''])
+
+instance Show String where
+  show s = pack ('"' :: concatMap (escaped '"') (unpack s) ++ ['"'])
+
+-- A character as it is written between these quotes.
+escaped : Char -> Char -> [Char]
+escaped quote c
+  | c == quote || c == '\\' = ['\\', c]
+  | c == '\n' = ['\\', 'n']
+  | c == '\t' = ['\\', 't']
+  | c == '\r' = ['\\', 'r']
+  | c == '\0' = ['\\', '0']
+  | c < ' ' || c == '\u{7f}' = unpack "\\u{" ++ hex (ord c) ++ ['}']
+  | otherwise = [c]
+  where
+    hex n = if n < 16 then [hexDigit n] else hex (n `div` 16) ++ [hexDigit (n `mod` 16)]
+    hexDigit n = chr (if n < 10 then 48 + n else 87 + n)
+
+instance Show Bool where
+  show True = "True"
+  show False = "False"
+
+instance Show a => Show [a] where
+  show xs = showItems "[" (map show xs) "]"
+
+showItems : String -> [String] -> String -> String
+showItems open items close = open <> intercalate ", " items <> close
+
+instance Semigroup String where
+  (<>) = primStrAppend
+
+instance Semigroup [a] where
+  xs <> ys = xs ++ ys
+
+instance Eq () where
+  _ == _ = True
+
+instance Ord () where
+  compare _ _ = EQ
+
+instance Show () where
+  show _ = "()"
+
+instance (Eq a, Eq b) => Eq (a, b) where
+  (a1, b1) == (a2, b2) = a1 == a2 && b1 == b2
+
+instance (Eq a, Eq b, Eq c) => Eq (a, b, c) where
+  (a1, b1, c1) == (a2, b2, c2) = a1 == a2 && b1 == b2 && c1 == c2
+
+instance (Eq a, Eq b, Eq c, Eq d) => Eq (a, b, c, d) where
+  (a1, b1, c1, d1) == (a2, b2, c2, d2) = a1 == a2 && b1 == b2 && c1 == c2 && d1 == d2
+
+instance (Eq a, Eq b, Eq c, Eq d, Eq e) => Eq (a, b, c, d, e) where
+  (a1, b1, c1, d1, e1) == (a2, b2, c2, d2, e2) = a1 == a2 && b1 == b2 && c1 == c2 && d1 == d2 && e1 == e2
+
+instance (Ord a, Ord b) => Ord (a, b) where
+  compare (a1, b1) (a2, b2) = thenCompare (compare a1 a2) (compare b1 b2)
+
+instance (Ord a, Ord b, Ord c) => Ord (a, b, c) where
+  compare (a1, b1, c1) (a2, b2, c2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (compare c1 c2))
+
+instance (Ord a, Ord b, Ord c, Ord d) => Ord (a, b, c, d) where
+  compare (a1, b1, c1, d1) (a2, b2, c2, d2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (thenCompare (compare c1 c2) (compare d1 d2)))
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e) => Ord (a, b, c, d, e) where
+  compare (a1, b1, c1, d1, e1) (a2, b2, c2, d2, e2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (thenCompare (compare c1 c2) (thenCompare (compare d1 d2) (compare e1 e2))))
+
+instance (Show a, Show b) => Show (a, b) where
+  show (a, b) = showItems "(" [show a, show b] ")"
+
+instance (Show a, Show b, Show c) => Show (a, b, c) where
+  show (a, b, c) = showItems "(" [show a, show b, show c] ")"
+
+instance (Show a, Show b, Show c, Show d) => Show (a, b, c, d) where
+  show (a, b, c, d) = showItems "(" [show a, show b, show c, show d] ")"
+
+instance (Show a, Show b, Show c, Show d, Show e) => Show (a, b, c, d, e) where
+  show (a, b, c, d, e) = showItems "(" [show a, show b, show c, show d, show e] ")"
+
 -- Maybe and Result (the language's replacement for Either)
 
-data Maybe a = Nothing | Just a
+data Maybe a = Nothing | Just a deriving (Eq, Ord, Show)
 
-data Result e a = Err e | Ok a
+data Result e a = Err e | Ok a deriving (Eq, Ord, Show)
 
 fromMaybe : a -> Maybe a -> a
 fromMaybe d Nothing = d
@@ -192,14 +377,14 @@ all : (a -> Bool) -> [a] -> Bool
 all _ [] = True
 all p (x :: xs) = p x && all p xs
 
-elem : a -> [a] -> Bool
+elem : Eq a => a -> [a] -> Bool
 elem x xs = any (\y -> y == x) xs
 
-lookup : a -> [(a, b)] -> Maybe b
+lookup : Eq a => a -> [(a, b)] -> Maybe b
 lookup _ [] = Nothing
 lookup k ((k2, v) :: rest) = if k == k2 then Just v else lookup k rest
 
-isPrefixOf : [a] -> [a] -> Bool
+isPrefixOf : Eq a => [a] -> [a] -> Bool
 isPrefixOf [] _ = True
 isPrefixOf (x :: xs) (y :: ys) = x == y && isPrefixOf xs ys
 isPrefixOf _ _ = False
@@ -263,9 +448,6 @@ foldText = makeFold (<>) "" identity
 
 -- Strings: UTF-8 bytes underneath, with the primitive operations from the
 -- built-ins; everything else is written here.
-
-(<>) : String -> String -> String
-a <> b = primStrAppend a b
 
 -- The number of Unicode scalar values.
 stringLength : String -> Int
@@ -350,6 +532,7 @@ data Wire
   | WStr String
   | WList [Wire]
   | WObj [(String, Wire)]
+  deriving (Eq, Ord, Show)
 
 -- The type of an Eff also says which effects it may have, as a row of the interfaces
 -- whose endpoints it may use: Eff {Llm, Console} a. A function that allows any effects
@@ -365,9 +548,8 @@ data Wire
 -- A Fork has something computed in the background; what follows is given an id for it (see
 -- forkTask).
 --
--- What follows comes first in both, because comparing functions stops the program. If == or <
--- could look at the request, code that is given an Eff could find out the tokens in it by
--- comparing it with others, although the constructors are private.
+-- It must not have instances of Eq, Ord or Show, and neither must Op: code that is given an Eff
+-- could find out the tokens in it with them, although the constructors are private.
 data Eff {r} a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
 
 pure : a -> Eff r a
@@ -477,7 +659,7 @@ objectCodec (ObjectFields encode decode) = Codec (\x -> WObj (encode x)) decode
 data Op {r} req res = Op String (Codec req) (Codec res)
 
 -- Why there is no response: the host refused the request, or carrying it out failed.
-data OpError = OpError String
+data OpError = OpError String deriving (Eq, Ord, Show)
 
 call : Op r req res -> req -> Eff r (Result OpError res)
 call (Op name request response) x =
@@ -617,7 +799,7 @@ stopStream _ = pure ()
 -- handles in it, unless it handles its operations (see Handlers): whoever hands an Eff
 -- to code that imports Handlers hands over its handles, too.
 
-data Resolver = Resolver String
+data Resolver = Resolver String deriving (Eq)
 
 -- What can be behind an endpoint. These types have no values; they only say, in
 -- the type of a handle, which operations it is for, and in the type of an Eff, which
@@ -628,10 +810,10 @@ data Tui
 data Compiler
 data Self
 
-data Handle i = Handle String
+data Handle i = Handle String deriving (Eq)
 
 -- An interface as a value, to ask for an endpoint of it.
-data Iface i = Iface String
+data Iface i = Iface String deriving (Eq, Ord, Show)
 
 console : Iface Console
 console = Iface "console"
@@ -648,7 +830,7 @@ compiler = Iface "compiler"
 self : Iface Self
 self = Iface "self"
 
-data ResolveError = ResolveError String
+data ResolveError = ResolveError String deriving (Eq, Ord, Show)
 
 resolverCodec : Codec Resolver
 resolverCodec = mapCodec Resolver (\(Resolver token) -> token) stringCodec
@@ -705,11 +887,11 @@ consoleReadLine h = mapEff (fromOk Nothing) (call consoleReadLineOp h)
 
 -- Language models: text completion over a conversation.
 
-data Role = System | User | Assistant
+data Role = System | User | Assistant deriving (Eq, Ord, Show)
 
-data Message = Message Role String
+data Message = Message Role String deriving (Eq, Ord, Show)
 
-data LlmError = LlmError String
+data LlmError = LlmError String deriving (Eq, Ord, Show)
 
 roleName : Role -> String
 roleName System = "system"
@@ -745,18 +927,18 @@ llmCompleteTask h messages = mapEff (mapTask (mapErr toLlmError)) (spawn llmComp
 
 -- The same, as it is being written. Some models think first, and show it.
 
-data Piece = Thinking String | Writing String
+data Piece = Thinking String | Writing String deriving (Eq, Ord, Show)
 
 -- A reply that is on its way, as a token like that of a handle.
-data LlmReply = LlmReply String
+data LlmReply = LlmReply String deriving (Eq)
 
 llmReplyCodec : Codec LlmReply
 llmReplyCodec = mapCodec LlmReply (\(LlmReply token) -> token) stringCodec
 
 -- Pieces that have arrived, and whether there will be more.
-data LlmArrival = LlmArrival [Piece] LlmEnding
+data LlmArrival = LlmArrival [Piece] LlmEnding deriving (Eq, Ord, Show)
 
-data LlmEnding = LlmMore | LlmFinished | LlmCutOff String
+data LlmEnding = LlmMore | LlmFinished | LlmCutOff String deriving (Eq, Ord, Show)
 
 llmStreamOp : Op {Llm} (Handle Llm, [Message]) LlmReply
 llmStreamOp = Op "llm.stream" promptCodec (answerCodec "stream" llmReplyCodec)
@@ -819,13 +1001,15 @@ data Widget
   | Rule
   | Status String
   | Column [Widget]
+  deriving (Eq, Ord, Show)
 
-data Style = Plain | Dim
+data Style = Plain | Dim deriving (Eq, Ord, Show)
 
 data Event
   = Key String
   | Resize Int Int
   | Closed
+  deriving (Eq, Ord, Show)
 
 encodeWidget : Widget -> Wire
 encodeWidget (Lines ls) = WObj [("type", WStr "lines"), ("lines", WList (map WStr ls))]
@@ -898,9 +1082,9 @@ tuiNextEventTask h = mapEff (mapTask (fromOk Closed)) (spawn tuiNextEventOp h)
 
 -- The compiler: source text to a compiled program, named by a hash of both.
 
-data Artifact = Artifact String
+data Artifact = Artifact String deriving (Eq, Ord, Show)
 
-data CompileError = CompileError String
+data CompileError = CompileError String deriving (Eq, Ord, Show)
 
 artifactCodec : Codec Artifact
 artifactCodec = mapCodec Artifact (\(Artifact hash) -> hash) stringCodec
@@ -922,7 +1106,7 @@ compileSourceTask h source = mapEff (mapTask (mapErr toCompileError)) (spawn com
 -- as good as holding every endpoint there is, because the program that takes
 -- over is given a resolver for all of them.
 
-data SwapError = SwapError String
+data SwapError = SwapError String deriving (Eq, Ord, Show)
 
 selfSourceOp : Op {Self} (Handle Self) (Maybe String)
 selfSourceOp = Op "self.source" endpointCodec (maybeCodec "source" stringCodec)
@@ -973,7 +1157,7 @@ selfDecline : Handle Self -> String -> Eff {Self} ()
 selfDecline h reason = mapEff (fromOk ()) (call selfDeclineOp (h, reason))
 
 -- A version of this program that was installed: its number, the time and the note.
-data Version = Version Int Artifact String String
+data Version = Version Int Artifact String String deriving (Eq, Ord, Show)
 
 versionCodec : Codec Version
 versionCodec = mapCodec

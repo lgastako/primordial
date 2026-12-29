@@ -35,7 +35,7 @@ messages = either identity (const "accepted") . void . checkProgram "t" . T.unli
 -- | Two records with a field of the same name, and one that contains another.
 types :: [Text]
 types =
-  [ "data Point = Point { x : Int, y : Int }"
+  [ "data Point = Point { x : Int, y : Int } deriving (Eq)"
   , "data Named a = Named { name : String, value : a }"
   , "data Pixel = Pixel { x : Int, at : Point }" ]
 
@@ -133,7 +133,7 @@ spec_records = do
 
   describe "records of other modules" $ do
     let shapes = [ "module Shapes (Box(..), Secret, secret) where", "data Box = Box { width : Int }"
-                 , "data Secret = Secret { code : Int }", "secret = Secret { code = 7 }" ]
+                 , "data Secret = Secret { code : Int } deriving (Eq)", "secret = Secret { code = 7 }" ]
     it "can be used without the module's name in front of the fields" $ do
       ("import Shapes" : [ "b = Shapes.Box { width = 3 }", "main = b.width + (b { width = 4 }).width" ] <> shapes) `givesAlone` "7"
       ("import Shapes (Box(..))" : [ "f (Box { width }) = width", "main = f (Box 3)" ] <> shapes) `givesAlone` "3"

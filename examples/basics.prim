@@ -3,7 +3,7 @@
 -- The prelude has a length too. Hiding it says that this file means its own.
 import Prelude hiding (length)
 
-data List a = Nil | Cons a (List a)
+data List a = Nil | Cons a (List a) deriving (Eq, Show)
 
 data Maybe a = Nothing | Just a
 
@@ -17,6 +17,23 @@ area r = r.width * r.height
 
 widen : Int -> Rectangle -> Rectangle
 widen n r = r { width = r.width + n }
+
+-- A class, with a method that instances needn't define.
+class Shape a where
+  size : a -> Int
+  isBigger : a -> a -> Bool
+  isBigger x y = size x > size y
+
+instance Shape Rectangle where
+  size r = area r
+
+instance Shape a => Shape (List a) where
+  size Nil = 0
+  size (Cons x xs) = size x + size xs
+
+biggest : Shape a => a -> List a -> a
+biggest x Nil = x
+biggest x (Cons y ys) = biggest (if isBigger y x then y else x) ys
 
 infixr 5 +++
 

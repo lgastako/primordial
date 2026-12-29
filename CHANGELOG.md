@@ -8,6 +8,13 @@ and this project adheres to the
 
 ## Unreleased
 
+- Type classes: `class`, `instance`, constraints in types (`Eq a => a -> a -> Bool`), superclasses, defaults and
+  `deriving (Eq, Ord, Show)`. The prelude has `Eq`, `Ord` (with `compare` and `data Ordering`), `Show` and `Semigroup`
+  (`<>`, now also for lists).
+- **Changed:** values of your own types can only be compared if they have instances, so add `deriving (Eq, Ord)`.
+  Comparing functions or effects is a compile error, and no longer stops the program.
+- **Changed:** `Eq`, `Ord`, `Show`, `Semigroup`, `Ordering`, `LT`, `EQ`, `GT`, `compare`, `show` and `showArg` are names of the
+  prelude, so programs that define one of them have to hide it.
 - Records: `data Point = Point { x : Int, y : Int }`, `Point { x = 1, y = 2 }`, `p.x`, `p { x = 5 }`, and the pattern
   `Point { x = n }`; `{ x }` is short for `{ x = x }`. Fields have a namespace of their own, and the type of `p`
   says which record's `x` it is. `T(..)` in an export list includes the fields.

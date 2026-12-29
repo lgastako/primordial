@@ -57,7 +57,7 @@ inferKinds known ds = foldl' inferGroup known (map fst (components nodes)) `Map.
     declared = Set.fromList [ n | (_, n, _) <- nodes ]
     nodes    = [ (d, n, concatMap typeCons ts) | d@(TypeDecl n _ ts _) <- mapMaybe typeDecl ds ]
     typeDecl = \case
-      DData _ n ps cons -> Just (TypeDecl n ps (concat [ ts | ConDecl _ _ _ ts <- cons ]) Nothing)
+      DData _ n ps cons _ -> Just (TypeDecl n ps (concat [ ts | ConDecl _ _ _ ts <- cons ]) Nothing)
       DType _ n ps t    -> Just (TypeDecl n ps [t] (Just t))
       _                 -> Nothing
 
@@ -118,6 +118,7 @@ rowVars sigs = go KType
       TTuple _ ts -> foldMap (go KType) ts
       TList _ t   -> go KType t
       TRow _ _ r  -> foldMap (go KRow) r
+      TQual _ _ t -> go KType t
       t@TApp{}    -> case spine t of
         (TCon _ n, args) -> fold (zipWith go (foldMap (^. #params) (Map.lookup n sigs) <> repeat KType) args)
         (_, args)        -> foldMap (go KType) args
@@ -131,6 +132,7 @@ applications = \case
   TTuple _ ts -> concatMap applications ts
   TList _ t   -> applications t
   TRow{}      -> []
+  TQual _ _ t -> applications t
   t@TApp{}    -> let (h, args) = spine t in (h, args) : concatMap applications args
 
 -- | A type and what it is applied to.

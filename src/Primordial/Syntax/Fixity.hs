@@ -63,7 +63,8 @@ withDecls ds env = (`Map.union` (env `Map.withoutKeys` defined)) <$> foldlM decl
   where
     declared = [ (s, n, f) | DFixity s f ns <- ds, n <- ns ]
     defined  = Set.fromList $
-      [ n | DFun _ n _ <- ds ] <> [ c | DData _ _ _ cons <- ds, ConDecl _ c _ _ <- cons ]
+      [ n | DFun _ n _ <- ds ] <> [ c | DData _ _ _ cons _ <- ds, ConDecl _ c _ _ <- cons ]
+      <> [ m | DClass _ _ _ _ body <- ds, DSig _ ms _ <- body, m <- ms ]
     declare m (s, n, f)
       | Map.member n m =
           Left (FixityError s ("multiple fixity declarations for '" <> unName n <> "'"))
@@ -78,6 +79,8 @@ resolveModule imported (Module header is ds) = do
 resolveDecl :: FixityEnv -> Decl -> Either FixityError Decl
 resolveDecl env = \case
   DFun s n clauses -> DFun s n <$> traverse (resolveClause env) clauses
+  DClass s ctx c v ds -> DClass s ctx c v <$> traverse (resolveDecl env) ds
+  DInstance s m ctx c t ds -> DInstance s m ctx c t <$> traverse (resolveDecl env) ds
   d                -> pure d
 
 resolveClause :: FixityEnv -> Clause -> Either FixityError Clause

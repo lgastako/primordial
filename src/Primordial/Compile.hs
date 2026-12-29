@@ -93,6 +93,7 @@ data Checked = Checked
   { checkedModule  :: Module
     -- ^ the definitions of all modules together, with the prelude, and with what depends on
     -- types made explicit
+  , checkedSource  :: Module               -- ^ the same as it was written, which can be type checked
   , checkedMain    :: Text                 -- ^ the name of the first module, which is the program itself
   , checkedPrelude :: Exports              -- ^ what every module can use
   , checkedTypes   :: Map Name Scheme
@@ -211,6 +212,7 @@ checkProgramWith access files src = do
     ok        -> ok
   pure Checked
     { checkedModule  = elaborated
+    , checkedSource  = m
     , checkedMain    = nameOfModule (NE.head ms)
     , checkedPrelude = providedExports (parsedPrelude parsed)
     , checkedTypes   = types
@@ -278,7 +280,7 @@ hasType c name ty = isRight $ do
       visible = onlyPrelude (checkedPrelude c) <> called "Program" (checkedMain c) program
   (_, probe) <- first (renderSyntaxError "") (resolveModule visible flat { moduleHeader = Just noModule })
   first (renderTypeErrors "") . typeCheck $
-    Module Nothing [] (moduleDecls (checkedModule c) <> moduleDecls probe)
+    Module Nothing [] (moduleDecls (checkedSource c) <> moduleDecls probe)
 
 -- | Generate code, exporting the host's entry points.
 generate :: Checked -> Either Text ByteString

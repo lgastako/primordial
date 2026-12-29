@@ -70,7 +70,7 @@ data Env = Env
 conEnvOf :: [Decl] -> ConEnv
 conEnvOf ds = Map.fromList
   [ (c, (length ts, siblings))
-  | DData _ _ _ cds <- ds
+  | DData _ _ _ cds _ <- ds
   , let siblings = [ (n, length fs) | ConDecl _ n _ fs <- cds ]
   , ConDecl _ c _ ts <- cds
   ]
@@ -179,7 +179,8 @@ checkMatch env sp what n rows guardedAway =
     Nothing -> []
     Just w  ->
       [ ExhaustiveError sp $
-          "non-exhaustive patterns in " <> what
+          -- The name of a method in an instance can have the prelude's name in it.
+          "non-exhaustive patterns in " <> T.replace (preludeModule <> ".") "" what
             <> (if n == 0 then "" else ": not matched: " <> T.unwords (map (showPat (n > 1)) w))
             <> (if guardedAway
                   then "\n  (an equation with guards only counts if its last guard is 'otherwise')"

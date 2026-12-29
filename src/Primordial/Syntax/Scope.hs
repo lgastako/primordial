@@ -74,9 +74,9 @@ builtinScope :: Scope
 builtinScope = Scope
   { valueNames = Set.fromList (map fst builtinSigs)
   , conArities = Map.fromList
-      [ (n, length ts) | DData _ _ _ condecls <- builtinDataDecls, ConDecl _ n _ ts <- condecls ]
+      [ (n, length ts) | DData _ _ _ condecls _ <- builtinDataDecls, ConDecl _ n _ ts <- condecls ]
   , typeNames  = Set.fromList $
-      builtinPrimTypes <> [ n | DData _ n _ _ <- builtinDataDecls ]
+      builtinPrimTypes <> [ n | DData _ n _ _ _ <- builtinDataDecls ]
   }
 
 data ScopeError
@@ -100,19 +100,22 @@ checkModule :: Scope -> Module -> [ScopeError]
 checkModule builtin (Module _ _ ds) = sortOn (spanStart . errorSpan) . concat $
   [ dupErrors "multiple declarations of type" typeDecls
   , dupErrors "multiple declarations of data constructor"
-      [ (s, n) | DData _ _ _ condecls <- ds, ConDecl s n _ _ <- condecls ]
+      [ (s, n) | DData _ _ _ condecls _ <- ds, ConDecl s n _ _ <- condecls ]
   , concatMap (checkTypeDecl scope) ds
+  , concatMap (checkClassDecl scope) ds
+  , dupErrors "multiple definitions of" (sortOn (spanStart . fst) (methods <> [ d | d@(_, n) <- declBinders ds, n `elem` map snd methods ]))
   , synonymCycles ds
   , checkDecls scope ds
   ]
   where
+    methods = [ (s, m) | DClass _ _ _ _ body <- ds, DSig s ms _ <- body, m <- ms ]
     typeDecls =
-      [ (s, n) | DData s n _ _ <- ds ] <> [ (s, n) | DType s n _ _ <- ds ]
+      [ (s, n) | DData s n _ _ _ <- ds ] <> [ (s, n) | DClass s _ n _ _ <- ds ] <> [ (s, n) | DType s n _ _ <- ds ]
     scope = builtin
       & #typeNames  %~ Set.union (Set.fromList (map snd typeDecls))
       & #conArities %~ Map.union (Map.fromList
-          [ (n, length ts) | DData _ _ _ condecls <- ds, ConDecl _ n _ ts <- condecls ])
-      & bindValues (map snd (declBinders ds))
+          [ (n, length ts) | DData _ _ _ condecls _ <- ds, ConDecl _ n _ ts <- condecls ])
+      & bindValues (map snd (declBinders ds) <> map snd methods)
 
 -- | One error per line of output, like a compiler: @file:line:col: error:@.
 renderScopeErrors :: Files -> [ScopeError] -> Text
@@ -124,15 +127,57 @@ renderScopeErrors files = T.concat . map (\e -> renderError files (errorSpan e) 
 -- scope and the declaration's own type variables.
 checkTypeDecl :: Scope -> Decl -> [ScopeError]
 checkTypeDecl scope = \case
-  DData s _ ps condecls -> let vs = map paramName ps in
+  DData s _ ps condecls cls -> let vs = map paramName ps in
     distinctVars s vs
       <> concat [ checkType scope (Just (Set.fromList vs)) t | ConDecl _ _ _ ts <- condecls, t <- ts ]
       <> concat [ dupErrors "multiple declarations of field" (map ((,) s') fs) | ConDecl s' _ fs _ <- condecls ]
       <> [ ScopeError s' "only a type with one constructor can have names for its fields"
          | length condecls > 1, ConDecl s' _ (_ : _) _ <- condecls ]
+      <> concat [ classInScope scope s' c | (s', c) <- cls ]
   DType s _ ps t -> let vs = map paramName ps in
     distinctVars s vs <> checkType scope (Just (Set.fromList vs)) t
   _ -> []
+
+-- | Classes and instances. Whether an instance has the right methods is up to the type
+-- checker, which knows the classes of all modules.
+checkClassDecl :: Scope -> Decl -> [ScopeError]
+checkClassDecl scope = \case
+  DClass s ctx n v body ->
+    concatMap (checkPred scope (Just (Set.singleton v))) ctx
+      <> [ ScopeError s' ("the constraints of a class are about its variable '" <> unName v <> "'")
+         | Pred s' _ t <- ctx, not (isVar v t) ]
+      <> onlyFunctions "a class" [ d | d <- body, not (isSig d) ]
+      <> concat [ checkType scope Nothing t | DSig _ _ t <- body ]
+      <> [ ScopeError s' ("the type of a method has to mention '" <> unName v <> "'") | DSig s' _ t <- body, v `notElem` typeVarsOf t ]
+      <> [ ScopeError s' ("'" <> unName m <> "' has no signature in the class '" <> unName n <> "'")
+         | DFun s' m _ <- body, m `notElem` [ m' | DSig _ ms _ <- body, m' <- ms ] ]
+      <> [ ScopeError s ("the class '" <> unName n <> "' has no methods and no superclasses") | null body, null ctx ]
+      <> bodies body
+  DInstance s _ ctx c t body ->
+    classInScope scope s c
+      <> checkType scope Nothing t
+      <> concatMap (checkPred scope (Just (Set.fromList (typeVarsOf t)))) ctx
+      <> onlyFunctions "an instance" body
+      <> bodies body
+  _ -> []
+  where
+    isVar v = \case
+      TVar _ v' -> v == v'
+      _         -> False
+    isSig = \case
+      DSig{} -> True
+      _      -> False
+    onlyFunctions what ds =
+      [ ScopeError (declSpan d) (what <> " can't contain this") | d <- ds, null (declBinders [d]) ]
+    bodies ds = dupErrors "multiple definitions of" (declBinders ds)
+      <> concat [ checkFunction scope n clauses | DFun _ n clauses <- ds ]
+
+classInScope :: Scope -> Span -> Name -> [ScopeError]
+classInScope scope s c =
+  [ ScopeError s ("class not in scope: '" <> unName c <> "'") | missing c (`Set.member` (scope ^. #typeNames)) ]
+
+checkPred :: Scope -> Maybe (Set Name) -> Pred -> [ScopeError]
+checkPred scope vars (Pred s c t) = classInScope scope s c <> checkType scope vars t
 
 distinctVars :: Span -> [Name] -> [ScopeError]
 distinctVars s vs =
@@ -296,6 +341,19 @@ checkType scope tvars = go
       TTuple _ ts -> concatMap go ts
       TList _ t   -> go t
       TRow _ ls r -> concatMap go (ls <> toList r)
+      TQual _ ctx t -> concatMap (checkPred scope tvars) ctx <> go t
+
+-- | The variables of a type.
+typeVarsOf :: Type -> [Name]
+typeVarsOf = \case
+  TVar _ n    -> [n]
+  TCon _ _    -> []
+  TApp _ f x  -> typeVarsOf f <> typeVarsOf x
+  TFun _ a b  -> typeVarsOf a <> typeVarsOf b
+  TTuple _ ts -> concatMap typeVarsOf ts
+  TList _ t   -> typeVarsOf t
+  TRow _ _ r  -> foldMap typeVarsOf r
+  TQual _ _ t -> typeVarsOf t
 
 -- * Helpers
 

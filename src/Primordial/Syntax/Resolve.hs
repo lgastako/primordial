@@ -67,7 +67,8 @@ import Primordial.Syntax.Scope  ( Scope(..)
 data Exports = Exports
   { exValues   :: Map Name Name
   , exCons     :: Map Name (Name, ConShape)
-  , exTypes    :: Map Name (Name, [Name]) -- ^ with the constructors, if they are offered too
+  , exTypes    :: Map Name (Name, [Name])
+    -- ^ types and classes, with their constructors or methods, if they are offered too
   , exFixities :: FixityEnv
   } deriving (Eq, Show)
 
@@ -92,11 +93,12 @@ withoutPrims ex = ex { exValues = Map.filterWithKey (\n _ -> not (onlyForPrelude
 -- | Everything a module defines at top level.
 definitionsOf :: Module -> Exports
 definitionsOf m = Exports
-  { exValues   = Map.fromList [ (n, global n) | DFun _ n _ <- ds ]
+  { exValues   = Map.fromList [ (n, global n) | n <- [ f | DFun _ f _ <- ds ] <> [ f | DClass _ _ _ _ body <- ds, f <- methodsOf body ] ]
   , exCons     = Map.fromList
-      [ (c, (global c, ConShape (length ts) fs)) | DData _ _ _ cons <- ds, ConDecl _ c fs ts <- cons ]
+      [ (c, (global c, ConShape (length ts) fs)) | DData _ _ _ cons _ <- ds, ConDecl _ c fs ts <- cons ]
   , exTypes    = Map.fromList $
-      [ (n, (global n, [ c | ConDecl _ c _ _ <- cons ])) | DData _ n _ cons <- ds ]
+      [ (n, (global n, [ c | ConDecl _ c _ _ <- cons ])) | DData _ n _ cons _ <- ds ]
+      <> [ (n, (global n, methodsOf body)) | DClass _ _ n _ body <- ds ]
       <> [ (n, (global n, [])) | DType _ n _ _ <- ds ]
   , exFixities = Map.fromList [ (n, f) | DFixity _ f ns <- ds, n <- ns ]
   }
@@ -128,7 +130,7 @@ known ex n withCons = Map.member n (exTypes ex) || (not withCons && Map.member n
 -- | The part of some exports that an entry of a list stands for: @T@ is just the type.
 select :: Exports -> Entity -> Exports
 select ex (Entity _ n withCons) = Exports
-  { exValues   = only (exValues ex)
+  { exValues   = exValues ex `Map.restrictKeys` Set.insert n cons
   , exCons     = exCons ex `Map.restrictKeys` cons
   , exTypes    = (if withCons then identity else (<&> \(t, _) -> (t, []))) (only (exTypes ex))
   , exFixities = exFixities ex `Map.restrictKeys` (if Map.member n (exValues ex) then Set.insert n cons else cons)
@@ -389,11 +391,32 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
     top = \case
       DSig s ns t       -> DSig s (map global ns) <$> type' t
       DFun s n clauses  -> DFun s (global n) <$> traverse (clause Set.empty) clauses
-      DData s n vs cons -> DData s (global n) vs <$> traverse conDecl cons
+      DData s n vs cons cls -> DData s (global n) vs <$> traverse conDecl cons
+        <*> traverse (\(s', c) -> (,) s' <$> typeName s' c) cls
+      DClass s ctx n v body -> DClass s <$> traverse constraint ctx <*> pure (global n) <*> pure v <*> traverse top body
+      DInstance s _ ctx c t body -> do
+        c' <- typeName s c
+        t' <- type' t
+        let homes = [ d | Global d _ <- [c', fst (spineOf t')] ]
+        (,) [ ScopeError s ("an instance has to be in the module that defines the class or the type, so not in " <> thisOne)
+            | self `notElem` homes ] ()
+        -- The methods keep their plain names: they are those of the class, whether or not its
+        -- names are in scope.
+        DInstance s self <$> traverse constraint ctx <*> pure c' <*> pure t' <*> traverse (local' Set.empty) body
       DType s n vs t    -> DType s (global n) vs <$> type' t
       DFixity s f ns    -> pure (DFixity s f (map global ns))
 
     conDecl (ConDecl s c fs ts) = ConDecl s (global c) fs <$> traverse type' ts
+
+    constraint (Pred s c t) = Pred s <$> typeName s c <*> type' t
+
+    spineOf = \case
+      TApp _ f _ -> spineOf f
+      t          -> (typeConOf t, ())
+    typeConOf = \case
+      TCon _ n -> n
+      _        -> Global preludeModule ""  -- lists, functions and tuples
+    thisOne = if self == mainModule then "this program" else "the module '" <> self <> "'"
 
     -- The set holds the local variables in scope.
     local' :: Set Name -> Decl -> Resolved Decl
@@ -470,7 +493,11 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
       TFun s a b  -> TFun s <$> type' a <*> type' b
       TTuple s ts -> TTuple s <$> traverse type' ts
       TList s t   -> TList s <$> type' t
+      TQual s ctx t -> TQual s <$> traverse constraint ctx <*> type' t
       TRow s ls r -> TRow s <$> traverse type' ls <*> traverse type' r
+
+methodsOf :: [Decl] -> [Name]
+methodsOf body = [ m | DSig _ ms _ <- body, m <- ms ]
 
 bindPats :: [Pat] -> Set Name -> Set Name
 bindPats ps = Set.union (Set.fromList (map snd (concatMap patBinders ps)))

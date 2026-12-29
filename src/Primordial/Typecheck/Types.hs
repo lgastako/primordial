@@ -6,6 +6,7 @@
 module Primordial.Typecheck.Types
   ( Scheme(..)
   , Ty(..)
+  , TyPred(..)
   , metasOf
   , monoScheme
   , renderScheme
@@ -48,12 +49,16 @@ data Ty
     -- them with 'tyRow'. The rest is a variable once 'Primordial.Typecheck.Monad.resolve'd.
   deriving (Eq, Show)
 
--- | A type quantified over the named variables.
-data Scheme = Forall [Name] Ty
+-- | That a type has an instance of a class.
+data TyPred = TyPred Name Ty
+  deriving (Eq, Show)
+
+-- | A type quantified over the named variables, with the constraints on them.
+data Scheme = Forall [Name] [TyPred] Ty
   deriving (Eq, Show)
 
 monoScheme :: Ty -> Scheme
-monoScheme = Forall []
+monoScheme = Forall [] []
 
 tyInt, tyChar, tyString, tyBool :: Ty
 tyInt    = TyCon (Name "Int")
@@ -117,10 +122,15 @@ renderTys ts = map (renderWith name (typeNames ts)) ts
 -- | Show a scheme, naming its quantified variables as they were written (or
 -- @a@, @b@, ... when generalised from inference).
 renderScheme :: Scheme -> Text
-renderScheme (Forall vs t)
-  | null vs   = renderWith metaName (typeNames [t]) t
-  | otherwise = "forall " <> T.unwords (map unName vs) <> ". " <> renderWith metaName (typeNames [t]) t
+renderScheme (Forall vs ps t)
+  | null vs   = body
+  | otherwise = "forall " <> T.unwords (map unName vs) <> ". " <> context <> body
   where
+    body    = renderWith metaName (typeNames [t]) t
+    context = case [ unName c <> " " <> renderWith metaName (typeNames [t]) p | TyPred c p <- ps ] of
+      []  -> ""
+      [p] -> p <> " => "
+      ps' -> "(" <> T.intercalate ", " ps' <> ") => "
     metaName :: Int -> Text
     metaName i = "t" <> show i
 

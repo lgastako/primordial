@@ -9,11 +9,12 @@
 -- (which only needs the names) and the type checker (which needs the types)
 -- both read the same source of truth and cannot drift apart.
 --
--- Decisions baked in until typeclasses exist:
+-- Decisions baked in:
 --
 -- * @==@, @\/=@, @<@, @<=@, @>@ and @>=@ have the type @a -> a -> Bool@: a
---   structural comparison at every type. This is a stand-in for @Eq@ and
---   @Ord@ and will become a constrained type; it is not sound for functions.
+--   structural comparison at every type. Programs never see these, because the prelude
+--   defines the classes @Eq@ and @Ord@ with the same names. They are for modules that are
+--   checked without a prelude.
 -- * @++@ appends lists only. @String@ is a primitive type, not @[Char]@, so
 --   there is no string concatenation yet.
 module Primordial.Syntax.Builtins
@@ -50,11 +51,11 @@ builtinDataDecls =
   [ DData noSpan (Name "Bool") []
       [ ConDecl noSpan (Name "False") [] []
       , ConDecl noSpan (Name "True") [] []
-      ]
+      ] []
   , DData noSpan (Name "[]") [AnyParam (Name "a")]
       [ ConDecl noSpan (Name "[]") [] []
       , ConDecl noSpan (Name "::") [] [var "a", TList noSpan (var "a")]
-      ]
+      ] []
   ]
 
 -- | The built-in values and their types.
@@ -84,6 +85,8 @@ builtinSigs = map (\(n, t) -> (Name n, t)) $
   , ("primStrSlice", str --> int --> int --> str)
   , ("primStrAppend", str --> str --> str)
   ] <>
+    -- Compare the structure of any values, looking into abstract types as well.
+  [ (op, var "a" --> var "a" --> tBool) | op <- [ "primEq", "primNe", "primLt", "primLe", "primGt", "primGe" ] ] <>
   [ (op, int --> int --> int) | op <- [ "bitAnd", "bitOr", "shiftL", "shiftR" ] ]
   where
     int   = TCon noSpan (Name "Int")

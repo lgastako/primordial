@@ -36,7 +36,8 @@ import Primordial.Typecheck.Infer  ( inferModule )
 import Primordial.Typecheck.Monad  ( TypeError( TypeError )
                                    , runInfer
                                    )
-import Primordial.Typecheck.Records ( elaborate )
+import Primordial.Typecheck.Deriving ( tidySpan )
+import Primordial.Typecheck.Elaborate ( elaborate )
 import Primordial.Typecheck.Types  ( Scheme
                                    , renderScheme
                                    )
@@ -48,15 +49,15 @@ typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 typeCheck = map fst . typeCheckModule
 
 -- | Also gives the module with what depends on types made explicit, which the passes
--- after this need: see "Primordial.Typecheck.Records".
+-- after this need: see "Primordial.Typecheck.Elaborate".
 typeCheckModule :: Module -> Either [TypeError] (Map Name Scheme, Module)
 typeCheckModule m = case runInfer (inferModule m) of
-  (Right schemes, [], chosen) -> Right (schemes, elaborate chosen m)
+  (Right schemes, [], evidence) -> Right (schemes, elaborate evidence m)
   (Right _, errs, _)          -> Left (sorted errs)
   (Left e, errs, _)           -> Left (sorted (errs <> [e]))
   where
     -- A mistake in a type synonym is found again wherever the synonym is used.
-    sorted = sortOn (\(TypeError s _) -> spanStart s) . ordNub
+    sorted = sortOn (\(TypeError s _) -> spanStart s)  . ordNub . map (\(TypeError s e) -> TypeError (tidySpan s) e)
 
 -- | One error per entry, like a compiler: @file:line:col: error:@.
 renderTypeErrors :: Files -> [TypeError] -> Text

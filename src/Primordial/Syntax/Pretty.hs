@@ -91,15 +91,24 @@ prettyDecl = \case
     hsep (punctuate comma (map prettyVarName ns)) <+> ":" <+> prettyType t
   DFun _ n clauses ->
     vsep (map (prettyClause n) clauses)
-  DData _ n vs cons ->
-    hsep ("data" : prettyName n : map prettyParam vs) <> case cons of
-      [] -> mempty
-      _  -> " =" <+> concatWith (\a b -> a <+> "|" <+> b) (map prettyCon cons)
+  DData _ n vs cons ds ->
+    hsep ("data" : prettyName n : map prettyParam vs)
+      <> (if null cons then mempty
+          else " =" <+> concatWith (\a b -> a <+> "|" <+> b) (map prettyCon cons))
+      <> (if null ds then mempty
+          else " deriving" <+> parens (hsep (punctuate comma (map (prettyName . snd) ds))))
+  DClass _ ctx n v ds ->
+    "class " <> prettyContext ctx <> prettyName n <+> prettyName v <> prettyMembers ds
+  DInstance _ _ ctx n t ds ->
+    "instance " <> prettyContext ctx <> prettyName n <+> prettyTypeAt 2 t <> prettyMembers ds
   DType _ n vs t ->
     hsep ("type" : prettyName n : map prettyParam vs) <+> "=" <+> prettyType t
   DFixity _ (OpFixity assoc prec) ns ->
     assocKeyword assoc <+> pretty prec <+> hsep (punctuate comma (map prettyOpName ns))
   where
+    prettyMembers = \case
+      [] -> mempty
+      ds -> " where" <> nest 2 (hardline <> vsep (map prettyDecl ds))
     prettyParam = \case
       AnyParam v -> prettyName v
       RowParam v -> braces (prettyName v)
@@ -226,8 +235,18 @@ prettyTypeAt lvl = \case
   TFun _ a b  -> wrapIf (lvl > 0) (prettyTypeAt 1 a <+> "->" <+> prettyTypeAt 0 b)
   TTuple _ ts -> parens (hsep (punctuate comma (map prettyType ts)))
   TList _ t   -> brackets (prettyType t)
+  TQual _ ctx t -> wrapIf (lvl > 0) (prettyContext ctx <> prettyType t)
   TRow _ ls r -> braces $ hsep (punctuate comma (map prettyType ls))
     <> maybe mempty (\t -> " |" <+> prettyType t) r
+
+-- | With a space after it, if there is one.
+prettyContext :: [Pred] -> Doc ann
+prettyContext = \case
+  []  -> mempty
+  [c] -> single c <> " => "
+  cs' -> parens (hsep (punctuate comma (map single cs'))) <> " => "
+  where
+    single (Pred _ n t) = prettyName n <+> prettyTypeAt 2 t
 
 -- * Names and literals
 

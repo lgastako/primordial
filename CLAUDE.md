@@ -25,7 +25,7 @@ with zero downtime.
   require either an automatic rule or manual intervention to proceed without
   updating the case.
 - **`Int` is i64.** Arbitrary precision will be a separate `Integer` type, later.
-- **Lazy by default.** Typeclasses are planned, but not for the first milestone.
+- **Lazy by default.** Type classes: see "Type classes" below.
 - **Effects follow Roc's platform model.** Programs are pure, and all effects come
   from the host platform.
 - **Content-addressed definitions**, inspired by Unison. Definitions and interfaces
@@ -115,12 +115,14 @@ with hosts, ports, URLs, credentials or file paths.
    browser" below.
 11. **Modules** (done): export lists, qualified imports and several files. See "Modules" below.
    The platform's types are abstract, and handlers are a module (git-bug a5e1735).
+12. **Type classes**, stage 1 (done): `Eq`, `Ord`, `Show`, `Semigroup`, `deriving`. Next are kinds of functions with
+   `Functor` -> `Pointed` (`pure`) -> `Applicative` -> `Monad`, then `do` for every monad (git-bug fa69a2d, 6d772a6).
 
 Keeping versions in IndexedDB waits until the page has to work without a server.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
-language will have them. Avoid building the compiler core on GHC-specific type-level
+language has them. Avoid building the compiler core on GHC-specific type-level
 features (GADTs, type families, heavy `DataKinds`) unless there is a real need, so
 the rewrite stays straightforward.
 
@@ -511,10 +513,9 @@ files, and `examples/chat.prim` is the chat bot.
   primitive types (`String` is not `[Char]`); `Bool` and the list type (type
   constructor `[]`, constructors `[]` and `::`) are ordinary `data` declarations in
   the table.
-- **Until typeclasses exist,** `==`, `/=`, `<`, `<=`, `>`, `>=` have type
-  `a -> a -> Bool` (structural comparison at every type; not sound for functions),
-  and `++` appends lists only, so there is no string concatenation yet. Both are
-  stand-ins to be replaced when classes land.
+- **`==`, `<` and the like are in the table without constraints** (`a -> a -> Bool`), only for modules that are checked
+  without a prelude, as in many tests. The prelude's classes replace them. `primEq`, `primLt`, ... are the structural
+  comparisons that its instances for `Int`, `Char`, `String` and `Bool` use. They work on any value, so keep them private.
 - **Binding groups follow Haskell 2010 section 4.5.1:** references to a binding
   that has a type signature are not dependencies, so such a binding is never
   part of a cycle (and a signed self-recursive function is a non-recursive group).
@@ -525,7 +526,7 @@ files, and `examples/chat.prim` is the chat bot.
 - **`do` notation desugars at parse time** to applications of the prelude's
   `bindEff` (`e; r` is `bindEff e (\_ -> r)`, `p <- e; r` is `bindEff e (\p -> r)`,
   `let ds; r` is `let ds in r`). There is no `do` node, so `parse` shows the
-  desugared form. It is specific to `Eff` until classes exist; then it should
+  desugared form. It is specific to `Eff` until there is a class `Monad`; then it should
   target `>>=` (and become a real node). A refutable pattern in a bind is a
   non-exhaustive lambda, so the exhaustiveness check rejects it.
 
@@ -580,13 +581,39 @@ files, and `examples/chat.prim` is the chat bot.
 - **The type of the value decides which record it is** (`fieldTypes` in `Infer`). If it isn't known yet, the only
   candidate is taken, and if there are several, that waits (`postpone`) until a type would be
   generalised (`settle`). Until then the types of its fields can't be generalised either.
-- **`Typecheck.Records` then makes a `case` of both**, so exhaustiveness and code generation know nothing of records. They
-  need the module that `typeCheckModule` returns, not the one that it was given. Type classes can use the same way.
+- **`Typecheck.Elaborate` then makes a `case` of both**, so exhaustiveness and code generation know nothing of records. They
+  need the module that `typeCheckModule` returns, not the one that it was given.
 - A record is an ordinary constructor in every other way: `Message User "hi"` works, too.
+
+### Type classes
+
+`class Eq a => Ord a where`, `instance Eq a => Eq [a] where`, `f : Eq a => a -> Bool`, `deriving (Eq, Ord, Show)`. The design is
+in git-bug fa69a2d.
+
+- **An instance is in the module of the class or of the type**, so there can be only one, and no imports are needed for
+  it. It is for a type constructor with a different variable for each parameter (no `Eq [Int]`, no synonyms).
+- **Constraints are about variables only**, and only come before the whole type of a signature or annotation
+  (`TQual`). A class has one parameter, a type, for now.
+- **A definition without parameters and without a signature isn't generalised over a class**, because it is computed once:
+  `showAll = map show` has one type. There is no defaulting; a type that nothing decides is an error.
+- Classes are among the types in `Resolve`: `Eq(..)` in an export, import or `hiding` list is the class with its methods. The
+  methods in an instance are matched by name, whether or not they are in scope.
+- `showArg` is `show` for the argument of a constructor, with parentheses if needed (instead of `showsPrec`).
+- **Dictionaries** (`Typecheck.Elaborate`). Inference notes in `Evidence`, by module and span, which dictionaries a name
+  is used with and which parameters a definition gets; `Elaborate` writes them into the module. An instance is a value of
+  a constructor with the superclasses and methods; names with spaces in them (`== of Eq Shape`) can't clash.
+  So **no two names with constraints may have the same span.**
+  - A method at a known type is a direct call of its function, and a method that is just a primitive (`(==) = primEq`)
+    is replaced by that. So comparing `Int`s costs nothing extra; keep such instances in this form.
+  - What is wanted is solved in `settle`, when a type is about to be generalised, as with records.
+  - Definitions that refer to each other all get the same constraints.
+- **`Typecheck.Deriving`** makes the methods as syntax, with spans of their own (negative ends), which `tidySpan` hides in errors.
+  The context of a derived instance follows from the types of the fields.
+- **`Eff` and `Op` must not get instances, and `Resolver` and `Handle` no `Show`**: they would show tokens.
 
 ### Not supported yet
 
-Operator sections, `newtype`, records with several constructors, changing a record's type in an update, type classes, exporting what is imported,
+Operator sections, `newtype`, records with several constructors, changing a record's type in an update, classes of type constructors (`Functor`), instances for `[Int]` and the like, exporting what is imported,
 as-patterns, negative literal patterns, `where` on lambdas, explicit braces and
 semicolons, and floats.
 
@@ -610,7 +637,8 @@ is the entry point: `typeCheck :: Module -> Either [TypeError] (Map Name Scheme)
 | `Primordial.Typecheck.Monad`   | The inference monad: fresh variables, levels, unification, instantiate/generalise |
 | `Primordial.Typecheck.Kinds`   | Which parameters and variables of types are rows of effects   |
 | `Primordial.Typecheck.Infer`   | Expressions, patterns, blocks of bindings, data and type declarations |
-| `Primordial.Typecheck.Records` | Writes which record each access and update means into the module |
+| `Primordial.Typecheck.Deriving` | The methods of derived instances, as syntax                 |
+| `Primordial.Typecheck.Elaborate` | Writes what was found out about records and classes into the module |
 | `Primordial.Typecheck.Exhaustive` | The exhaustiveness pass, separate from inference            |
 
 - **Protolude exports `TypeError` and `typeOf`**, so modules using ours write
@@ -686,7 +714,7 @@ helpers stay out of it. **A new name in that list can break programs that define
 name**, also stored versions when they are recompiled; prefer specific names. It holds the booleans, `Maybe`, `Result`, list and string
 functions, and the whole platform interface: `Wire`, `Eff`, `Resolver`, `Handle`,
 and the typed wrappers for the console, LLM and terminal endpoints. Anything that
-*can* be written in the language is written there; only what can't (integer and
+*can* be written in the language is written there, also the classes; only what can't (integer and
 string primitives) is in `Syntax.Builtins` and `Codegen.Desugar.primTable`.
 
 - `&&` and `||` are ordinary prelude functions, but compiled inline when saturated
@@ -756,8 +784,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   indices are fixed (`firstUserFn` is the first free one).
 - `init` only allocates: top-level functions become closures and everything else a
   thunk, so their order doesn't matter and values can be recursive.
-- Structural comparison (`==`, `<`, ...) is the runtime `cmp`; it forces as it goes and traps on
-  functions.
+- Structural comparison (`primEq`, `primLt`, ...) is the runtime `cmp`; it forces as it goes and traps on
+  functions. Only the prelude's instances use it, for primitive types.
 
 ## Effects and the host (`host/`, `Primordial.Host`)
 
@@ -777,10 +805,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   are private. The rule for what the prelude and `Handlers` export: no program may get at the
   request in an `Eff` other than by handling it, or send the host a request that no `Op` of the prelude
   describes. `Wire`, `Codec`, `Iface`, `Artifact` and `LlmReply` are open.
-  - **`==` and `<` look into abstract types.** So the function comes first in `Perform` and `Fork`: comparing
-    functions traps, and that way a comparison never gets to the request. Otherwise code that is
-    given an `Eff` finds the token in it by comparing it with effects of its own. Keep that order, and
-    remember this for any new type that has something to hide.
+  - **Instances look into abstract types.** So `Eff` and `Op` have none: code that is given an `Eff` could find the token
+    in it by comparing it with effects of its own, or by showing it. Remember this for any new type that has something
+    to hide.
   - Handles can be compared. That shows nothing to anybody who doesn't hold them already.
 - **Operations are typed.** `Op r req res` is the name of an operation with a `Codec` for its
   request and one for its response, and `call : Op r req res -> req -> Eff r (Result OpError res)`
@@ -974,7 +1001,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   the top, or replaces the one of the same module). Those after a line `module Shapes` go into that module,
   which is new if there is none. Those without such a line go to the program itself, or to the only
   module that defines them already. It
-  can't delete a definition. `Powers` is the row of everything the bot may use, so a change that
+  can't delete a definition. An instance counts as the same if its class and type are. `Powers` is the row of everything the bot may use, so a change that
   needs a new effect has to change it, which shows on the approval screen.
   Compile errors go back to the model, four attempts in all. **When the language changes, update `guide`.**
 - The new version stays on trial until the next message is sent, which is what makes

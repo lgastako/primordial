@@ -19,23 +19,34 @@
 -- may only be bound into variables created at its own level or deeper, which
 -- is what stops it escaping the binding whose signature introduced it.
 module Primordial.Typecheck.Monad
-  ( ConInfo(..)
+  ( ClassInfo(..)
+  , ConInfo(..)
   , Env(..)
   , Pending(..)
+  , Given(..)
   , Infer
+  , InstInfo(..)
   , St
   , TypeError(..)
   , TypeInfo(..)
+  , Wanted(..)
   , attempt
   , emptyEnv
   , freshMeta
   , generalize
-  , choose
+  , evidence
+  , freshId
+  , place
+  , quantify
   , inLevel
   , levelOf
   , lowerTo
   , postpone
+  , replaceBound
   , takePending
+  , takeWanted
+  , want
+  , wantAgain
   , instantiate
   , report
   , resolve
@@ -69,9 +80,11 @@ import Primordial.Syntax.AST   ( Name( Name )
                                , unName
                                )
 import Primordial.Typecheck.Kinds ( KindSig )
-import Primordial.Typecheck.Records ( Chosen
-                                    , Record
-                                    )
+import Primordial.Typecheck.Elaborate ( Dict( DictRef )
+                                      , Evidence
+                                      , Place
+                                      , noEvidence
+                                      )
 import Primordial.Typecheck.Types
 
 -- | A problem found by the type checker, where it was found.
@@ -96,16 +109,48 @@ data ConInfo = ConInfo
   , conSiblings :: [Name]   -- ^ all the constructors of that type, in order
   } deriving (Eq, Generic, Show)
 
+data ClassInfo = ClassInfo
+  { classSupers   :: [Name]
+  , classMethods  :: [(Name, Scheme)]
+    -- ^ the first variable is the class's, and the first constraint is that it is in the class
+  , classDefaults :: Set Name
+  } deriving (Eq, Generic, Show)
+
+-- | @instance Eq a => Eq [a]@: what its dictionary is called, the variables that the type
+-- constructor is applied to, and the context.
+data InstInfo = InstInfo
+  { instName    :: Name
+  , instVars    :: [Name]
+  , instContext :: [TyPred]
+  } deriving (Eq, Generic, Show)
+
+-- | A constraint that a signature or an instance's context promises, on a rigid variable.
+data Given = Given Name Ty Dict
+  deriving (Eq, Show)
+
+-- | A constraint for which there has to be an instance, with its number (see 'DictRef').
+data Wanted = Wanted
+  { wantedId :: Int
+  , wantedAt :: Span
+  , wantedBy :: TyPred
+  }
+
 -- | The names in scope.
 data Env = Env
   { envValues :: Map Name Scheme
   , envTypes  :: Map Name TypeInfo
   , envCons   :: Map Name ConInfo
   , envModule :: Text       -- ^ the module of the definition that is being checked
+  , envClasses   :: Map Name ClassInfo
+  , envInstances :: Map (Name, Name) InstInfo  -- ^ by class and type constructor
+  , envGivens    :: [Given]
+  , envGroup     :: Map Name Int
+    -- ^ the bindings of the groups that are being inferred, which are used without passing
+    -- dictionaries explicitly ('UseGroup')
   } deriving (Eq, Generic, Show)
 
 emptyEnv :: Env
-emptyEnv = Env Map.empty Map.empty Map.empty mainModule
+emptyEnv = Env Map.empty Map.empty Map.empty mainModule Map.empty Map.empty [] Map.empty
 
 data St = St
   { nextId      :: !Int
@@ -115,7 +160,8 @@ data St = St
   , rigidLevels :: IntMap Int
   , found       :: [TypeError]  -- ^ recovered-from errors, latest first
   , pending     :: [Pending]
-  , chosen      :: Chosen
+  , wanted      :: [Wanted]
+  , evidenceSt  :: Evidence
   } deriving (Generic)
 
 -- | Fields of a value whose type isn't known yet, so neither is which record it is.
@@ -131,9 +177,9 @@ data Pending = Pending
 type Infer = ReaderT Env (ExceptT TypeError (State St))
 
 -- | Run a computation; also returns the errors that were recovered from, in
--- order, and the records that were chosen.
-runInfer :: Infer a -> (Either TypeError a, [TypeError], Chosen)
-runInfer m = (r, reverse (st ^. #found), st ^. #chosen)
+-- order, and what was found out for the passes after this one.
+runInfer :: Infer a -> (Either TypeError a, [TypeError], Evidence)
+runInfer m = (r, reverse (st ^. #found), st ^. #evidenceSt)
   where
     (r, st) = runState (runExceptT (runReaderT m emptyEnv)) St
       { nextId      = 0
@@ -143,7 +189,8 @@ runInfer m = (r, reverse (st ^. #found), st ^. #chosen)
       , rigidLevels = IntMap.empty
       , found       = []
       , pending     = []
-      , chosen      = Map.empty
+      , wanted      = []
+      , evidenceSt  = noEvidence
       }
 
 -- | The errors recovered from so far, in order.
@@ -157,9 +204,10 @@ attempt :: Infer a -> Infer (Either TypeError a)
 attempt m = do
   lvl <- gets (^. #curLevel)
   ps  <- gets (^. #pending)
+  ws  <- gets (^. #wanted)
   r <- (Right <$> m) `catchError` (pure . Left)
   modify' (#curLevel .~ lvl)
-  when (isLeft r) $ modify' (#pending .~ ps)
+  when (isLeft r) $ modify' ((#pending .~ ps) . (#wanted .~ ws))
   pure r
 
 report :: TypeError -> Infer ()
@@ -182,11 +230,31 @@ takePending = do
   modify' (#pending .~ [])
   pure (reverse ps)
 
--- | Note which record the expression at a place is about.
-choose :: Span -> Record -> Infer ()
-choose sp r = do
-  m <- asks (^. #envModule)
-  modify' (#chosen %~ Map.insert (m, sp) r)
+-- | Add to what later passes need to know.
+evidence :: (Evidence -> Evidence) -> Infer ()
+evidence f = modify' (#evidenceSt %~ f)
+
+place :: Span -> Infer Place
+place sp = asks (\env -> (env ^. #envModule, sp))
+
+-- * Constraints
+
+-- | Something needs an instance; which one is decided when the type is known.
+want :: Span -> TyPred -> Infer Dict
+want sp p = do
+  i <- freshId
+  wantAgain (Wanted i sp p)
+  pure (DictRef i)
+
+wantAgain :: Wanted -> Infer ()
+wantAgain w = modify' (#wanted %~ (w :))
+
+-- | All that is wanted so far, in the order that happened. Nothing is, after this.
+takeWanted :: Infer [Wanted]
+takeWanted = do
+  ws <- gets (^. #wanted)
+  modify' (#wanted .~ [])
+  pure (reverse ws)
 
 -- * Fresh variables and levels
 
@@ -270,27 +338,32 @@ replaceMetas m = \case
 -- * Schemes
 
 -- | A fresh copy of a scheme's type, to use at one place.
-instantiate :: Scheme -> Infer Ty
-instantiate (Forall vs t) = do
-  ms <- traverse (const freshMeta) vs
-  pure (replaceBound (Map.fromList (zip vs ms)) t)
+instantiate :: Scheme -> Infer ([TyPred], Ty)
+instantiate = quantify (const freshMeta)
+
+-- | A scheme's constraints and type, with something in place of the variables.
+quantify :: (Name -> Infer Ty) -> Scheme -> Infer ([TyPred], Ty)
+quantify f (Forall vs ps t) = do
+  m <- Map.fromList . zip vs <$> traverse f vs
+  pure ([ TyPred c (replaceBound m p) | TyPred c p <- ps ], replaceBound m t)
 
 -- | The type a binding must be checked against: the scheme's variables
 -- become rigid, fit only for themselves.
-skolemize :: Scheme -> Infer Ty
-skolemize (Forall vs t) = do
-  rs <- traverse freshRigid vs
-  pure (replaceBound (Map.fromList (zip vs rs)) t)
+skolemize :: Scheme -> Infer ([TyPred], Ty)
+skolemize = quantify freshRigid
 
 -- | Quantify over the unification variables that are deeper than the current
--- level. Call this after leaving the level the binding was inferred at.
-generalize :: Ty -> Infer Scheme
-generalize t0 = do
+-- level. Call this after leaving the level the binding was inferred at. Also given the
+-- constraints that the type is to have.
+generalize :: [TyPred] -> Ty -> Infer Scheme
+generalize ps0 t0 = do
+  ps  <- for ps0 $ \(TyPred c p) -> TyPred c <$> zonk p
   t   <- zonk t0
   lvl <- gets (^. #curLevel)
   qs  <- filterM (fmap (> lvl) . metaLevel) (metasOf t)
   let names = map (Name . varName) [0 .. length qs - 1]
-  pure (Forall names (replaceMetas (Map.fromList (zip qs (map TyBound names))) t))
+      bind  = replaceMetas (Map.fromList (zip qs (map TyBound names)))
+  pure (Forall names [ TyPred c (bind p) | TyPred c p <- ps ] (bind t))
   where
     varName :: Int -> Text
     varName k = T.singleton (toEnum (fromEnum 'a' + k `mod` 26))

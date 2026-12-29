@@ -110,7 +110,7 @@ spec_codegen = describe "generated code, run under Node" $ do
         `evalsTo` "[0,[1],[0,[1],[0]]]"
     it "refuses to compare functions" $
       runMain "main : Bool\nmain = (1, \\x -> x) == (1, \\x -> x)\n"
-        >>= (`shouldBe` Left "runtime error: functions can't be compared")
+        >>= (`shouldBe` Left "test.prim:2:8: error:\n  functions have no instance of 'Eq'\n")
     it "short-circuits && and ||" $
       T.unlines
         [ "main : Int"

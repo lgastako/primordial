@@ -104,6 +104,16 @@ genType = sized go
       , TCon noSpan <$> used conIds
       ]
 
+genContext :: Gen [Pred]
+genContext = frequency [(1, pure []), (1, choose (1, 2) >>= \k -> vectorOf k constraint)]
+  where
+    constraint = Pred noSpan <$> used conIds <*> smaller genType
+
+genSigType :: Gen Type
+genSigType = genContext >>= \case
+  []  -> genType
+  ctx -> TQual noSpan ctx <$> genType
+
 -- * Patterns
 
 genPat :: Gen Pat
@@ -152,7 +162,7 @@ genExpr = sized go
           , (1, ECase noSpan <$> sub <*> upTo 3 (smaller genAlt))
           , (1, ETuple noSpan <$> tupleOf sub)
           , (1, EList noSpan <$> upTo 3 sub)
-          , (1, EAnn noSpan <$> sub <*> smaller genType)
+          , (1, EAnn noSpan <$> sub <*> smaller genSigType)
           ]
       where
         sub   = go (n `div` 3)
@@ -202,7 +212,7 @@ genDecls g = dropRefixed [] . dedupe <$> upTo 3 g
 localDecl :: Gen Decl
 localDecl = frequency
   [ (3, genFun)
-  , (1, DSig noSpan <$> (choose (1, 2) >>= \k -> vectorOf k (name (varIds <> varOps))) <*> smaller genType)
+  , (1, DSig noSpan <$> (choose (1, 2) >>= \k -> vectorOf k (name (varIds <> varOps))) <*> smaller genSigType)
   , (1, genFixity)
   ]
 
@@ -210,6 +220,8 @@ topDecl :: Gen Decl
 topDecl = frequency
   [ (4, localDecl)
   , (1, genData)
+  , (1, DClass noSpan <$> genContext <*> name conIds <*> name varIds <*> genDecls member)
+  , (1, DInstance noSpan mainModule <$> genContext <*> used conIds <*> smaller genType <*> genDecls member)
   , (1, DType noSpan <$> name conIds <*> upTo 2 genParam <*> smaller genType)
   ]
 
@@ -228,6 +240,9 @@ genFixity = do
   ops   <- choose (1, 2) >>= \k -> vectorOf k (anyOp name)
   pure (DFixity noSpan (OpFixity assoc prec) ops)
 
+member :: Gen Decl
+member = frequency [(2, genFun), (1, DSig noSpan <$> (pure <$> name varIds) <*> smaller genSigType)]
+
 genParam :: Gen TypeParam
 genParam = frequency [(3, pure AnyParam), (1, pure RowParam)] <*> name varIds
 
@@ -236,6 +251,7 @@ genData = DData noSpan
   <$> name conIds
   <*> upTo 2 genParam
   <*> upTo 3 (oneof [prefixCon, recordCon, infixCon])
+  <*> frequency [(2, pure []), (1, upTo 2 ((,) noSpan <$> used conIds))]
   where
     prefixCon = ConDecl noSpan <$> name conIds <*> pure [] <*> upTo 2 (smaller genType)
     recordCon = do

@@ -80,6 +80,9 @@ primTable = Map.fromList . concatMap (\(n, p) -> [(n, p), (builtinValue n, p)]) 
   , (Name "==", (Just PEq, 2)), (Name "/=", (Just PNe, 2))
   , (Name "<", (Just PLt, 2)), (Name "<=", (Just PLe, 2))
   , (Name ">", (Just PGt, 2)), (Name ">=", (Just PGe, 2))
+  , (Name "primEq", (Just PEq, 2)), (Name "primNe", (Just PNe, 2))
+  , (Name "primLt", (Just PLt, 2)), (Name "primLe", (Just PLe, 2))
+  , (Name "primGt", (Just PGt, 2)), (Name "primGe", (Just PGe, 2))
   , (Name "bitAnd", (Just PBitAnd, 2)), (Name "bitOr", (Just PBitOr, 2))
   , (Name "shiftL", (Just PShl, 2)), (Name "shiftR", (Just PShr, 2))
   , (Name "primStrLen", (Just PStrLen, 1)), (Name "primStrAt", (Just PStrAt, 2))
@@ -108,7 +111,7 @@ desugarModule special (Module _ _ ds) = evalStateT go 0
 conTable :: [Decl] -> Map Name ConInfo
 conTable ds = Map.fromList
   [ (n, ConInfo tag (length ts) (length cons > 1))
-  | DData _ _ _ cons <- ds
+  | DData _ _ _ cons _ <- ds
   , (tag, ConDecl _ n _ ts) <- zip [0 ..] cons
   ]
 

@@ -394,8 +394,11 @@ guide = intercalate "\n"
   [ "You edit a program written in a small language that is like Haskell, with these differences:"
   , "- `:` means 'has type' and `::` is list cons. So `f : Int -> [Int]` and `x :: xs`. Never the other way round."
   , "- Strings are not lists of characters. Join them with `<>`; join lists with `++`."
-  , "  `unpack : String -> [Char]` and `pack : [Char] -> String` convert. `showInt : Int -> String` shows a number."
-  , "- There are no type classes, no `show`, no `return` (use `pure`), no list comprehensions,"
+  , "  `unpack : String -> [Char]` and `pack : [Char] -> String` convert. `show` works as in Haskell, so a String gets quotes."
+  , "- Type classes are as in Haskell: `Eq`, `Ord` (with `compare`, but no `min` and `max`), `Show` and `Semigroup` (`<>`). To compare or"
+  , "  show a type of your own, end its declaration with `deriving (Eq, Ord, Show)`. A function that needs that for a type variable"
+  , "  says so: `count : Eq a => a -> [a] -> Int`. There is no `Functor` or `Monad`: `map` is for lists, `do` for `Eff`."
+  , "- There is no `return` (use `pure`), there are no list comprehensions,"
   , "  no `where` in a case alternative, no as-patterns, no operator sections (write `\\x -> x + 1`), no floats."
   , "- Every `case` and every function must cover all cases, or it does not compile. End guards with `otherwise`."
   , "- `do` works only for the type `Eff`, the type of effects. Every `if` has an `else`."
@@ -419,7 +422,7 @@ guide = intercalate "\n"
   , "- A handle to an endpoint has the type of its interface: `Handle Tui`, `Handle Llm`, `Handle Self`, `Handle Compiler`."
   , "  `resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))`, as in `resolve res llm \"Chat\"`;"
   , "  the interfaces are the values `tui`, `llm`, `self`, `compiler` and `console`."
-  , "- `Eff`, `Handle`, `Resolver`, `Task` and `Op` have no constructors that you can use, only functions. Never compare two `Eff`s."
+  , "- `Eff`, `Handle`, `Resolver`, `Task` and `Op` have no constructors that you can use, only functions. Only `Handle` can be compared, and none can be shown."
   , "- To have the program itself carry out operations, `import Handlers (Clause, handling, on)`. It is the only module that comes"
   , "  with the language; don't import it for anything else. `handling : [Clause r] -> Eff r a -> Eff r a`, as in"
   , "  `handling [on tuiDrawOp (\\(h, widget) -> call tuiDrawOp (h, change widget))] (loop chat)`. A clause is for an `Op`,"
@@ -548,14 +551,48 @@ chunks lines = go [] lines
       | otherwise = ([], held ++ (l :: ls))
 
 -- The name a line at the left margin defines: its first word, or the first two
--- for a type, an import or a module.
+-- for a type, an import or a module, or what tells a class or an instance from others.
 nameOn : String -> String
 nameOn line = case filter (\w -> not (null w)) (splitOn ' ' (unpack line)) of
   [] -> ""
   [w] -> pack w
-  w :: v :: _ -> if elem (pack w) ["data", "type", "import", "module"]
-    then pack w <> " " <> pack (fromMaybe v (first (splitOn '(' v)))
-    else pack w
+  w :: v :: rest
+    | elem (pack w) ["data", "type", "import", "module"] -> pack w <> " " <> pack (upTo '(' v)
+    | elem (pack w) ["class", "instance"] -> classOn (pack w) (map pack (v :: rest))
+    | otherwise -> pack w
+
+-- A class goes by its name, and an instance by that of the class and of the type, both without
+-- the constraints and the variables, which may be called something else in the new version.
+classOn : String -> [String] -> String
+classOn kind ws = case afterArrow ws of
+  c :: t | kind == "instance" -> intercalate " " [kind, c, pack (withoutVariables (unpack (intercalate " " t)))]
+  c :: _ -> kind <> " " <> c
+  [] -> kind
+
+-- What is left of a type without its variables, spaces and parentheses, such as Maybe or [].
+withoutVariables : [Char] -> [Char]
+withoutVariables [] = []
+withoutVariables (c :: cs)
+  | elem c ['[', ']', ','] = c :: withoutVariables cs
+  | c >= 'A' && c <= 'Z' = c :: typeName cs
+  | c >= 'a' && c <= 'z' = withoutVariables (dropWord cs)
+  | otherwise = withoutVariables cs
+  where
+    typeName [] = []
+    typeName (x :: xs) = if endsWord x then withoutVariables (x :: xs) else x :: typeName xs
+    dropWord [] = []
+    dropWord (x :: xs) = if endsWord x then x :: xs else dropWord xs
+    endsWord x = elem x (unpack "[](), ")
+
+afterArrow : [String] -> [String]
+afterArrow ws = if elem "=>" ws then drop 1 (dropUntil "=>" ws) else ws
+
+dropUntil : String -> [String] -> [String]
+dropUntil _ [] = []
+dropUntil w (x :: xs) = if x == w then x :: xs else dropUntil w xs
+
+upTo : Char -> [Char] -> [Char]
+upTo c s = fromMaybe s (first (splitOn c s))
 
 first : [a] -> Maybe a
 first [] = Nothing

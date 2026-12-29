@@ -9,6 +9,9 @@
   `import Prelude hiding (map)`. The prelude's is still there as `Prelude.map`.
 - The fields of a record aren't functions: `p.x` reads one, `p { x = 5 }` changes it, and several records can have a
   field `x`. So composition needs spaces: `f . g`.
+- Type classes are like Haskell's (`Eq`, `Ord`, `Show` and `Semigroup` so far, the first three with `deriving`). An
+  instance has to be in the module of the class or the type, so there can't be two of them, and definitions
+  without parameters or a signature are never generalised over a class.
 - Modules must list what they export, and imports are qualified. See below.
 
 ## Try it

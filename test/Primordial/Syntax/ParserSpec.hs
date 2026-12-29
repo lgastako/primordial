@@ -90,8 +90,8 @@ spec_parser = do
         [ DData noSpan (n "Maybe") [AnyParam (n "a")]
             [ ConDecl noSpan (n "Nothing") [] []
             , ConDecl noSpan (n "Just") [] [TVar noSpan (n "a")]
-            ]
-        , DData noSpan (n "Void") [] []
+            ] []
+        , DData noSpan (n "Void") [] [] []
         ]
     it "parses type synonyms" $
       moduleAs "type Pair a b = (a, b)" `shouldBe` Right "type Pair a b = (a, b)\n"
@@ -133,7 +133,7 @@ spec_parser = do
                 [ TVar noSpan (n "a")
                 , TApp noSpan (TCon noSpan (n "L")) (TVar noSpan (n "a"))
                 ]
-            ]
+            ] []
         ]
     it "parses backticked infix constructor declarations" $
       moduleAs "data P = Int `P` (Int -> Int)" `shouldBe`

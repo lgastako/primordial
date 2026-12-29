@@ -36,6 +36,7 @@ module Primordial.Syntax.AST
   , CaseAlt(..)
   , Clause(..)
   , ConDecl(..)
+  , Pred(..)
   , Decl(..)
   , Entity(..)
   , Expr(..)
@@ -60,8 +61,8 @@ module Primordial.Syntax.AST
   , patSpan
   , typeSpan
     -- * Traversals
-  , declExprs
-  , subExprs
+  , declParts
+  , exprParts
   ) where
 
 import Primordial.Prelude
@@ -169,6 +170,13 @@ data Type
   | TRow Span [Type] (Maybe Type)
     -- ^ @{A, B | r}@: a row of effects. The labels are type constructors and the
     -- rest, if there is one, is a type variable. Without labels, never a rest.
+  | TQual Span [Pred] Type
+    -- ^ @Eq a => a -> Bool@: only as the whole type of a signature or annotation, and never
+    -- without constraints
+  deriving (Eq, Generic, Show)
+
+-- | @Eq a@: that a type has an instance of a class.
+data Pred = Pred Span Name Type
   deriving (Eq, Generic, Show)
 
 -- | One element of a flat, not yet fixity-resolved operator sequence.
@@ -268,7 +276,14 @@ data ConDecl = ConDecl Span Name [Name] [Type]
 data Decl
   = DSig Span [Name] Type                 -- ^ @f, g : t@
   | DFun Span Name [Clause]               -- ^ all adjacent equations for one name
-  | DData Span Name [TypeParam] [ConDecl] -- ^ @data T a = C a | D@
+  | DData Span Name [TypeParam] [ConDecl] [(Span, Name)]
+    -- ^ @data T a = C a | D deriving (Eq, Show)@
+  | DClass Span [Pred] Name Name [Decl]
+    -- ^ @class Eq a => Ord a where ...@: its superclasses, name, variable, and the
+    -- signatures and defaults of its methods
+  | DInstance Span Text [Pred] Name Type [Decl]
+    -- ^ @instance Eq a => Eq [a] where ...@: the module it is in (which name resolution
+    -- fills in), its context, class, type and methods
   | DType Span Name [TypeParam] Type      -- ^ @type T a = t@
   | DFixity Span OpFixity [Name]          -- ^ @infixl 6 +, -@
   deriving (Eq, Generic, Show)
@@ -346,21 +361,24 @@ typeSpan = \case
   TTuple s _ -> s
   TList s _  -> s
   TRow s _ _ -> s
+  TQual s _ _ -> s
 
 declSpan :: Decl -> Span
 declSpan = \case
   DSig s _ _      -> s
   DFun s _ _      -> s
-  DData s _ _ _   -> s
+  DData s _ _ _ _ -> s
+  DClass s _ _ _ _ -> s
+  DInstance s _ _ _ _ _ -> s
   DType s _ _ _   -> s
   DFixity s _ _   -> s
 
 -- * Traversals
 
--- | The expressions directly inside an expression, also those in the bindings of a
--- @let@ and the alternatives of a @case@.
-subExprs :: Applicative f => (Expr -> f Expr) -> Expr -> f Expr
-subExprs f = \case
+-- | The declarations and expressions directly inside an expression, also those in the
+-- alternatives of a @case@.
+exprParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Expr -> f Expr
+exprParts d f = \case
   e@EVar{}         -> pure e
   e@ECon{}         -> pure e
   e@ELit{}         -> pure e
@@ -369,9 +387,9 @@ subExprs f = \case
   EField s e n cons -> (\e' -> EField s e' n cons) <$> f e
   EUpdate s e fs cons -> (\e' fs' -> EUpdate s e' fs' cons) <$> f e <*> traverse (traverse f) fs
   ELam s ps b      -> ELam s ps <$> f b
-  ELet s ds b      -> ELet s <$> traverse (declExprs f) ds <*> f b
+  ELet s ds b      -> ELet s <$> traverse d ds <*> f b
   EIf s c t e      -> EIf s <$> f c <*> f t <*> f e
-  ECase s e as     -> ECase s <$> f e <*> traverse (\(CaseAlt s' p r) -> CaseAlt s' p <$> rhsExprs f r) as
+  ECase s e as     -> ECase s <$> f e <*> traverse (\(CaseAlt s' p r) -> CaseAlt s' p <$> rhsParts d f r) as
   ETuple s es      -> ETuple s <$> traverse f es
   EList s es       -> EList s <$> traverse f es
   EAnn s e t       -> (\e' -> EAnn s e' t) <$> f e
@@ -379,14 +397,16 @@ subExprs f = \case
   EOp s n l r      -> EOp s n <$> f l <*> f r
   EOpSeq s is      -> EOpSeq s <$> traverse (traverse f) is
 
--- | The outermost expressions of a declaration.
-declExprs :: Applicative f => (Expr -> f Expr) -> Decl -> f Decl
-declExprs f = \case
-  DFun s n clauses -> DFun s n <$> traverse (\(Clause s' ps r) -> Clause s' ps <$> rhsExprs f r) clauses
-  d                -> pure d
+-- | The outermost declarations and expressions inside a declaration.
+declParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Decl -> f Decl
+declParts d f = \case
+  DFun s n clauses -> DFun s n <$> traverse (\(Clause s' ps r) -> Clause s' ps <$> rhsParts d f r) clauses
+  DClass s ctx c v ds -> DClass s ctx c v <$> traverse d ds
+  DInstance s m ctx c t ds -> DInstance s m ctx c t <$> traverse d ds
+  other            -> pure other
 
-rhsExprs :: Applicative f => (Expr -> f Expr) -> Rhs -> f Rhs
-rhsExprs f (Rhs s body ws) = Rhs s <$> body' <*> traverse (declExprs f) ws
+rhsParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Rhs -> f Rhs
+rhsParts d f (Rhs s body ws) = Rhs s <$> body' <*> traverse d ws
   where
     body' = case body of
       Unguarded e -> Unguarded <$> f e

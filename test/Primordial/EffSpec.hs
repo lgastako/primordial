@@ -163,7 +163,7 @@ spec_endpoints = describe "endpoints" $ do
     for_ [ "consolePrint out \"a\" < consolePrint out \"b\"", "resolve res console \"a\" == resolve res console \"b\""
          , "forkTask intCodec (pure 1) == forkTask intCodec (pure 2)" ] $ \test ->
       printed [ "consolePrint out (if " <> test <> " then \"yes\" else \"no\")" ] console
-        >>= (`shouldBe` Left "primordial: runtime error: functions can't be compared")
+        >>= (`shouldSatisfy` either ("the type 'Eff' has no instance of" `T.isInfixOf`) (const False))
   it "rejects a handle for another interface when compiling" $ do
     let program iface = compileProgram "t" (withOut
           [ "other <- resolve res " <> iface <> " \"Out\""
@@ -206,9 +206,9 @@ spec_operations = describe "typed operations" $ do
       , "h : Handle i"
       , "h = Handle \"h\""
       , "-- The name of an operation that changes a value, or nothing."
-      , "keeps : Op r req res -> [req] -> [res] -> [String]"
+      , "keeps : (Eq req, Eq res) => Op r req res -> [req] -> [res] -> [String]"
       , "keeps (Op name request response) xs ys = if all (same request) xs && all (same response) ys then [] else [name]"
-      , "same : Codec a -> a -> Bool"
+      , "same : Eq a => Codec a -> a -> Bool"
       , "same codec x = decodeWith codec (encodeWith codec x) == Ok x" ]
   it "give the response, or the host's reason why there is none" $
     telling

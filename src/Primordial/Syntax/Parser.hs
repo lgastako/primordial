@@ -14,18 +14,23 @@
 -- > import  ::= 'import' Con ['as' Con] [['hiding'] list]
 -- > list    ::= '(' [entity (',' entity)*] ')'
 -- > entity  ::= var | '(' op ')' | Con ['(' '..' ')']
--- > topdecl ::= 'data' Con param* ['=' condecl ('|' condecl)*]
+-- > topdecl ::= 'data' Con param* ['=' condecl ('|' condecl)*] ['deriving' classes]
 -- >           | 'type' Con param* '=' type
+-- >           | 'class' [context] Con var ['where' { decl }]
+-- >           | 'instance' [context] Con atype ['where' { decl }]
 -- >           | decl
+-- > classes ::= Con | '(' [Con (',' Con)*] ')'
+-- > context ::= (Con atype | '(' Con atype (',' Con atype)* ')') '=>'
+-- > sigtype ::= [context] type
 -- > param   ::= var | '{' var '}'
 -- > condecl ::= btype conop btype | Con atype* | Con '{' fields (',' fields)* '}'
 -- > fields  ::= var (',' var)* ':' type
--- > decl    ::= fixity | var (',' var)* ':' type | lhs rhs('=')
+-- > decl    ::= fixity | var (',' var)* ':' sigtype | lhs rhs('=')
 -- > atype   ::= var | Con | '(' [type (',' type)*] ')' | '[' type ']'
 -- >           | '{' [Con (',' Con)* ['|' var]] '}'
 -- > lhs     ::= var apat* | pat10 varop pat10
 -- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
--- > exp     ::= opseq [':' type]
+-- > exp     ::= opseq [':' sigtype]
 -- > opseq   ::= ['-'] lexp (op ['-'] lexp)*
 -- > lexp    ::= '\' apat+ '->' exp | 'let' { decl } 'in' exp
 -- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
@@ -134,7 +139,7 @@ entities = punct '(' *> sepBy (withSpan (valueE <|> conE)) (punct ',') <* punct 
       pure (\s -> Entity s n withCons)
 
 topDecl :: Parser Decl
-topDecl = dataDecl <|> typeDecl <|> localDecl
+topDecl = dataDecl <|> typeDecl <|> classDecl <|> instanceDecl <|> localDecl
 
 -- | Declarations allowed in @let@ and @where@ blocks.
 localDecl :: Parser Decl
@@ -154,8 +159,11 @@ dataDecl = withSpan $ do
   n    <- Name <$> conId
   vs   <- many typeParam
   cons <- option [] (reservedOp "=" *> sepBy1 conDecl (reservedOp "|"))
-  pure (\s -> DData s n vs cons)
+  ds   <- option [] (keyword "deriving" *> (someClasses <|> pure <$> oneClass))
+  pure (\s -> DData s n vs cons ds)
   where
+    someClasses = punct '(' *> sepBy oneClass (punct ',') <* punct ')'
+    oneClass    = withSpan (flip (,) <$> qualified conId)
     conDecl = withSpan (try infixCon <|> prefixCon)
     infixCon = do
       l <- btype
@@ -183,6 +191,27 @@ typeDecl = withSpan $ do
   t <- typeP
   pure (\s -> DType s n vs t)
 
+classDecl :: Parser Decl
+classDecl = withSpan $ do
+  keyword "class"
+  ctx <- context
+  n   <- Name <$> conId
+  v   <- Name <$> varId
+  ds  <- members
+  pure (\s -> DClass s ctx n v ds)
+
+instanceDecl :: Parser Decl
+instanceDecl = withSpan $ do
+  keyword "instance"
+  ctx <- context
+  n   <- qualified conId
+  t   <- atype
+  ds  <- members
+  pure (\s -> DInstance s mainModule ctx n t ds)
+
+members :: Parser [Decl]
+members = option [] (keyword "where" *> (groupClauses <$> block localDecl))
+
 typeParam :: Parser TypeParam
 typeParam = AnyParam <$> var <|> RowParam <$> (punct '{' *> var <* punct '}')
   where
@@ -208,14 +237,14 @@ fixityDecl = withSpan $ do
 sigDecl :: Parser Decl
 sigDecl = withSpan $ do
   ns <- try (sepBy1 varName (punct ',') <* reservedOp ":")
-  t  <- typeP
+  t  <- sigTypeP
   pure (\s -> DSig s ns t)
 
 -- | One equation; 'groupClauses' merges equations into functions.
 funClause :: Parser Decl
 funClause = withSpan $ do
   (n, ps) <- try infixLhs <|> prefixLhs
-  r       <- rhs typeP (reservedOp "=")
+  r       <- rhs sigTypeP (reservedOp "=")
   pure (\s -> DFun s n [Clause s ps r])
   where
     infixLhs = do
@@ -256,6 +285,25 @@ typeP = do
     reservedOp "->"
     r <- typeP
     pure (TFun (joinSpan (typeSpan t) (typeSpan r)) t r)
+
+-- | The type of a signature or annotation, which can begin with constraints.
+sigTypeP :: Parser Type
+sigTypeP = withSpan $ context >>= \case
+  []  -> const <$> typeP
+  ctx -> (\t s -> TQual s ctx t) <$> typeP
+
+-- | @Eq a =>@ or @(Eq a, Show b) =>@, or nothing.
+context :: Parser [Pred]
+context = option [] $ do
+  ts <- try ((single <|> several) <* reservedOp "=>")
+  if null ts then fail "there is no constraint before the '=>'" else pure ts
+  where
+    single  = pure <$> constraint
+    several = punct '(' *> sepBy constraint (punct ',') <* punct ')'
+    constraint = withSpan $ do
+      n <- qualified conId
+      t <- atype
+      pure (\s -> Pred s n t)
 
 btype :: Parser Type
 btype = do
@@ -330,7 +378,7 @@ apat = withSpan (MP.choice [wild, var, con, lit, parens, listP]) <?> "pattern"
 -- * Expressions
 
 expr :: Parser Expr
-expr = exprWith typeP
+expr = exprWith sigTypeP
 
 -- | An expression, using @ann@ to parse the type of any annotation that isn't
 -- closed off by brackets or a keyword.
@@ -422,7 +470,7 @@ data Stmt
 
 -- | @do@ without the sugar: @e; rest@ is @bindEff e (\_ -> rest)@, @p <- e;
 -- rest@ is @bindEff e (\p -> rest)@ and @let ds; rest@ is @let ds in rest@.
--- The last statement is the result. Until the language has classes this is
+-- The last statement is the result. Until there is a class for monads this is
 -- specific to the effect type; the name is the prelude's, whatever the
 -- program defines.
 desugarDo :: Span -> [Stmt] -> Expr
