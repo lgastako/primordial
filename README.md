@@ -41,5 +41,9 @@ In the chat bot, type for example
 
 and the model edits the bot's source. You are shown the change; Ctrl-Y installs it and
 the conversation carries on in the new version. `/undo` goes back, until you send the
-next message. The file on disk isn't touched, so changes are gone when you quit. This
+next message. The file on disk isn't touched, but every version is kept, in
+`examples/.versions` (the `versions` directory of the `self` binding), and the program
+starts from the latest one next time. `/versions` goes back to any earlier one. If you
+edit the file, it becomes the latest version. From the command line, `--version N` starts
+from another version and `--fresh` from the file, whatever the bot has done to itself. This
 needs a capable model: `examples/bindings.gpt-oss.json` works, the small default doesn't.

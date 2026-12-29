@@ -7,6 +7,6 @@
     "model": "gpt-oss:latest",
     "options": { "num_ctx": 32768 }
   },
-  "Self": { "interface": "self", "approve": "Terminal" },
+  "Self": { "interface": "self", "approve": "Terminal", "versions": ".versions/chat" },
   "Compiler": { "interface": "compiler" }
 }

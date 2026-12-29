@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## Unreleased
 
+- Changes last: the host keeps every installed version of a program, if the `self`
+  binding names a directory (`versions`), and starts from the latest one, or from the
+  file if that has been edited. `primordial run` has `--version N` and `--fresh`.
+  `selfVersions` lists them and `selfSwapNoted` adds a note; the chat bot has `/versions`.
 - The chat bot can rewrite itself: `/change <what you want>`, and `/undo`.
 - The kernel shows the diff and asks for approval before a new version runs. A
   `self` binding has to say on which terminal, or that nobody is asked (`approve`).

@@ -7,6 +7,10 @@ module Primordial.ChatChangeSpec
 
 import Primordial.Prelude
 
+import Data.UUID.V4       ( nextRandom )
+import System.Directory   ( getTemporaryDirectory
+                          , removePathForcibly
+                          )
 import System.Environment ( getExecutablePath )
 import System.FilePath    ( takeDirectory
                           , (</>)
@@ -20,22 +24,39 @@ import Test.Hspec         ( Spec
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Run ( runProgram )
+import Primordial.Run ( runProgram
+                      , runProgramWith
+                      )
 
 -- | Run the chat bot with scripted keys, answers to the approval screen and
 -- model replies, returning every frame that was drawn.
 chat :: [Text] -> [Text] -> [Text] -> IO Text
-chat script answers replies = do
-  src   <- decodeUtf8 <$> BS.readFile "examples/chat.prim"
+chat = chatWith identity Nothing []
+
+-- | The same, after an edit to the source, with a directory to keep versions in
+-- and more arguments for the host.
+chatWith :: (Text -> Text) -> Maybe FilePath -> [[Char]] -> [Text] -> [Text] -> [Text] -> IO Text
+chatWith edit versions args script answers replies = do
+  src   <- edit . decodeUtf8 <$> BS.readFile "examples/chat.prim"
   build <- takeDirectory . takeDirectory <$> getExecutablePath
-  r <- runProgram src $ T.unlines
+  r <- runProgramWith args src $ T.unlines
     [ "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"width\": 110, \"height\": 40,"
     , "  \"printFrames\": \"all\", \"script\": [" <> T.intercalate "," script <> "],"
     , "  \"answers\": [" <> T.intercalate "," (map quoted answers) <> "] },"
     , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> T.intercalate "," (map quoted replies) <> "] },"
-    , "  \"Self\": { \"interface\": \"self\", \"approve\": \"Terminal\" },"
+    , "  \"Self\": { \"interface\": \"self\", \"approve\": \"Terminal\"" <> kept <> " },"
     , "  \"Compiler\": { \"interface\": \"compiler\", \"command\": [" <> show (build </> "primordial" </> "primordial") <> "] } }" ]
   pure (either ("FAILED: " <>) identity r)
+  where
+    kept = maybe "" (\dir -> ", \"versions\": " <> show dir) versions
+
+-- | A directory of its own to keep versions in.
+withVersions :: (FilePath -> IO a) -> IO a
+withVersions act = do
+  tmp  <- getTemporaryDirectory
+  uuid <- nextRandom
+  let dir = tmp </> ("primordial-versions-" <> show uuid)
+  act dir `finally` removePathForcibly dir
 
 quoted :: Text -> Text
 quoted t = "\"" <> T.replace "\n" "\\n" (T.replace "\"" "\\\"" (T.replace "\\" "\\\\" t)) <> "\""
@@ -78,7 +99,7 @@ spec_chat_change = describe "the chat bot changing itself" $ do
     shows' end "john: more"
     shows' end "bot: Of course."
   it "can change itself again afterwards" $ do
-    out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "john: hi" <> say "/change call me jo" "jo: hi" <> [ key "Ctrl-C" ]) yes
+    out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "john: hi" <> say "/change call me jo" "jo: hi" <> [ key "Ctrl-C" ]) (yes <> yes)
       [ "Hello!", relabel "john: ", relabel "jo: " ]
     shows' out "- speaker User = \"john: \"\n+ speaker User = \"jo: \""
     shows' (lastFrame out) "jo: hi"
@@ -107,6 +128,54 @@ spec_chat_change = describe "the chat bot changing itself" $ do
       [ "Hello!", "```\ndropLast : String -> String\ndropLast s = showInt (1 `div` 0)\n```" ]
     shows' (lastFrame out) "not changed: runtime error: divide by zero"
     shows' (lastFrame out) "you: hi"
+  it "goes back to an earlier version from the list" $ do
+    out <- chat (say "hi" "bot: Hello!" <> say "/change call me john" "john: hi" <> say "/change call me jo" "jo: hi"
+                 <> say "/versions" "3. " <> say "7" "There is no version 7" <> say "2" "john: hi" <> say "/versions" "4. " <> [ key "Escape", key "Ctrl-C" ])
+                [ "Ctrl-Y", "Ctrl-Y", "Ctrl-Y" ] [ "Hello!", relabel "john: ", relabel "jo: " ]
+    shows' out ".prim\n2. "
+    shows' out "  call me john\n"
+    shows' out "  call me jo\n"
+    shows' out "  version 2 again\n"
+    shows' out "- speaker User = \"jo: \"\n+ speaker User = \"john: \""
+    shows' (lastFrame out) "john: hi"
+  it "asks before going back, too" $ do
+    out <- chat (say "/change call me john" "I have changed" <> say "/versions" "2. " <> say "1" "was refused" <> say "hi" "bot: Hello!" <> [ key "Ctrl-C" ])
+                [ "Ctrl-Y", "Escape" ] [ relabel "john: ", "Hello!" ]
+    shows' (lastFrame out) "john: hi"
+  it "is still changed when it is started again" $ withVersions $ \dir -> do
+    let runs args = chatWith identity (Just dir) args
+        hello     = say "hi" "bot: Hello!" <> [ key "Ctrl-C" ]
+    _   <- runs [] (say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes [ relabel "john: " ]
+    out <- runs [] hello [] [ "Hello!" ]
+    shows' (lastFrame out) "john: hi"
+    -- an earlier one can be asked for, and is then what it starts from
+    old <- runs [ "--version", "1" ] hello [] [ "Hello!" ]
+    shows' (lastFrame old) "you: hi"
+    old' <- runs [] hello [] [ "Hello!" ]
+    shows' (lastFrame old') "you: hi"
+    none <- runs [ "--version", "9" ] hello [] []
+    shows' none "FAILED: primordial: there is no version 9; there are:\n  1. "
+    shows' none "  call me john\n"
+  it "does not keep a change that was undone or failed" $ withVersions $ \dir -> do
+    let runs = chatWith identity (Just dir) []
+    _   <- runs (say "/change call me john" "I have changed" <> say "/undo" "wanted the old version" <> [ key "Ctrl-C" ]) yes [ relabel "john: " ]
+    out <- runs (say "hi" "bot: Hello!" <> say "/versions" "1. " <> [ key "Ctrl-C" ]) [] [ "Hello!" ]
+    shows' out "you: hi"
+    lastFrame out `lacks` "2. "
+  it "starts from the file again once that has been edited" $ withVersions $ \dir -> do
+    let hello = say "hi" "bot: Hello!" <> [ key "Ctrl-C" ]
+        edit  = T.replace "speaker User = \"you: \"" "speaker User = \"me: \""
+    _   <- chatWith identity (Just dir) [] (say "/change call me john" "I have changed" <> [ key "Ctrl-C" ]) yes [ relabel "john: " ]
+    out <- chatWith edit (Just dir) [] hello [] [ "Hello!" ]
+    shows' (lastFrame out) "me: hi"
+  it "says how to get out of a change that breaks starting" $ withVersions $ \dir -> do
+    let runs = chatWith identity (Just dir)
+    _    <- runs [] (say "/change break main" "I have changed" <> [ key "Ctrl-C" ]) yes
+              [ "```\nmain : Resolver -> Eff ()\nmain res = if 1 `div` 0 == 0 then pure () else pure ()\n```" ]
+    out  <- runs [] [ key "Ctrl-C" ] [] []
+    shows' out "divide by zero\n(next time the program starts from version 2; use --version N to start from another, or --fresh"
+    out' <- runs [ "--fresh" ] (say "hi" "bot: Hello!" <> [ key "Ctrl-C" ]) [] [ "Hello!" ]
+    shows' (lastFrame out') "you: hi"
   it "says so when it isn't set up to change" $ do
     src <- decodeUtf8 <$> BS.readFile "examples/chat.prim"
     r <- runProgram src "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"script\": [{\"text\": \"/change x\"}, \"Enter\", \"Ctrl-C\"] }, \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\" } }"

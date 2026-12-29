@@ -2,3 +2,4 @@
 *~
 host/test/.wire.wasm
 ignored/
+.versions/

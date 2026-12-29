@@ -5,6 +5,7 @@
 module Primordial.Run
   ( runMain
   , runProgram
+  , runProgramWith
   , runNode
   , withWasm
   ) where
@@ -59,7 +60,11 @@ runMain src = join . first identity <$> withWasm compileModule src (\p -> runNod
 -- | Compile a program and run it under the host with the given bindings
 -- (JSON), returning what it printed.
 runProgram :: Text -> Text -> IO (Either Text Text)
-runProgram src bindings = do
+runProgram = runProgramWith []
+
+-- | The same, with more arguments for the host.
+runProgramWith :: [[Char]] -> Text -> Text -> IO (Either Text Text)
+runProgramWith args src bindings = do
   dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
   createDirectoryIfMissing True dir
   name <- show <$> nextRandom
@@ -68,7 +73,7 @@ runProgram src bindings = do
   let spath = dir </> (name <> ".prim")
   BS.writeFile spath (encodeUtf8 src)
   r <- withWasm compileProgram src $ \p ->
-    runNode "host/main.mjs" [p, "--bindings", bpath, "--source", spath]
+    runNode "host/main.mjs" ([p, "--bindings", bpath, "--source", spath] <> args)
   removeFile bpath
   removeFile spath
   pure (join (first identity r))

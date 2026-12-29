@@ -8,7 +8,8 @@ import { layout, plain } from './layout.mjs';
 // of ordinary characters, {wait: 20} to pause that many milliseconds before
 // the next event (so that background requests can finish), {until: "text"} to
 // wait for the screen to show something, or complete event objects. What is typed while the kernel has the terminal (see
-// takeOver) is scripted separately, in the binding's `answers`.
+// takeOver) is scripted separately, in the binding's `answers`; each time it does
+// goes on where the last one stopped.
 export function scriptEvents(script = []) {
   return script.flatMap((item) => {
     if (typeof item === 'string') return [{ type: 'key', key: item }];
@@ -21,6 +22,7 @@ export function headless(binding, io = {}) {
   const width = binding.width ?? 60;
   const height = binding.height ?? 14;
   const events = scriptEvents(binding.script);
+  const answers = scriptEvents(binding.answers);
   const frames = [];
   const appears = async (text, signal) => {
     const deadline = Date.now() + 30000;
@@ -44,7 +46,6 @@ export function headless(binding, io = {}) {
       return events.length ? events.shift() : { type: 'closed' };
     },
     takeOver() {
-      const answers = scriptEvents(binding.answers);
       return {
         size: () => ({ width, height }),
         draw: terminal.draw,

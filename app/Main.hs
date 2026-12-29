@@ -12,6 +12,7 @@ import Options.Applicative ( Parser
                            , auto
                            , command
                            , execParser
+                           , flag'
                            , fullDesc
                            , help
                            , helper
@@ -69,7 +70,7 @@ import Primordial.Typecheck      ( renderScheme )
 data Cmd
   = Build FilePath (Maybe FilePath) AsProgram
   | Check FilePath ShowTypes
-  | Run FilePath FilePath
+  | Run FilePath FilePath StartFrom
   | Docs
   | Parse FilePath DumpAst
   | Serve Port
@@ -78,6 +79,13 @@ data Cmd
 
 -- | Insist on the entry points the host needs.
 type AsProgram = Bool
+
+-- | Which version of a program to start, if versions of it have been kept.
+data StartFrom
+  = FromLatest
+  | FromVersion Int
+  | FromFile
+  deriving (Show)
 
 -- | Print the raw syntax tree instead of re-rendered source.
 type DumpAst = Bool
@@ -128,6 +136,15 @@ runP = Run
   <$> strArgument (metavar "FILE")
   <*> strOption (long "bindings" <> short 'b' <> metavar "BINDINGS"
                  <> help "JSON file mapping endpoint names to real resources")
+  <*> startFromP
+
+startFromP :: Parser StartFrom
+startFromP = version <|> fresh <|> pure FromLatest
+  where
+    version = FromVersion <$> option auto (long "version" <> metavar "N"
+      <> help "Start from this version of the program and make it the latest")
+    fresh = flag' FromFile (long "fresh"
+      <> help "Start from FILE, even if the program has changed itself since")
 
 checkP :: Parser Cmd
 checkP = Check
@@ -172,14 +189,14 @@ run = \case
         when (n `Set.member` checkedUser checked) $
           putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
-  Run file bindings -> do
+  Run file bindings start -> do
     src   <- readSource file
     bytes <- either die pure (compileProgram file src)
     tmp   <- getTemporaryDirectory
     uuid  <- UUID.nextRandom
     let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
     BS.writeFile wasm bytes
-    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings file)
+    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings file start)
               `finally` removeFile wasm
     exitWith code
   Docs -> putText "Coming soon, perhaps?  We shall see."
@@ -198,15 +215,20 @@ loadModule file = do
   either (die . renderSyntaxError file) pure (parseProgram file src)
 
 -- | Run the host on a compiled module, with the terminal inherited.
-runNode :: FilePath -> FilePath -> FilePath -> FilePath -> IO ExitCode
-runNode script wasm bindings source = do
+runNode :: FilePath -> FilePath -> FilePath -> FilePath -> StartFrom -> IO ExitCode
+runNode script wasm bindings source start = do
   requireNode
   -- For the compiler endpoint: programs are compiled by this same executable.
   setEnv "PRIMORDIAL_COMPILER" =<< getExecutablePath
-  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand [script, wasm, "--bindings", bindings, "--source", source]))
+  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand ([script, wasm, "--bindings", bindings, "--source", source] <> startArgs)))
     `catch` \(e :: IOException) ->
       die ("could not start node (version 22 or later is needed): " <> show e)
   waitForProcess ph
+  where
+    startArgs = case start of
+      FromLatest    -> []
+      FromVersion n -> ["--version", show n]
+      FromFile      -> ["--fresh"]
 
 -- | The generated WasmGC needs Node 22 or later; say so instead of letting
 -- V8 fail with an opaque message.

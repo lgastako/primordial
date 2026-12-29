@@ -9,15 +9,38 @@
 // The program never sees any of this, only the names.
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { createLlm } from './llm/index.mjs';
 import { createTui } from './tui/index.mjs';
 import { createConsole } from './console.mjs';
 import { createCompiler } from './compiler.mjs';
 import { approve } from './approve.mjs';
 import { matchesName } from './grants.mjs';
+import { directoryStore, memoryStore } from './store.mjs';
+import { Versions } from './versions.mjs';
 
-export function loadBindings(path) {
-  return JSON.parse(fs.readFileSync(path, 'utf8'));
+// Read a bindings file. The directories it names are relative to it.
+export function loadBindings(file) {
+  const bindings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const binding of Object.values(bindings)) {
+    if (binding.interface === 'self' && typeof binding.versions === 'string') {
+      binding.versions = path.resolve(path.dirname(file), binding.versions);
+    }
+  }
+  return bindings;
+}
+
+// The directory that versions of the program are kept in, if a "self" binding
+// names one with "versions". There is one program, so there can be only one.
+function versionsDir(bindings) {
+  const dirs = Object.values(bindings)
+    .filter((b) => b.interface === 'self' && b.versions !== undefined)
+    .map((b) => b.versions);
+  if (dirs.some((d) => typeof d !== 'string' || d === '')) {
+    throw new Error('"versions" in a self binding must be the name of a directory');
+  }
+  if (new Set(dirs).size > 1) throw new Error('the self bindings name different directories for "versions"');
+  return dirs[0] ?? null;
 }
 
 const makers = {
@@ -51,7 +74,8 @@ export class Host {
     this.write = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
     this.held = [];
     this.tasks = new Map();
-    this.artifacts = new Map();   // compiled programs, by hash
+    this.versionsDir = versionsDir(bindings);   // null: they are only kept in memory
+    this.versions = new Versions(this.versionsDir === null ? memoryStore() : directoryStore(this.versionsDir));
     this.trial = null;
   }
 
@@ -183,7 +207,7 @@ export class Host {
         return { text: await open('llm').complete(req.messages, signal) };
       case 'compiler.compile': {
         const artifact = await open('compiler').compile(req.source, signal);
-        this.artifacts.set(artifact.hash, artifact);
+        this.versions.offer(artifact);
         return { artifact: artifact.hash };
       }
       case 'tui.draw':

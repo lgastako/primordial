@@ -3,10 +3,10 @@
 // binding names another with "command": ["path", "arg", ...].
 
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { makeArtifact } from './versions.mjs';
 
 export function createCompiler(binding) {
   const command = binding.command
@@ -21,8 +21,7 @@ export function createCompiler(binding) {
         const [exe, ...args] = command;
         await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm'],
           { cwd: dir, signal, timeout });
-        const bytes = await fs.readFile(path.join(dir, 'program.wasm'));
-        return { hash: createHash('sha256').update(bytes).digest('hex'), bytes, source };
+        return await makeArtifact(await fs.readFile(path.join(dir, 'program.wasm')), source);
       } finally {
         await fs.rm(dir, { recursive: true, force: true });
       }

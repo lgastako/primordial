@@ -107,8 +107,11 @@ with hosts, ports, URLs, credentials or file paths.
 
 7. **Self-modification demo** (done, v0): `/change <what>` in the chat bot has the model
    edit the bot's own source. See "The self-changing chat bot" below.
+8. **Changes that last** (done): versions of a program are kept in a content-addressed
+   store, and it starts from the latest. See "Keeping versions" below.
 
-After those: one CAS endpoint backed by IndexedDB, and running in the browser.
+Next: run program versions in a worker thread, so that the kernel can stop one that hangs
+(git-bug 58c6eae). After that: the browser, with the version store on IndexedDB.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -705,8 +708,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 `examples/swap.prim` is a complete small example.
 
-- `compileSource` (interface `compiler`) turns source into an `Artifact`, named by the
-  SHA-256 of its module, or a `CompileError`. The host runs `primordial build --program`
+- `compileSource` (interface `compiler`) turns source into an `Artifact`, named by a
+  SHA-256 that covers both the source and the module, or a `CompileError`. The host runs `primordial build --program`
   with the executable that started it, or the binding's `command`.
 - `selfSwap self artifact state` (interface `self`) starts the new version at `resume`, in a
   WASM instance and with grants of its own. The state is a `Wire`, copied exactly
@@ -731,6 +734,30 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - **Limits:** a new version that computes for ever can't be interrupted (it shares the
   host's thread), and effects performed during a trial are not undone.
 
+### Keeping versions (`host/versions.mjs`, `host/store.mjs`)
+
+- The `self` binding's `"versions": "DIR"` (relative to the bindings file) says where. Without
+  it they are kept in memory, so everything but restarting works the same.
+- **Blobs** (source, module, and a manifest with the hashes of both, which names the
+  artifact) are stored under their SHA-256, and checked when read. **The list of versions** is
+  numbered and append-only: going back adds the old artifact at the end again, so the
+  latest version is always the last entry and nothing is ever lost.
+- **A version is recorded when it confirms**, never during its trial.
+- **What `primordial run FILE` starts** (`Versions.choose`): the latest version, unless FILE
+  was edited since it was last recorded; then FILE is recorded and becomes the latest. If the
+  latest version has the same source as FILE, the freshly compiled one is used, so compiler
+  changes take effect. `--version N` and `--fresh` override this.
+- **A trial runs `resume`, but the next start runs `main`**, so a confirmed version can
+  still fail to start. The error then says how to get out with `--version` or `--fresh`.
+- Stored versions run as the modules they were compiled to, with their own prelude. **A change
+  to the host's side of the boundary (operations, `Wire`, module exports) can break stored
+  versions**; nothing detects that yet.
+- A store is four asynchronous operations (`getBlob`, `putBlob`, `entries`, `addEntry`) that
+  IndexedDB can also provide. Keep the rules in `versions.mjs`, not in a store.
+- In the language: `selfVersions` lists them, `selfSwap` takes their artifacts (with approval
+  and trial as usual), and `selfSwapNoted` adds a note for the list. Notes come from
+  the program, so the approval screen doesn't show them.
+
 ### The self-changing chat bot (`examples/chat.prim`)
 
 - The model gets a short guide to the language (`guide`) and the whole source, and replies
@@ -738,7 +765,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   can't delete a definition. Compile errors go back to the model, four attempts in all.
   **When the language changes, update `guide`.**
 - The new version stays on trial until the next message is sent, which is what makes
-  `/undo` and recovery from a crash work.
+  `/undo` and recovery from a crash work. `/versions` goes back further.
 - `gpt-oss` (20B) manages small changes in about 20 seconds; `qwen3-vl:4b-instruct` failed
   the simplest one tried. The bindings set Ollama's `num_ctx`, because its default
   context silently cuts off the source.
@@ -752,7 +779,7 @@ ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, w
 round trips), and the Haskell specs run whole programs under the headless host with
 the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). The headless
 terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
-faster and doesn't depend on timing), its `answers` are the keys for the approval screen, and the fake model `delayMs`, which is how the
+faster and doesn't depend on timing), its `answers` are the keys for the approval screen (used up across approvals), and the fake model `delayMs`, which is how the
 tests make a reply arrive after (or be cancelled before) some keystrokes. To see the real
 terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the

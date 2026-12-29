@@ -422,7 +422,7 @@ tuiNextEvent h = do
 tuiNextEventTask : Handle -> Eff (Task Event)
 tuiNextEventTask h = spawn "tui.nextEvent" (nextEventRequest h) decodeEvent
 
--- The compiler: source text to a compiled program, named by its hash.
+-- The compiler: source text to a compiled program, named by a hash of both.
 
 data Artifact = Artifact String
 
@@ -467,8 +467,12 @@ selfSource (Handle token) = do
 -- only ever returns an error. Handles don't survive a swap (resolve them
 -- again); tasks do, and should be handed over.
 selfSwap : Handle -> Artifact -> Wire -> Eff SwapError
-selfSwap (Handle token) (Artifact hash) state = do
-  r <- perform "self.swap" (WObj [("endpoint", WStr token), ("artifact", WStr hash), ("state", state)])
+selfSwap h artifact state = selfSwapNoted h "" artifact state
+
+-- The same, with a note on what is new, for the list of versions.
+selfSwapNoted : Handle -> String -> Artifact -> Wire -> Eff SwapError
+selfSwapNoted (Handle token) note (Artifact hash) state = do
+  r <- perform "self.swap" (WObj [("endpoint", WStr token), ("artifact", WStr hash), ("note", WStr note), ("state", state)])
   pure (SwapError (wireError r))
 
 -- Called by a new version: it works, so drop the old one for good.
@@ -482,6 +486,24 @@ selfDecline : Handle -> String -> Eff ()
 selfDecline (Handle token) reason = do
   _ <- perform "self.decline" (WObj [("endpoint", WStr token), ("reason", WStr reason)])
   pure ()
+
+-- A version of this program that was installed: its number, the time and the note.
+data Version = Version Int Artifact String String
+
+-- Every version there has been, the oldest first. Swapping to the artifact of
+-- one goes back to it.
+selfVersions : Handle -> Eff [Version]
+selfVersions (Handle token) = do
+  r <- perform "self.versions" (WObj [("endpoint", WStr token)])
+  pure (case wireField "versions" r of
+    Just (WList versions) -> mapMaybe decodeVersion versions
+    _ -> [])
+
+decodeVersion : Wire -> Maybe Version
+decodeVersion w = case (wireField "number" w, wireField "artifact" w, wireField "when" w, wireField "note" w) of
+  (Just (WInt number), Just (WStr hash), Just (WStr when), Just (WStr note)) ->
+    Just (Version number (Artifact hash) when note)
+  _ -> Nothing
 
 andThen : Maybe a -> (a -> Maybe b) -> Maybe b
 andThen Nothing _ = Nothing
