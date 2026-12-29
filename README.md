@@ -88,7 +88,7 @@ it. API keys and the rest of the bindings stay with the server. Changes the bot 
 itself are kept in the same place as with `run`, so each starts from the other's latest
 version. `--port` chooses another
 port than 8080. In a container, publish the port and add `--listen 0.0.0.0`; then open the
-address as `localhost` with the published port. Tested in Chromium and Firefox.
+address as `localhost` with the published port. Tested in Chromium and Firefox, and by hand in Safari.
 
 ### A program that changes itself
 

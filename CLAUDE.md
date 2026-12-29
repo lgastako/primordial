@@ -1101,4 +1101,4 @@ has to offer; `chromium.mjs` uses the DevTools protocol and `firefox.mjs` WebDri
 key events, clipboard and input method in both. `BrowserSpec.hs` runs them, or reports `PENDING` for a
 browser that isn't installed (`firefox-esr` in Debian). Tests that use the clipboard or an input method
 have to run one after the other. Every wait needs a deadline (`page.until`, `page.holds`), or a failure
-hangs the suite. Safari hasn't been tried.
+hangs the suite. Safari was only tried by hand (2026-12-29), without an input method.
