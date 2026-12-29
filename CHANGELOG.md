@@ -8,6 +8,8 @@ and this project adheres to the
 
 ## Unreleased
 
+- `splitOn`, `splitLines` and `concatStrings` no longer use the stack in proportion to the
+  length of the text, so long lines are safe on the small stacks that browsers have.
 - Programs run in a worker thread, so one that computes for ever can be stopped: on trial after
   `trialTimeoutMs` (in the `self` binding, 10 s by default), and otherwise with Ctrl-C.
   The 256 MB stack no longer depends on `ulimit` (tested on Linux only).

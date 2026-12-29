@@ -178,7 +178,7 @@ charToString : Char -> String
 charToString c = pack [c]
 
 concatStrings : [String] -> String
-concatStrings = foldr (<>) ""
+concatStrings = foldl (<>) ""
 
 intercalate : String -> [String] -> String
 intercalate _ [] = ""
@@ -197,16 +197,17 @@ digit d = primStrFromList [48 + d]
 splitLines : String -> [String]
 splitLines s = map pack (splitOn '\n' (unpack s))
 
+-- Collects each piece in reverse instead of recursing for every character, so
+-- that a long piece doesn't need a deep stack.
 splitOn : Char -> [Char] -> [[Char]]
-splitOn sep cs = case cs of
-  [] -> [[]]
-  c :: rest ->
-    let tailParts = splitOn sep rest
-    in if c == sep
-         then [] :: tailParts
-         else case tailParts of
-           [] -> [[c]]
-           p :: ps -> (c :: p) :: ps
+splitOn sep cs = splitOnAcc sep [] cs
+
+splitOnAcc : Char -> [Char] -> [Char] -> [[Char]]
+splitOnAcc _ piece [] = [reverse piece]
+splitOnAcc sep piece (c :: rest) =
+  if c == sep
+    then reverse piece :: splitOnAcc sep [] rest
+    else splitOnAcc sep (c :: piece) rest
 
 -- Effects. A program is pure; an Eff value describes what it wants done. The
 -- host performs each request and resumes the program with the response.

@@ -19,6 +19,7 @@ import Test.Hspec ( Spec
 import qualified Data.Text as T
 
 import Primordial.Run ( runMain
+                      , runMainInStack
                       , runProgram
                       )
 
@@ -137,5 +138,22 @@ spec_laziness_stack = describe "the stack" $ do
   it "has room for deep recursion that isn't in tail position" $
     [ "total : [Int] -> Int", "total [] = 0", "total (x :: xs) = x + total xs"
     , "main : Int", "main = total (replicate 100000 1)" ] `evalsTo` "100000"
+  describe "is hardly used by the prelude's string functions, so they work with a browser's 1 MB" $ do
+    it "is overflowed by recursion that is as deep as these strings are long" $
+      runMainInStack 1 (T.unlines
+        [ "total : [Int] -> Int", "total [] = 0", "total (x :: xs) = x + total xs"
+        , "main : Int", "main = total (replicate 100000 1)" ])
+        >>= (`shouldSatisfy` either (T.isInfixOf "stack overflow") (const False))
+    for_ [ ("unpack and stringLength", "stringLength long", "100000")
+         , ("pack", "primStrLen (pack (replicate 100000 '\\u{1F600}'))", "400000")
+         , ("splitLines, one long line", "map stringLength (splitLines (long <> \"\\n\" <> long))", "[1,100000,[1,100000,[0]]]")
+         , ("splitLines, many lines", "length (splitLines (pack (replicate 100000 '\\n')))", "100001")
+         , ("concatStrings", "stringLength (concatStrings (replicate 20000 \"a\"))", "20000")
+         , ("intercalate", "stringLength (intercalate \",\" (replicate 20000 \"a\"))", "39999")
+         ] $ \(name, body, expected) ->
+      it (T.unpack name) $
+        runMainInStack 1 (T.unlines
+          [ "long : String", "long = pack (replicate 100000 'a')", "main = " <> body ])
+          >>= (`shouldBe` Right expected)
   it "says so when recursion is too deep" $
     [ "f : Int -> Int", "f n = 1 + f (n + 1)", "main : Int", "main = f 0" ] `failsWith` "stack overflow"

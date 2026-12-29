@@ -4,6 +4,7 @@
 -- | Compile a program and run it under Node, for tests of the generated code.
 module Primordial.Run
   ( runMain
+  , runMainInStack
   , runProgram
   , runProgramWith
   , runNode
@@ -54,7 +55,15 @@ runNode script args = do
 -- | Compile a program and show the value of its @main@ (integers, strings
 -- and @[tag, fields...]@ for constructors).
 runMain :: Text -> IO (Either Text Text)
-runMain src = join . first identity <$> withWasm compileModule src (\p -> runNode "host/show.mjs" [p])
+runMain = runMainWith []
+
+-- | The same, with a stack of this many megabytes.
+runMainInStack :: Int -> Text -> IO (Either Text Text)
+runMainInStack mb = runMainWith [show mb]
+
+runMainWith :: [[Char]] -> Text -> IO (Either Text Text)
+runMainWith args src =
+  join . first identity <$> withWasm compileModule src (\p -> runNode "host/show.mjs" (p : args))
 
 -- | Compile a program and run it under the host with the given bindings
 -- (JSON), returning what it printed.

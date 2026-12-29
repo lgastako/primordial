@@ -11,8 +11,8 @@ const STACK_MB = 256;
 
 export class Program {
   // Load a compiled module; nothing of it is run yet.
-  static async load(bytes) {
-    const program = new Program(bytes);
+  static async load(bytes, stackMb = STACK_MB) {
+    const program = new Program(bytes, stackMb);
     try {
       program.canResume = (await program.answer()).canResume;
     } catch (e) {
@@ -22,11 +22,11 @@ export class Program {
     return program;
   }
 
-  constructor(bytes) {
+  constructor(bytes, stackMb) {
     this.waiting = null;
     this.ended = null;   // why it can't go on, once it can't
     this.worker = new Worker(new URL('./worker.mjs', import.meta.url),
-      { workerData: { bytes }, resourceLimits: { stackSizeMb: STACK_MB } });
+      { workerData: { bytes }, resourceLimits: { stackSizeMb: stackMb } });
     this.worker.on('message', (m) => {
       if (m.failed !== undefined) this.settle('reject', new Error(m.failed));
       else this.settle('resolve', m);
