@@ -527,8 +527,9 @@ files, and `examples/chat.prim` is the chat bot.
   share one `m`, which comes from the expected type if there is one, so that a statement that doesn't fit is reported by
   itself. `Elaborate` then makes applications of the prelude's `>>=` of it (`desugarDo`), so later passes never see it.
   A refutable pattern in a bind becomes a non-exhaustive lambda, so the exhaustiveness check rejects it; it knows such a
-  lambda by its span, which is that of the pattern (`isBindLambda`), and says that it was a `<-`. A statement may
-  throw away a result that isn't `()`.
+  lambda by its span, which is that of the pattern (`isBindLambda`), and says that it was a `<-`.
+  **Only the last statement can have a result other than `()`** (`nothingLost`), so a forgotten `Result` is an error.
+  Dropping one is written `_ <- e`, also where its type is a variable: `each : Monad m => [a] -> (a -> m b) -> m ()` needs it.
 
 ### Modules
 

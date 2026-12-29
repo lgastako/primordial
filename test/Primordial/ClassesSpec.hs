@@ -184,7 +184,7 @@ spec_classes = do
         , "instance Applicative (State s) where", "  mf <*> m = mf >>= \\f -> map f m"
         , "instance Monad (State s) where", "  m >>= f = State (\\s -> case run m s of", "    (a, t) -> run (f a) t)"
         , "next = State (\\n -> (n, n + 1))"
-        , "main = show (run (do", "  a <- next", "  next", "  b <- next", "  pure [a, b]) 5)" ] `gives` "([5, 7], 8)"
+        , "main = show (run (do", "  a <- next", "  _ <- next", "  b <- next", "  pure [a, b]) 5)" ] `gives` "([5, 7], 8)"
     it "is just its expression if there is nothing to sequence" $
       [ "main = do", "  let x = 1", "  show x" ] `gives` "1"
     it "always means the prelude's >>=" $
@@ -198,6 +198,21 @@ spec_classes = do
       [ "f : Handle Console -> Bool -> Eff {} ()", "f out b = case b of", "  True -> pure ()", "  False -> do", "    consolePrint out \"a\"", "    pure ()" ]
         `rejected` "t:5:5: error:\n  the effect Console is not allowed here"
       [ "f : Maybe Int -> Result String Int -> Maybe Int", "f m r = do", "  x <- m", "  y <- r", "  pure (x + y)" ] `rejected` "t:4:8: error:\n  type mismatch"
+    it "doesn't throw away a result without saying so" $ do
+      let dropping first' = [ "f : Handle Llm -> Eff {Llm} ()", "f h = do", "  " <> first' <> "llmComplete h []", "  pure ()", "main = \"\"" ]
+      dropping "" `rejected` "t:3:3: error:\n  this statement throws away its result, of the type Result LlmError String\n  (write '_ <- ' in front"
+      dropping "_ <- " `gives` ""
+      [ "f = do", "  [1, 2]", "  [()]", "main = show f" ] `rejected` "of the type Int"
+      [ "f = do", "  [(), ()]", "  [3]", "main = show f" ] `gives` "[3, 3]"
+    it "takes a result of any type for one that can't be thrown away" $ do
+      let each first' = [ "each : Monad m => [a] -> (a -> m b) -> m ()", "each [] _ = pure ()", "each (x :: xs) g = do", "  " <> first' <> "g x", "  each xs g"
+                        , "main = show (each [1, 2] Just)" ]
+      each "" `rejected` "t:4:3: error:\n  this statement throws away its result, of the type b"
+      each "_ <- " `gives` "Just ()"
+    it "takes the result of a statement to be () if nothing else says what it is" $ do
+      [ "f = do", "  Nothing", "  Just 1", "main = show f" ] `gives` "Nothing"
+      [ "f : Int -> Result String Int", "f n = do", "  if n < 0 then Err \"negative\" else pure ()", "  pure n", "main = show (f 1, f (0 - 1))" ]
+        `gives` "(Ok 1, Err \"negative\")"
     it "needs patterns that always match" $
       [ "f = do", "  Just x <- Just (Just 1)", "  Just x", "main = show f" ] `rejected` "t:2:3: error:\n  non-exhaustive patterns in a '<-' of a do block: not matched: Nothing"
 

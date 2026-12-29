@@ -592,7 +592,8 @@ inferFor expected = \case
 
 -- | The type of a @do@ block. All of its statements are in the same monad, @m@, which has the
 -- effects of all of them. If the type that the block should have is known, so is @m@, and
--- a statement that doesn't fit is reported by itself.
+-- a statement that doesn't fit is reported by itself. Only the last statement and those with a
+-- @<-@ can have a result other than @()@.
 inferDo :: Maybe Ty -> Span -> [Stmt] -> Infer Ty
 inferDo expected sp stmts
   | null [ () | SBind{} <- stmts ], length [ () | SExpr{} <- stmts ] == 1 = do
@@ -614,17 +615,29 @@ inferDo expected sp stmts
   where
     go m = \case
       [SExpr _ e]        -> statement m e (Just expected)
-      SExpr _ e : rest   -> statement m e Nothing >> go m rest
+      SExpr _ e : rest   -> do
+        a <- statement m e Nothing >>= resultOf
+        nothingLost (exprSpan e) a
+        go m rest
       SBind _ p e : rest -> do
-        t <- statement m e Nothing
-        a <- zonk t >>= \case
-          TyApp _ a -> pure a
-          _         -> freshMeta
+        a <- statement m e Nothing >>= resultOf
         (tp, binds) <- inferPat p
         unify (patSpan p) a tp
         local (extendValues (monoBinds binds)) (go m rest)
       SLet _ ds : rest   -> inferBlock ds >>= \schemes -> local (extendValues schemes) (go m rest)
       []                 -> freshMeta
+    resultOf = zonk >=> \case
+      TyApp _ a -> pure a
+      _         -> freshMeta
+    -- A result that nobody looks at may be an error, so dropping one has to be written down.
+    nothingLost s a
+      | a == unit = pass
+      | otherwise = case a of
+          TyMeta _ -> unify s unit a
+          _        -> throwError . TypeError s $
+            "this statement throws away its result, of the type " <> T.concat (renderTys [a])
+              <> "\n(write '_ <- ' in front of it if you don't need that)"
+    unit = tyTuple []
     statement m e hint = do
       want' <- TyApp m <$> freshMeta
       te    <- inferFor (join hint <|> Just want') e >>= openFor want'
