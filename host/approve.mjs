@@ -56,14 +56,20 @@ export async function approve(tui, before, after) {
   }
 }
 
-// The change as text: a line diff with some context, and anything invisible or
+// The change as text: a line diff with some context, which includes the header of
+// the module that each change is in (the compiler makes sure that headers start at the
+// left margin), and anything invisible or
 // able to reorder text spelled out. So are accents after the third on one character,
 // because they take no room and a terminal may not show them.
 export function describeChange(before, after) {
   const lines = diffLines((before ?? '').split('\n'), after.split('\n'));
   const near = lines.map(() => false);
-  lines.forEach(([mark], i) => {
-    if (mark !== ' ') for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 2); j++) near[j] = true;
+  let header = -1;
+  lines.forEach(([mark, text], i) => {
+    if (mark !== '-' && /^module\s/.test(text)) header = i;
+    if (mark === ' ') return;
+    if (header >= 0) near[header] = true;
+    for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 2); j++) near[j] = true;
   });
   const out = [];
   lines.forEach(([mark, text], i) => {

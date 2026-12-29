@@ -16,6 +16,17 @@ test('shows what changes, with context, and installs on Ctrl-Y', async () => {
   assert.deepEqual(tui.frames[0].slice(1, 7), ['  a', '  b', '- c', '+ C', '  d', '  e']);
 });
 
+test('shows the header of the module that a change is in', () => {
+  const lines = (x, y) => ['f = 1', 'g', 'h', 'module A (a) where', 'a = 1', 'b', 'c', 'd', `e = ${x}`, 'x', 'y', 'z', 'module B () where', 'q', 'r', 's', y].join('\n');
+  assert.deepEqual(describeChange(lines(1, 't'), lines(2, 't')),
+    ['  module A (a) where', '  ...', '  c', '  d', '- e = 1', '+ e = 2', '  x', '  y', '  ...']);
+  assert.deepEqual(describeChange(lines(1, 't'), lines(1, 'u')), ['  module B () where', '  ...', '  r', '  s', '- t', '+ u']);
+  assert.deepEqual(describeChange('f = 1\n\n\n\n', 'f = 2\n\n\n\n').slice(0, 2), ['- f = 1', '+ f = 2']);
+  // the new header, not the one that it takes the place of
+  assert.deepEqual(describeChange('module A () where\na\nb\nc\nd', 'module B () where\na\nb\nc\nD'),
+    ['- module A () where', '+ module B () where', '  a', '  b', '  c', '- d', '+ D']);
+});
+
 test('refuses on Escape, and when nobody answers', async () => {
   assert.equal(await approve(terminal(['Escape', 'Ctrl-Y']), 'a', 'b'), false);
   assert.equal(await approve(terminal([]), 'a', 'b'), false);
