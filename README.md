@@ -18,6 +18,8 @@ Ollama, and changing that file (to an OpenAI-compatible service or Anthropic, or
 a scripted fake) changes the model without recompiling anything. It needs Node 22
 or later (24 is what the tests use).
 
-Set `model` in the bindings to one you have pulled (`ollama list`). From a sandbox,
-point `baseUrl` at `http://host.docker.internal:11434`; Node needs
-`NODE_USE_ENV_PROXY=1` there to honour the sandbox proxy (already set in it).
+Set `model` in the bindings to one you have pulled (`ollama list`). If you run the
+program in a container instead of on the machine that runs Ollama, point `baseUrl`
+at `http://host.docker.internal:11434`, because `localhost` there is the container.
+If the container reaches the network through a proxy, Node needs
+`NODE_USE_ENV_PROXY=1` to honour it.
