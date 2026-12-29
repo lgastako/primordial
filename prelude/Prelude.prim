@@ -828,7 +828,10 @@ data Event
 
 encodeWidget : Widget -> Wire
 encodeWidget (Lines ls) = WObj [("type", WStr "lines"), ("lines", WList (map WStr ls))]
-encodeWidget (StyledLines ls) = WObj [("type", WStr "lines"), ("lines", WList (map encodeLine ls))]
+-- To the host these are lines, too. A handler is told that they were styled, or it would see
+-- Lines whenever none of them is dim.
+encodeWidget (StyledLines ls) =
+  WObj [("type", WStr "lines"), ("lines", WList (map encodeLine ls)), ("styled", WBool True)]
 encodeWidget (Input prompt text) =
   WObj [("type", WStr "input"), ("prompt", WStr prompt), ("text", WStr text)]
 encodeWidget Rule = WObj [("type", WStr "rule")]
@@ -850,8 +853,9 @@ decodeWidget w = case wireField "type" w of
     mapOk Column (decodeWith (objectCodec (oneField "children" (listCodec (Codec encodeWidget decodeWidget)))) w)
   _ -> Err "expected a widget"
   where
-    -- Lines and StyledLines are the same to the host.
-    lines ls = if all (\(style, _) -> style == Plain) ls then Lines (map (\(_, text) -> text) ls) else StyledLines ls
+    lines ls = case wireField "styled" w of
+      Just (WBool True) -> StyledLines ls
+      _ -> Lines (map (\(_, text) -> text) ls)
 
 decodeLine : Wire -> Result String (Style, String)
 decodeLine w = case (w, wireField "text" w, wireField "style" w) of

@@ -202,7 +202,7 @@ spec_operations = describe "typed operations" $ do
       , "  , keeps selfVersionsOp [h] [[], [Version 1 (Artifact \"a\") \"w\" \"n\", Version 2 (Artifact \"b\") \"\" \"\"]]"
       , "  , keeps narrowOp [(Resolver \"r\", \"p\")] [Resolver \"s\"], keeps resolveOp [(Resolver \"r\", (llm, \"n\"))] [h] ]"
       , "messages = [Message System \"a\", Message User \"b\", Message Assistant \"c\"]"
-      , "widget = Column [Lines [\"a\", \"b\"], StyledLines [(Plain, \"p\"), (Dim, \"d\")], Input \">\" \"t\", Rule, Status \"s\"]"
+      , "widget = Column [Lines [\"a\", \"b\"], StyledLines [(Plain, \"p\"), (Dim, \"d\")], StyledLines [(Plain, \"p\")], StyledLines [], Input \">\" \"t\", Rule, Status \"s\"]"
       , "h : Handle i"
       , "h = Handle \"h\""
       , "-- The name of an operation that changes a value, or nothing."

@@ -8,6 +8,7 @@ and this project adheres to the
 
 ## Unreleased
 
+- **Fixed:** a handler for `tuiDrawOp` saw `StyledLines` as `Lines` if none of the lines was dim.
 - Stored versions of a program that were compiled for another version of the host are noticed, and compiled
   again from their source before they run. **Changed:** if the source no longer compiles, the version is
   refused with the reason. That includes all versions from before this change, even if they still ran.
