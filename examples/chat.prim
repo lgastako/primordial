@@ -71,6 +71,7 @@ onKey (Chat tui llm history input status keys pending) key
   | key == "Ctrl-D" = stop (Chat tui llm history input status keys pending)
   | key == "Escape" = cancelReply tui llm history input keys pending
   | key == "Enter" = enter tui llm history input status keys pending
+  | key == "Ctrl-U" = loop (Chat tui llm history "" status keys pending)
   | key == "Backspace" = loop (Chat tui llm history (dropLast input) status keys pending)
   | stringLength key == 1 = loop (Chat tui llm history (input <> key) status keys pending)
   | otherwise = loop (Chat tui llm history input status keys pending)

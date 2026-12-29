@@ -194,6 +194,12 @@ spec_chat = describe "the chat bot" $ do
       "[ \"Enter\", {\"text\": \"abc\"}, \"Backspace\", \"Left\", \"Enter\", {\"wait\": 30}, \"Ctrl-D\" ]" fakeModel
     r `shouldSatisfy` either (const False) (T.isInfixOf "you: ab\n")
     r `shouldSatisfy` either (const False) (not . T.isInfixOf "you: abc")
+  it "clears the input line on Ctrl-U" $ do
+    src <- chatSource
+    r <- runProgram src $ chatBindings
+      "[ {\"text\": \"oops\"}, \"Ctrl-U\", {\"text\": \"ok\"}, \"Ctrl-D\" ]" fakeModel
+    r `shouldSatisfy` either (const False) (T.isInfixOf "> ok")
+    r `shouldSatisfy` either (const False) (not . T.isInfixOf "oops")
   it "shows a failing model as an error and carries on" $ do
     src <- chatSource
     r <- runProgram src $ chatBindings
