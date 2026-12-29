@@ -5,10 +5,11 @@
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { firstMatch, launch } from './chromium.mjs';
 
 const { CHROMIUM, PRIMORDIAL } = process.env;
@@ -26,20 +27,32 @@ const chatBindings = (replies, more = {}) => ({
   Compiler: { interface: 'compiler' },
 });
 
-// Serve a program and open it.
-async function open(t, source, bindings, size) {
+// A directory with a program and bindings for it.
+function setUp(t, source, bindings) {
   const dir = mkdtempSync(join(tmpdir(), 'prim-browser-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'p.prim'), source);
   writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
-  const child = spawn(PRIMORDIAL, ['serve', join(dir, 'p.prim'), '--bindings', join(dir, 'b.json'), '--port', '0'],
-    { stdio: ['ignore', 'pipe', 'inherit'] });
+  return dir;
+}
+
+const command = (dir, name, ...args) => [name, join(dir, 'p.prim'), '--bindings', join(dir, 'b.json'), ...args];
+
+// Serve what is in the directory: { address, stop }.
+async function serve(t, dir, ...args) {
+  const child = spawn(PRIMORDIAL, command(dir, 'serve', '--port', '0', ...args), { stdio: ['ignore', 'pipe', 'inherit'] });
   const ended = new Promise((resolve) => { child.on('exit', resolve); });
-  t.after(async () => {
+  const stop = () => {
     child.kill('SIGINT');
-    await ended;
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return browser.open(await firstMatch(child, child.stdout, /Open (\S+)/), size);
+    return ended;
+  };
+  t.after(stop);
+  return { address: await firstMatch(child, child.stdout, /Open (\S+)/), stop };
+}
+
+// Serve a program and open it.
+async function open(t, source, bindings, size) {
+  return browser.open((await serve(t, setUp(t, source, bindings))).address, size);
 }
 
 describe('in Chromium', { concurrency: true }, () => {
@@ -63,6 +76,41 @@ test('the chat bot talks, changes itself after approval, and undoes it', async (
   await page.until('not changed: the change was refused');
   await page.key('Ctrl-C');
   await page.until('The program has ended');
+});
+
+test('versions are shared with `primordial run`, and last', async (t) => {
+  const bindings = chatBindings([relabel]);
+  bindings.Self.versions = 'kept';
+  const dir = setUp(t, chat, bindings);
+  const first = await serve(t, dir);
+  const page = await browser.open(first.address);
+  await page.until('Enter sends');
+  await page.type('/change my label');
+  await page.key('Enter');
+  await page.until('Ctrl-Y install');
+  await page.key('Ctrl-Y');
+  await page.until('I have changed');
+  await page.say('hello', 'me: hello');   // this confirms it
+  await page.goTo(first.address);
+  await page.until('Enter sends');
+  await page.say('again', 'me: again');
+  await first.stop();
+
+  // Under Node it starts from the same version.
+  const Terminal = { interface: 'tui', implementation: 'headless', width: 80, script: [{ text: 'hi' }, 'Enter', 'Ctrl-C'] };
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ ...bindings, Terminal }));
+  const { stdout } = await promisify(execFile)(PRIMORDIAL, command(dir, 'run'));
+  assert.match(stdout, /me: hi/);
+
+  // Going back is asked for once, and is still so after a reload.
+  const second = await serve(t, dir, '--version', '1');
+  const back = await browser.open(second.address);
+  for (let i = 0; i < 2; i++) {
+    await back.until('Enter sends');
+    await back.say('hello', 'you: hello');
+    await back.goTo(second.address);
+  }
+  assert.equal(readdirSync(join(dir, 'kept', 'versions')).length, 3);
 });
 
 test('typing, pasting, input methods and a new window size', async (t) => {

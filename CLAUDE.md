@@ -114,8 +114,8 @@ with hosts, ports, URLs, credentials or file paths.
 10. **Programs run in a web page** (done, v0), served by `primordial serve`. See "In a
    browser" below.
 
-Next: the page shares the version store with `primordial run`, through the server (git-bug
-b80f3f9). IndexedDB waits until there is no server.
+What comes next is not decided. Keeping versions in IndexedDB waits until the page has to work
+without a server.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -798,11 +798,12 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ### In a browser (`host/server.mjs`, `host/browser/`)
 
 - **The kernel, grants, approval screen and version rules run in the page**, and the program in a
-  web worker (`browser/worker.mjs`). The server compiles, talks to language models and serves
-  the files; `browser/remote.mjs` is the page's side of that. The page is told the names and
+  web worker (`browser/worker.mjs`). The server compiles, talks to language models, keeps the
+  versions and serves the files; `browser/remote.mjs` is the page's side of that. The page is told the names and
   interfaces of the bindings but not what is behind them (`publicBinding`), so keep it that way
   when bindings get new fields.
-- **Whoever can use the server can use the models and the compiler.** So every path starts with a
+- **Whoever can use the server can use the models and the compiler, and install versions** that
+  `primordial run` starts later without asking. So every path starts with a
   random token, `Host` must be localhost (against DNS rebinding), and POST requests, which are
   the ones that do something, need the page's own `Origin`.
 - `--listen 0.0.0.0` is for a container with a published port. The page still has to be opened as
@@ -813,7 +814,12 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - Events of both terminals go through `tui/events.mjs`, so Ctrl-C and `takeOver` work the same.
   Text arrives from a hidden textarea (for input methods); `browser/keys.mjs` names other keys.
 - A `tui` binding is the page's terminal, whatever its `implementation`. There is one per page.
-- Reloading the page starts the program again, from the source `serve` was started with.
+- **Versions are shared with `primordial run`:** the page uses the server's directory store
+  through four relayed operations. The server checks that hashes and numbers are what they
+  should be, because they become names of files.
+- Reloading the page starts the program again, by the usual rules (`Versions.choose`). An edit to
+  FILE is only seen when `serve` is started again. `--version` and `--fresh` are applied once,
+  when the server starts.
 
 ### Testing the host
 

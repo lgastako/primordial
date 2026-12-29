@@ -39,7 +39,9 @@ primordial serve examples/chat.prim --bindings examples/bindings.json
 
 prints an address; open it, and the chat bot runs in the page instead of the terminal. The
 address holds a random token, and whoever has it can use the program and the models behind
-it. API keys and the rest of the bindings stay with the server. `--port` chooses another
+it. API keys and the rest of the bindings stay with the server. Changes the bot makes to
+itself are kept in the same place as with `run`, so each starts from the other's latest
+version. `--port` chooses another
 port than 8080. In a container, publish the port and add `--listen 0.0.0.0`; then open the
 address as `localhost` with the published port. Tested in Chromium only.
 

@@ -1,8 +1,7 @@
 // The host's platform in a browser (node.mjs is the one for Node): programs run
 // in web workers, the terminal and the console are parts of the page, and
-// compiling and language models are relayed to the server.
+// compiling, language models and the store of versions are relayed to the server.
 
-import { memoryStore } from '../store.mjs';
 import { makeArtifact } from '../versions.mjs';
 import { browserConsole } from './console.mjs';
 import { browserTerminal } from './terminal.mjs';
@@ -34,7 +33,7 @@ export function browserPlatform({ server, screen, log, quit }) {
       },
       console: () => browserConsole(screen),
     },
-    openStore: () => memoryStore(),
+    openStore: () => server.store,
     startThread,
     log,
   };

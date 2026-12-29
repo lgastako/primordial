@@ -73,7 +73,7 @@ data Cmd
   | Run FilePath FilePath StartFrom
   | Docs
   | Parse FilePath DumpAst
-  | Serve FilePath FilePath Port Address
+  | Serve FilePath FilePath Port Address StartFrom
   | Show
   deriving (Show)
 
@@ -171,6 +171,7 @@ serveP = Serve
   <*> bindingsP
   <*> portP
   <*> addressP
+  <*> startFromP
 
 showP :: Parser Cmd
 showP = pure Show
@@ -215,8 +216,8 @@ run = \case
     if dumpAst
       then putText (show m)
       else putStr (renderModule m)
-  Serve file bindings port address ->
-    runHost "serve.mjs" file bindings ["--port", show port, "--listen", address]
+  Serve file bindings port address start ->
+    runHost "serve.mjs" file bindings (["--port", show port, "--listen", address] <> startArgs start)
   Show -> putText "Showing the application"
 
 -- | Read and parse a source file, or exit with the error.

@@ -2,10 +2,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { remote } from '../browser/remote.mjs';
 import { nodeHost } from '../node.mjs';
 import { createPageServer, listen } from '../server.mjs';
+import { Versions, makeArtifact } from '../versions.mjs';
 
 const program = { name: 'p.prim', source: 'main = 0', module: new Uint8Array([0, 97, 115, 109]) };
 const bindings = {
@@ -90,7 +94,7 @@ test('the page learns what the endpoints are, but not what is behind them', asyn
       Real: { interface: 'llm' },
       Odd: { interface: 'llm', error: 'unknown llm provider nonesuch' },
       Compiler: { interface: 'compiler' },
-      Self: { interface: 'self', approve: 'Terminal' },
+      Self: { interface: 'self', approve: 'Terminal', versions: 'the server' },
       Terminal: { interface: 'tui' },
     },
   });
@@ -127,6 +131,48 @@ test('relays requests, failures and cancelling', async (t) => {
     assert.rejects(api.value('complete', { endpoint: 'Slow', messages }, abort.signal), /cancelled/);
   });
   if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve); });
+});
+
+test('the page keeps versions in the directory of the server', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'prim-relay-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const kept = { Self: { interface: 'self', approve: false, versions: join(dir, 'v') } };
+  const s = await serving(t, nodeHost(kept));
+  const { api, restore } = pageOf(s);
+  t.after(restore);
+  const page = new Versions(api.store);
+  assert.deepEqual(await page.list(), []);
+  // Larger than what fits in one call, and with every byte in it.
+  const a = await makeArtifact(Uint8Array.from({ length: 100000 }, (_, i) => i % 256), 'a \u00e9');
+  assert.equal(await page.record(a, 'change', 'a note'), 1);
+
+  // What another host finds there, and the other way round.
+  const other = new Versions(nodeHost(kept).versions.store);
+  assert.deepEqual((await other.load(a.hash)).bytes.length, 100000);
+  assert.equal(await other.record(await makeArtifact(new Uint8Array([1]), null), 'change'), 2);
+  assert.deepEqual((await page.list()).map((v) => [v.number, v.note]), [[1, 'a note'], [2, '']]);
+  const again = await new Versions(api.store).load(a.hash);
+  assert.deepEqual([...again.bytes], [...a.bytes]);
+  assert.equal(again.source, 'a \u00e9');
+  assert.equal(await api.store.addEntry(2, { artifact: a.hash }), false);
+  assert.equal(await api.store.getBlob('0'.repeat(64)), null);
+
+  // Only hashes and numbers become names of files, and blobs are what they say.
+  await assert.rejects(api.store.getBlob('../versions/1.json'), /not a hash/);
+  await assert.rejects(api.store.putBlob('../../x', new Uint8Array([1])), /not a hash/);
+  await assert.rejects(api.store.putBlob(a.hash, new Uint8Array([1])), /does not have that hash/);
+  for (const number of ['../1', 0, 1.5, null]) {
+    await assert.rejects(api.store.addEntry(number, { artifact: a.hash }), /not the number/);
+  }
+  await assert.rejects(api.store.addEntry(3, {}), /not a hash/);
+  assert.equal(existsSync(join(dir, 'x')), false);
+});
+
+test('a server that keeps no versions refuses to', async (t) => {
+  const s = await serving(t, nodeHost({ Self: { interface: 'self', approve: false } }));
+  const { api, restore } = pageOf(s);
+  t.after(restore);
+  await assert.rejects(api.store.entries(), /no versions are kept/);
 });
 
 test('a server that is gone is reported as such', async (t) => {

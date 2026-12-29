@@ -1,11 +1,13 @@
 // The server behind `primordial serve` (serve.mjs starts it).
 //
 // The page runs the kernel and the program (browser/page.mjs). What a page can't
-// do is done here, for the endpoints the bindings describe: compiling, and
-// talking to language models. The page gets the names and interfaces of
-// the bindings but not what is behind them, so keys and addresses stay here.
+// do is done here, for the endpoints the bindings describe: compiling, talking to
+// language models, and keeping versions of the program in a directory. The page
+// gets the names and interfaces of the bindings but not what is behind them, so
+// keys and addresses stay here.
 //
-// Whoever can reach this server could use the models and the compiler, so
+// Whoever can reach this server could use the models and the compiler, and
+// install versions that `primordial run` starts later without asking, so
 //   - every path starts with a random token, which only the printed address has;
 //   - the Host header must name this machine, so that another web site can't get
 //     in by pointing a domain name of its own here;
@@ -49,7 +51,13 @@ function publicBinding(host, name, binding) {
   const { interface: iface } = binding;
   switch (iface) {
     case 'self':
-      return { interface: iface, approve: binding.approve, trialTimeoutMs: binding.trialTimeoutMs };
+      return {
+        interface: iface,
+        approve: binding.approve,
+        trialTimeoutMs: binding.trialTimeoutMs,
+        // Where they are is not the page's business, only that they are kept.
+        versions: binding.versions === undefined ? undefined : 'the server',
+      };
     case 'llm':
     case 'compiler':
       try {
@@ -66,6 +74,10 @@ function publicBinding(host, name, binding) {
 // What the page can ask for: each takes the request and a signal that is aborted
 // when the page has given up, and returns bytes or a value to send as JSON.
 function operations(host, { name, source, module }) {
+  const store = () => {
+    if (host.versionsDir === null) throw new Error('no versions are kept here');
+    return host.versions.store;
+  };
   return {
     start: () => ({
       name,
@@ -77,7 +89,33 @@ function operations(host, { name, source, module }) {
     complete: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').complete(messages, signal),
     compile: async ({ endpoint, source: text }, signal) =>
       (await host.endpoint(endpoint, 'compiler').compile(text, signal)).bytes,
+
+    // The store of versions (store.mjs), for browser/remote.mjs. Names of files
+    // are made from hashes and numbers, so nothing else is accepted as one.
+    getBlob: async ({ hash }) => {
+      const bytes = await store().getBlob(checkHash(hash));
+      return bytes === null ? { missing: true } : bytes;
+    },
+    putBlob: async ({ hash, base64 }) => {
+      const bytes = Buffer.from(base64, 'base64');
+      if (createHash('sha256').update(bytes).digest('hex') !== checkHash(hash)) {
+        throw new Error('the blob does not have that hash');
+      }
+      await store().putBlob(hash, bytes);
+      return {};
+    },
+    entries: () => store().entries(),
+    addEntry: async ({ number, entry }) => {
+      if (!Number.isSafeInteger(number) || number < 1) throw new Error('not the number of a version');
+      checkHash(entry?.artifact);
+      return store().addEntry(number, entry);
+    },
   };
+}
+
+function checkHash(hash) {
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('not a hash');
+  return hash;
 }
 
 // A server for a program { name, source, module }. It isn't listening yet.

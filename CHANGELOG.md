@@ -10,7 +10,8 @@ and this project adheres to the
 
 - `primordial serve FILE --bindings B.json` serves a program to a browser, where it runs in a
   web worker with a terminal or console drawn by the page. Compiling and language models are
-  relayed to the server, so keys stay there.
+  relayed to the server, so keys stay there. Versions are shared with `primordial run`, and
+  `--version N` and `--fresh` work the same.
 - Interrupting `primordial` no longer leaves its Node process running.
 - `splitOn`, `splitLines` and `concatStrings` no longer use the stack in proportion to the
   length of the text, so long lines are safe on the small stacks that browsers have.

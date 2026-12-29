@@ -24,9 +24,33 @@ export function remote(base, ended) {
     } catch { /* it refused the request, in plain text */ }
     throw new Error(error);
   };
+  const bytesOf = async (res) => new Uint8Array(await res.arrayBuffer());
+  const value = async (operation, request = {}, signal = undefined) =>
+    (await post(operation, request, signal)).json();
   return {
-    value: async (operation, request = {}, signal = undefined) => (await post(operation, request, signal)).json(),
-    bytes: async (operation, request = {}, signal = undefined) =>
-      new Uint8Array(await (await post(operation, request, signal)).arrayBuffer()),
+    value,
+    bytes: async (operation, request = {}, signal = undefined) => bytesOf(await post(operation, request, signal)),
+
+    // The store (store.mjs) that the server keeps versions of the program in.
+    store: {
+      async getBlob(hash) {
+        const res = await post('getBlob', { hash });
+        return res.headers.get('content-type') === 'application/octet-stream' ? bytesOf(res) : null;
+      },
+      async putBlob(hash, bytes) {
+        await value('putBlob', { hash, base64: toBase64(bytes) });
+      },
+      entries: () => value('entries'),
+      addEntry: (number, entry) => value('addEntry', { number, entry }),
+    },
   };
+}
+
+function toBase64(bytes) {
+  let binary = '';
+  // In parts, because there is a limit to the number of arguments.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
