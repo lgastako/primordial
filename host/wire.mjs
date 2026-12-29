@@ -64,6 +64,13 @@ export function objectFields(rt, v) {
     .map((pair) => [rt.str(rt.field(pair, 0)), rt.field(pair, 1)]));
 }
 
+// A WObj with one more field in front, whose value is a Wire already.
+export function withField(rt, v, name, value) {
+  if (rt.tag(v) !== W_OBJ) throw new Error('not a Wire object');
+  const pair = rt.mkCon(0, [rt.mkStr(name), value]);
+  return rt.mkCon(W_OBJ, [rt.mkCon(1, [pair, rt.field(v, 0)])]);
+}
+
 // A Wire value as plain data that can be sent to another thread, and back.
 // This is exact, which going through fromWire and toWire is not: JavaScript
 // numbers can't hold every Int, strings can't hold every sequence of bytes, and
@@ -95,3 +102,12 @@ export function fromExact(rt, x) {
   return rt.mkCon(W_OBJ, [arrayToList(rt,
     x.pairs.map(([k, y]) => rt.mkCon(0, [rt.mkBytes(k), fromExact(rt, y)])))]);
 }
+
+// The strings in the result of toExact, except the names of fields.
+export function* stringsIn(x) {
+  if (x instanceof Uint8Array) yield decoder.decode(x);
+  else if (x?.list) for (const y of x.list) yield* stringsIn(y);
+  else if (x?.pairs) for (const [, y] of x.pairs) yield* stringsIn(y);
+}
+
+const decoder = new TextDecoder();

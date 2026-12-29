@@ -682,7 +682,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ## Effects and the host (`host/`, `Primordial.Host`)
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
-  `data Eff r a = Done a | Perform String Wire (Wire -> Eff r a)`, with `pure`,
+  `data Eff r a = Done a | Perform String Wire (Wire -> Eff r a) | Fork (Eff r Wire) (String -> Eff r a)`
+  (the kernel knows the order of these), with `pure`,
   `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
   perform the request, resume the program with the response. Reading a request forces
   all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
@@ -763,8 +764,23 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   in `host/bindings.mjs`: each task has an `AbortController`, passed to the adapters
   (so cancelling aborts the HTTP request) and to `tui.nextEvent`. A terminal supports
   one waiting `nextEvent` at a time, so keep a single key task and respawn it as it is
-  consumed. Tasks do not nest. Nothing is parallel inside WASM: the host interleaves
+  consumed. Nothing is parallel inside WASM: the host interleaves
   requests, the program is still one sequential `Eff`.
+- **Forks** are tasks that run a whole `Eff`: `forkTask : Codec a -> Eff r a -> Eff r (Task (Result
+  OpError a))`. The program's thread (`evaluate.mjs`) keeps a suspended computation for each, and the
+  kernel (`kernel.mjs`) drives them all, one step at a time, in the order in which their responses
+  arrive. So a fork that waits holds up nothing, but one that computes for long does.
+  - Forks may start tasks and forks. Cancelling one also cancels the request it waits for and
+    everything it started that nobody has collected (`parent` in `bindings.mjs`); whoever
+    collects its result takes over what it started.
+  - A trap in a fork ends the version, or rolls it back on trial, like any other. The time limit
+    of a trial and Ctrl-C apply to its steps as well. Forks end when `main` does.
+  - A result stays in the thread until it is collected, so it is passed on exactly and lazily.
+  - From a swap request on, the old version's forks are not computed: the approval screen relies on
+    nothing else drawing. The requests they have made go on, also a waiting `tuiNextEvent`, which
+    then takes keys from the new version. They carry on after a rollback, and are
+    cancelled when the new version confirms. A state with a fork in it is refused.
+  - A fork can't swap, confirm or decline.
 - `primordial run` unpacks the embedded host (`host/`) into a temp directory and
   runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
 - **The host is split by platform**, so that it can also run in a browser (git-bug b80f3f9).

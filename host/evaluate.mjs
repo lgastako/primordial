@@ -4,20 +4,29 @@
 // a thread is started and spoken to depends on the platform: worker.mjs is the
 // one for Node.
 //
-// In:   { entry, resolver, state }   run from `main`, or `resume` with a state
-//       { response }                 the answer to the last request
+// A program is one computation or several, which take turns: "main", and its forks
+// (kernel.mjs). Each is suspended here, waiting for the answer to its last request.
+//
+// In:   { of, entry, resolver, state }   run from `main`, or `resume` with a state
+//       { of, response, collect }    the answer to the last request of a computation;
+//                                    `collect` names a fork whose result belongs in it
+//       { of, forked }               the answer to a fork: its id
+//       { of }                       start a fork
 //       { show: true }               render the value of `main`
+//       With any of them, `forget` lists forks that were cancelled.
 // Out:  { ready, canResume }         loaded, nothing run yet
 //       { op, request, state, stateError }   the next request; the state only
 //                                    for a swap, or why it couldn't be evaluated
+//       { fork: true }               it wants another computation started
 //       { done: true }, { shown }
 //       { failed }                   the program trapped
 
 import { Runtime } from './wasm.mjs';
-import { fromExact, fromWire, objectFields, toExact, toWire } from './wire.mjs';
+import { fromExact, fromWire, objectFields, toExact, toWire, withField } from './wire.mjs';
 
 let rt;
-let resume = null;   // what the program does with the response it waits for
+const suspended = new Map();   // computation -> what it does with the answer it waits for
+const results = new Map();     // fork -> its result, until it is collected; it never leaves the thread
 let post;
 
 // Load the module and say so; `send` posts a message to the kernel. There is one
@@ -33,9 +42,15 @@ export function load(bytes, send) {
 // Answer a message from the kernel.
 export function receive(message) {
   return reply(() => {
+    for (const id of message.forget ?? []) {
+      suspended.delete(id);
+      results.delete(id);
+    }
     if (message.show) return { shown: rt.show(rt.global('main')) };
-    if (message.entry) return nextRequest(start(message));
-    return nextRequest(rt.apply(resume, toWire(rt, message.response)));
+    if (message.entry) return nextRequest(message.of, start(message));
+    const go = suspended.get(message.of);
+    suspended.delete(message.of);
+    return nextRequest(message.of, go(message));
   });
 }
 
@@ -55,12 +70,34 @@ function start({ entry, resolver, state }) {
   return state === undefined ? eff : rt.apply(eff, fromExact(rt, state));
 }
 
-// The request an Eff value makes, fully evaluated.
-function nextRequest(eff) {
-  if (rt.tag(eff) === 0) return { done: true };
+// The answer to a request as a Wire.
+function answer({ response, collect }) {
+  if (collect === undefined) return toWire(rt, response);
+  const result = results.get(collect);
+  results.delete(collect);
+  return withField(rt, toWire(rt, response), 'response', result);
+}
+
+// What the Eff value of a computation wants done, with requests fully evaluated.
+function nextRequest(of, eff) {
+  const tag = rt.tag(eff);
+  if (tag === 0) {
+    if (of !== 'main') results.set(of, rt.field(eff, 0));
+    return { done: true };
+  }
+  if (tag === 2) {
+    const body = rt.field(eff, 0);
+    const resume = rt.field(eff, 1);
+    suspended.set(of, ({ forked }) => {
+      suspended.set(forked, () => body);
+      return rt.apply(resume, rt.mkStr(forked));
+    });
+    return { fork: true };
+  }
   const op = rt.str(rt.field(eff, 0));
   const wire = rt.field(eff, 1);
-  resume = rt.field(eff, 2);
+  const resume = rt.field(eff, 2);
+  suspended.set(of, (message) => rt.apply(resume, answer(message)));
   if (op !== 'self.swap') return { op, request: fromWire(rt, wire) ?? {} };
   const { state, ...fields } = objectFields(rt, wire);
   const request = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, fromWire(rt, v)]));

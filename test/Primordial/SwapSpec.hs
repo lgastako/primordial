@@ -150,7 +150,52 @@ spec_swap = describe "hot swapping" $ do
     runProgram (swapWith openStream "taskToWire task" []
       (version ([ "selfConfirm self" ] <> collectPiece <> [ "consolePrint out (\"new: \" <> text)" ]) <> T.unlines textOf)) b
       >>= (`shouldBe` Right "new: , then cancelled")
+  describe "with forks" $ do
+    it "pauses them during the trial, and they carry on after a rollback" $
+      runs (ticking "WNull" [ "_ <- awaitAny [ticks]", "pure ()" ]
+        (version (waitSlow <> [ "consolePrint out \"new\"" ])))
+        >>= (`shouldBe` Right "tick 1\nnew\ntick 2\nold: the new version ended before it confirmed")
+    it "stops them when the new version confirms" $
+      runs (ticking "WNull" []
+        (version ([ "selfConfirm self" ] <> waitSlow <> waitSlow <> [ "consolePrint out \"new\"" ])))
+        >>= (`shouldBe` Right "tick 1\nnew")
+    it "does not hand one over" $
+      runs (ticking "WList [taskToWire ticks]" [] (version [ "selfConfirm self" ]))
+        >>= (`shouldBe` Right "tick 1\nold: the state has a fork in it, which can't be handed over because its code is this version's")
+    it "goes back when one of the new version traps or computes for ever" $ do
+      let forking body = swapTo "WNull" (version ([ "_ <- forkTask stringCodec (" <> body <> ")" ] <> waitSlow <> [ "pure ()" ]))
+      runs (forking "consolePrint out (showInt (1 `div` 0)) `bindEff` (\\_ -> pure \"\")")
+        >>= (`shouldBe` Right "old: runtime error: divide by zero")
+      b <- T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" <$> bindings
+      runProgram (forking "let spin n = if n < 0 then n else spin (n + 1) in consolePrint out (showInt (spin 0)) `bindEff` (\\_ -> pure \"\")") b
+        >>= (`shouldBe` Right "old: it was still computing after 0.3 s")
+    it "does not let one confirm" $
+      runs (swapTo "WNull" (version
+        [ "t <- forkTask doneCodec (mapEff (fromOk ()) (call selfConfirmOp self))"
+        , "_ <- awaitAny [t]"
+        , "pure ()" ])) >>= (`shouldBe` Right "old: the new version ended before it confirmed")
   where
+    -- Swaps while a fork waits that has printed once, and will do so again.
+    ticking handed after new = T.replace swapping (T.unlines (map ("      " <>) ticks) <> swapping) (swapWith [] handed after new)
+      where swapping = "      SwapError e <- selfSwap"
+    ticks =
+      [ "slow <- resolve res llm \"Slow\""
+      , "ticks <- forkTask stringCodec (do"
+      , "  consolePrint out \"tick 1\""
+      , "  _ <- case slow of"
+      , "    Ok llm -> llmComplete llm []"
+      , "    Err _ -> pure (Ok \"\")"
+      , "  consolePrint out \"tick 2\""
+      , "  pure \"\")"
+      , "_ <- narrow res \"a\""   -- these give the fork a turn
+      , "_ <- narrow res \"b\""
+      , "_ <- narrow res \"c\"" ]
+    waitSlow =
+      [ "slow <- resolve res llm \"Slow\""
+      , "_ <- case slow of"
+      , "  Ok llm -> llmComplete llm []"
+      , "  Err _ -> pure (Ok \"\")"
+      , "_ <- pure ()" ]
     withReply reply = T.replace "\"the reply\"" reply . T.replace "\"delayMs\": 100, " "" <$> bindings
     openStream =
       [ "slow <- resolve res llm \"Slow\""

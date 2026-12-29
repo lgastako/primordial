@@ -70,12 +70,16 @@ function mailbox() {
     take(signal) {
       if (queue.length) return Promise.resolve(queue.shift());
       return new Promise((resolve, reject) => {
-        waiter = resolve;
-        signal?.addEventListener('abort', () => {
-          // It may have been answered already, and another be waiting now.
-          if (waiter === resolve) waiter = null;
+        const cancelled = () => {
+          waiter = null;
           reject(new Error('cancelled'));
-        }, { once: true });
+        };
+        // A fork makes many requests with the same signal, so don't leave anything on it.
+        waiter = (event) => {
+          signal?.removeEventListener('abort', cancelled);
+          resolve(event);
+        };
+        signal?.addEventListener('abort', cancelled, { once: true });
       });
     },
   };

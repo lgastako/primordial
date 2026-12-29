@@ -12,6 +12,7 @@ export class Reply {
     this.abort = new AbortController();
     this.pieces = [];      // what has arrived and the program hasn't got yet
     this.ending = null;    // { end: true } or { error }, once there is nothing more to come
+    this.watched = new WeakSet();   // the signals that stop it
     this.arrival();
     this.read(start);
   }
@@ -55,8 +56,10 @@ export class Reply {
 
   // Stop when the signal is aborted: no one is interested any more.
   stopWith(signal) {
-    if (signal?.aborted) this.stop();
-    signal?.addEventListener('abort', () => this.stop(), { once: true });
+    if (!signal || this.watched.has(signal)) return;
+    this.watched.add(signal);
+    if (signal.aborted) this.stop();
+    signal.addEventListener('abort', () => this.stop(), { once: true });
   }
 
   // Everything that has arrived since the last time, as soon as there is

@@ -100,11 +100,17 @@ export class Host {
   // cancels one. Waiting consumes the task that finished; the others keep
   // running, so no event or reply is ever dropped by losing a race. Tasks
   // belong to the host, so they outlive the version that started them.
-  spawn(grants, op, req) {
+  //
+  // A fork is a task as well, but what runs is a computation of the program, which
+  // the kernel drives (kernel.mjs). It does not outlive its version.
+  //
+  // `parent` is the computation that started a task: a fork, or "main". Cancelling a
+  // fork cancels what it started, too. Whoever collects its result takes that over.
+  spawn(grants, op, req, parent = 'main') {
     if (typeof op !== 'string' || op.startsWith('task.') || op.startsWith('self.')) {
       return { error: `cannot run ${op} as a task` };
     }
-    const task = { id: crypto.randomUUID(), abort: new AbortController(), settled: false, value: null };
+    const task = { id: crypto.randomUUID(), parent, abort: new AbortController(), settled: false, value: null };
     task.promise = this.handle(grants, op, req, task.abort.signal)
       .catch((e) => ({ error: String(e && e.message ? e.message : e) }))
       .then((value) => {
@@ -116,39 +122,72 @@ export class Host {
     return { id: task.id };
   }
 
+  // A task for a new fork. The kernel calls `finish` when the fork is done; its
+  // result stays in the program's thread. Cancelling it aborts its signal.
+  fork(parent) {
+    const task = { id: crypto.randomUUID(), parent, fork: true, abort: new AbortController(), settled: false };
+    const { promise, resolve } = Promise.withResolvers();
+    task.promise = promise;
+    task.finish = () => {
+      task.settled = true;
+      resolve(task);
+    };
+    this.tasks.set(task.id, task);
+    return task;
+  }
+
   // The first of the listed tasks to finish (the earliest in the list when
-  // several already have), as its position in the list and its response.
-  async awaitAny(ids) {
-    const tasks = (ids ?? []).map((id) => this.tasks.get(id));
-    if (tasks.length === 0 || tasks.some((t) => !t)) {
-      return { error: 'waiting for a task that does not exist (or was already consumed)' };
-    }
+  // several already have), as its position in the list and its response, or for a
+  // fork its id. `by` is the computation that waits, and the signal cancels that.
+  async awaitAny(ids, by = 'main', signal = null) {
+    // The version on trial has a map of its own, so a fork of the old version that
+    // is still waiting goes on using the old one.
+    const known = this.tasks;
+    const tasks = (ids ?? []).map((id) => known.get(id));
+    const missing = { error: 'waiting for a task that does not exist (or was already consumed)' };
+    if (tasks.length === 0 || tasks.some((t) => !t)) return missing;
     const done = tasks.find((t) => t.settled) ?? await Promise.race(tasks.map((t) => t.promise));
-    this.tasks.delete(done.id);
-    return { index: tasks.indexOf(done), response: done.value };
+    if (signal?.aborted) return { error: 'cancelled' };
+    if (!known.delete(done.id)) return missing;   // another computation waited for it, too
+    for (const task of known.values()) if (task.parent === done.id) task.parent = by;
+    const index = tasks.indexOf(done);
+    return done.fork ? { index, fork: done.id } : { index, response: done.value };
   }
 
   cancel(id) {
-    const task = this.tasks.get(id);
-    if (task) {
-      this.tasks.delete(id);
+    for (const task of withStarted(this.tasks, id)) {
+      this.tasks.delete(task.id);
       // One that was running before a trial is needed again if it fails.
-      if (this.trial?.tasks.has(id)) this.trial.cancelled.push(task);
+      if (this.trial?.tasks.has(task.id)) this.trial.cancelled.push(task);
       else task.abort.abort();
     }
     return {};
   }
 
-  // While a new version is on trial, remember the tasks there were, so that
-  // rolling back can return the ones it consumed or cancelled.
-  beginTrial() {
-    this.trial = { tasks: new Map(this.tasks), cancelled: [] };
+  // Whether some of these strings is the id of a fork.
+  namesFork(strings) {
+    for (const s of strings) if (this.tasks.get(s)?.fork) return true;
+    return false;
   }
 
+  // While a new version is on trial, it has its own list of tasks, so that rolling
+  // back can return the ones it consumed or cancelled. Forks belong to the old one.
+  beginTrial() {
+    this.trial = { tasks: this.tasks, cancelled: [] };
+    this.tasks = new Map([...this.tasks].filter(([, task]) => !task.fork));
+  }
+
+  // The forks of the old version end with it, and so does what they started.
   commitTrial() {
-    const { cancelled } = this.trial;
+    const { tasks, cancelled } = this.trial;
     this.trial = null;
     for (const task of cancelled) task.abort.abort();
+    for (const { id } of [...tasks.values()].filter((t) => t.fork)) {
+      for (const task of withStarted(tasks, id)) {
+        this.tasks.delete(task.id);
+        task.abort.abort();
+      }
+    }
   }
 
   rollBackTrial() {
@@ -186,7 +225,8 @@ export class Host {
     }
   }
 
-  async handle(grants, op, req, signal) {
+  // `of` is the computation that makes the request.
+  async handle(grants, op, req, signal, of = 'main') {
     const open = (iface) => this.endpoint(grants.handle(req.endpoint, iface), iface);
     switch (op) {
       case 'resolve':
@@ -200,9 +240,9 @@ export class Host {
         return line === null ? {} : { line };
       }
       case 'task.spawn':
-        return this.spawn(grants, req.op, req.request);
+        return this.spawn(grants, req.op, req.request, of);
       case 'task.await':
-        return await this.awaitAny(req.ids);
+        return await this.awaitAny(req.ids, of, signal);
       case 'task.cancel':
         return this.cancel(req.id);
       case 'llm.complete':
@@ -242,4 +282,14 @@ export class Host {
     }
     for (const msg of this.held.splice(0)) this.write(msg);
   }
+}
+
+// A task, if there is one with the id, and all those that it started, directly or not.
+function withStarted(tasks, id) {
+  if (!tasks.has(id)) return [];
+  const found = [tasks.get(id)];
+  for (const { id: parent } of found) {   // grows meanwhile
+    for (const task of tasks.values()) if (task.parent === parent) found.push(task);
+  }
+  return found;
 }
