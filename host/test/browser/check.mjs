@@ -1,7 +1,9 @@
-// Run programs in a page in Chromium, served by the real executable:
-//   CHROMIUM=chromium PRIMORDIAL=path node --test host/test/browser/check.mjs
-// It isn't named *.test.mjs because not everyone has Chromium; BrowserSpec.hs runs
-// it, or says that it was skipped.
+// Run programs in a page in a real browser, served by the real executable.
+// check-chromium.mjs and check-firefox.mjs do that, each in its browser:
+//   CHROMIUM=chromium PRIMORDIAL=path node --test host/test/browser/check-chromium.mjs
+//   FIREFOX=firefox PRIMORDIAL=path node --test host/test/browser/check-firefox.mjs
+// They aren't named *.test.mjs because not everyone has the browsers; BrowserSpec.hs
+// runs them, or says that they were skipped.
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,15 +14,13 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { directoryStore } from '../../directory.mjs';
 import { Versions, makeArtifact } from '../../versions.mjs';
-import { firstMatch, launch } from './chromium.mjs';
+import { firstMatch } from './driver.mjs';
 
-const { CHROMIUM, PRIMORDIAL } = process.env;
+const { PRIMORDIAL } = process.env;
 const chat = readFileSync('examples/chat.prim', 'utf8');
 const relabel = '```\nspeaker : Role -> String\nspeaker System = "system: "\nspeaker User = "me: "\nspeaker Assistant = "bot: "\n```';
 
 let browser;
-before(async () => { browser = await launch(CHROMIUM); });
-after(() => browser?.close());
 
 const chatBindings = (replies, more = {}) => ({
   Terminal: { interface: 'tui' },
@@ -57,7 +57,11 @@ async function open(t, source, bindings, size) {
   return browser.open((await serve(t, setUp(t, source, bindings))).address, size);
 }
 
-describe('in Chromium', { concurrency: true }, () => {
+export const checkIn = (name, launch) => describe(`in ${name}`, () => {
+before(async () => { browser = await launch(); });
+after(() => browser?.close());
+
+describe('many pages at once', { concurrency: true }, () => {
 test('the chat bot talks, changes itself after approval, and undoes it', async (t) => {
   const page = await open(t, chat, chatBindings(['hi <img src=x> \u4f60', relabel, relabel]));
   await page.until('Enter sends');
@@ -157,33 +161,18 @@ test('a version from before the boundary had a number is compiled again', async 
   assert.deepEqual((await kept.list()).map((v) => v.note), ['p.prim', 'say return', 'version 2, compiled again']);
 });
 
-test('typing, pasting, input methods and a new window size', async (t) => {
-  const page = await open(t, chat, chatBindings([]), { width: 900, height: 400 });
-  await page.until('Enter sends');
-  await page.type('abc');
-  await page.key('Backspace');
-  await page.insert('\u00e9\u4f60');
-  await page.until('> ab\u00e9\u4f60');
-  await page.evaluate(`{
-    const data = new DataTransfer();
-    data.setData('text/plain', 'one\\r\\ntwo');
-    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-  }`);
-  await page.until('one  two');
-  const rows = 'document.querySelectorAll(".row").length';
-  const rowsBefore = await page.evaluate(rows);
-  await page.resize(500, 200);
-  await page.holds(`${rows} < ${rowsBefore}`);
-  assert.match(await page.until('one  two'), /> ab/);
-  // No row is wider than the terminal, so nothing on it is out of sight.
-  assert.equal(await page.evaluate(`{
-    const edge = document.querySelector('.terminal').getBoundingClientRect().right;
-    [...document.querySelectorAll('.row')].every((row) => {
-      const range = document.createRange();
-      range.selectNodeContents(row);
-      return range.getBoundingClientRect().right <= edge + 0.5;
-    });
-  }`), true);
+test('recursion that is too deep is reported as that', async (t) => {
+  const page = await open(t, `count : Int -> Int
+count n = if n == 0 then 0 else 1 + count (n - 1)
+
+main : Resolver -> Eff {Console} ()
+main res = do
+  console <- resolve res console "Out"
+  case console of
+    Err _ -> pure ()
+    Ok out -> consolePrint out (showInt (count 10000000))
+`, { Out: { interface: 'console' } });
+  await page.until('runtime error: stack overflow (recursion too deep)');
 });
 
 test('Ctrl-C ends a program that computes for ever, and one with a stuck request', async (t) => {
@@ -237,5 +226,62 @@ test('a second visitor without the token gets nothing', async (t) => {
   const { origin } = new URL(await page.evaluate('location.href'));
   await page.goTo(`${origin}/`);
   await page.until('Open the address that');
+});
+});
+
+// All pages share the clipboard, and an input method only works in the window in front.
+describe('one page after the other', () => {
+test('typing, input methods and a new window size', async (t) => {
+  const page = await open(t, chat, chatBindings([]), { width: 900, height: 400 });
+  await page.until('Enter sends');
+  await page.type('abc');
+  await page.key('Backspace');
+  await page.compose('ni', '\u00e9\u4f60');
+  await page.until('> ab\u00e9\u4f60 ');
+  await page.type('one  two');
+  const rows = 'document.querySelectorAll(".row").length';
+  const rowsBefore = await page.evaluate(rows);
+  await page.resize(500, 200);
+  await page.holds(`${rows} < ${rowsBefore}`);
+  assert.match(await page.until('one  two'), /> ab/);
+  // No row is wider than the terminal, so nothing on it is out of sight.
+  assert.equal(await page.evaluate(`{
+    const edge = document.querySelector('.terminal').getBoundingClientRect().right;
+    [...document.querySelectorAll('.row')].every((row) => {
+      const range = document.createRange();
+      range.selectNodeContents(row);
+      return range.getBoundingClientRect().right <= edge + 0.5;
+    });
+  }`), true);
+});
+
+const otherKeys = process.platform === 'darwin' && 'on a Mac, Command is the key for that';
+test('pasting, and Ctrl-C copies what is selected and then is the program\'s again', { skip: otherKeys }, async (t) => {
+  const page = await open(t, chat, chatBindings(['hello']));
+  await page.until('Enter sends');
+  await page.say('hi', 'bot: hello');
+  const [left, top, right] = JSON.parse(await page.evaluate(`{
+    const row = [...document.querySelectorAll('.row')].find((r) => r.textContent.startsWith('bot: hello'));
+    const range = document.createRange();
+    range.setStart(row.firstChild, 0);
+    range.setEnd(row.firstChild, 'bot: hello'.length);
+    const box = range.getBoundingClientRect();
+    JSON.stringify([box.left, box.top + box.height / 2, box.right]);
+  }`)).map(Math.round);
+  await page.drag([left + 1, top], [right, top]);
+  assert.equal(await page.evaluate('String(getSelection())'), 'bot: hello');
+  await page.copy();
+  await page.holds('getSelection().isCollapsed');
+  // In Firefox a slash opens a search, unless the page is quicker.
+  await page.type('/x ');
+  await page.until('> /x ');
+  await page.paste();
+  await page.until('> /x bot: hello');
+  await page.fillClipboard('one\r\ntwo');
+  await page.paste();
+  await page.until('> /x bot: helloone  two');
+  await page.key('Ctrl-C');
+  await page.until('The program has ended');
+});
 });
 });

@@ -1,14 +1,18 @@
+{-# LANGUAGE DataKinds         #-}
+{-# LANGUAGE DeriveGeneric     #-}
 {-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE OverloadedLabels  #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Programs in a web page, served by @primordial serve@. This needs Chromium
--- (or Chrome), and is reported as pending where there is none.
+-- | Programs in a web page, served by @primordial serve@, in Chromium (or
+-- Chrome) and in Firefox. A browser that isn't installed is reported as pending.
 module Primordial.BrowserSpec
   ( test_browser
   ) where
 
 import Primordial.Prelude
 
+import Control.Lens       ( (^.) )
 import System.Directory   ( doesFileExist
                           , findExecutable
                           )
@@ -34,27 +38,60 @@ import Primordial.Run ( runNode )
 
 -- | A pending test counts as a failure unless this says otherwise.
 test_browser :: IO TestTree
-test_browser = localOption TreatPendingAsSuccess <$> testSpec "programs in a web page" spec
+test_browser = do
+  build <- takeDirectory . takeDirectory <$> getExecutablePath
+  setEnv "PRIMORDIAL" (build </> "primordial" </> "primordial")
+  browsers <- traverse found [chromium, firefox]
+  localOption TreatPendingAsSuccess <$> testSpec "programs in a web page" (traverse_ spec browsers)
 
-spec :: Spec
-spec =
-  it "run, change themselves and can be stopped (host/test/browser/check.mjs)" $ do
-    found <- findChromium
-    case found of
-      Nothing -> pendingWith "SKIPPED: Chromium isn't installed, so nothing was tested in a browser"
-      Just chromium -> do
-        build <- takeDirectory . takeDirectory <$> getExecutablePath
-        setEnv "CHROMIUM" chromium
-        setEnv "PRIMORDIAL" (build </> "primordial" </> "primordial")
-        r <- runNode "--test" ["host/test/browser/check.mjs"]
+-- | A browser, and where it is if it is installed.
+spec :: (Browser, Maybe FilePath) -> Spec
+spec (browser, path) =
+  it (cs ("run, change themselves and can be stopped in " <> browser ^. #name <> " (" <> cs checks <> ")")) $
+    if isNothing path
+      then pendingWith (cs ("SKIPPED: " <> browser ^. #name <> " isn't installed, so nothing was tested in it"))
+      else do
+        r <- runNode "--test" [checks]
         void r `shouldBe` Right ()
+  where
+    checks :: FilePath
+    checks = "host/test/browser" </> browser ^. #script
 
-findChromium :: IO (Maybe FilePath)
-findChromium = do
-  onPath <- traverse findExecutable
-    ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"]
-  inApps <- filterM doesFileExist
-    [ "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    , "/Applications/Chromium.app/Contents/MacOS/Chromium"
-    ]
-  pure (head (catMaybes onPath <> inApps))
+data Browser = Browser
+  { name     :: Text
+  , script   :: FilePath
+  , variable :: [Char]      -- ^ Tells the script where the browser is.
+  , commands :: [FilePath]
+  , apps     :: [FilePath]  -- ^ Where it is on a Mac.
+  }
+  deriving (Generic)
+
+chromium :: Browser
+chromium = Browser
+  { name     = "Chromium"
+  , script   = "check-chromium.mjs"
+  , variable = "CHROMIUM"
+  , commands = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"]
+  , apps     =
+      [ "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      , "/Applications/Chromium.app/Contents/MacOS/Chromium"
+      ]
+  }
+
+firefox :: Browser
+firefox = Browser
+  { name     = "Firefox"
+  , script   = "check-firefox.mjs"
+  , variable = "FIREFOX"
+  , commands = ["firefox", "firefox-esr"]
+  , apps     = ["/Applications/Firefox.app/Contents/MacOS/firefox"]
+  }
+
+-- | Look for a browser, and tell its script where it is.
+found :: Browser -> IO (Browser, Maybe FilePath)
+found browser = do
+  onPath <- traverse findExecutable (browser ^. #commands)
+  inApps <- filterM doesFileExist (browser ^. #apps)
+  let path = head (catMaybes onPath <> inApps)
+  traverse_ (setEnv (browser ^. #variable)) path
+  pure (browser, path)

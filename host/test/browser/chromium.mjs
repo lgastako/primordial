@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect, firstMatch, pageWith } from './driver.mjs';
 
 const CTRL = 2;
 const NAMED = { Enter: 13, Backspace: 8, Escape: 27, ArrowUp: 38, ArrowDown: 40, PageDown: 34 };
@@ -20,32 +21,16 @@ export async function launch(executable) {
   const exited = new Promise((resolve) => { child.on('exit', resolve); });
   const address = await firstMatch(child, child.stderr, /DevTools listening on (\S+)/);
 
-  const socket = new WebSocket(address);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = () => reject(new Error('could not connect to the browser'));
-  });
-  const pending = new Map();
-  let last = 0;
-  socket.onmessage = ({ data }) => {
-    const { id, result, error } = JSON.parse(data);
-    const waiting = pending.get(id);
-    pending.delete(id);
-    if (error) waiting?.reject(new Error(error.message));
-    else waiting?.resolve(result);
-  };
-  const send = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
-    pending.set(++last, { resolve, reject });
-    socket.send(JSON.stringify({ id: last, method, params, sessionId }));
-  });
+  const send = await connect(address);
+  await send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
 
   return {
     async open(url, { width = 900, height = 600 } = {}) {
       // In a window of its own: a tab behind another one isn't laid out.
       const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-      const page = pageOf((method, params) => send(method, params, sessionId));
-      await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
+      const page = pageOf((method, params) => send(method, params, { sessionId }));
+      await send('Emulation.setFocusEmulationEnabled', { enabled: true }, { sessionId });
       await page.resize(width, height);
       await page.goTo(url);
       return page;
@@ -65,64 +50,41 @@ function pageOf(send) {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
   };
-  const key = async (name) => {
+  // An editing command has to be named, because it isn't found from the key.
+  const key = async (name, commands = []) => {
     const letter = /^Ctrl-([A-Z])$/.exec(name)?.[1];
     const event = letter
       ? { key: letter.toLowerCase(), code: `Key${letter}`, windowsVirtualKeyCode: letter.charCodeAt(0), modifiers: CTRL }
       : { key: name, code: name, windowsVirtualKeyCode: NAMED[name] };
-    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event, commands });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   };
-  // Everything on the page, one line per row.
-  const text = () => evaluate('document.body.innerText');
-  const page = {
+  const mouse = (type, x, y) =>
+    send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+  return pageWith({
     evaluate,
     key,
-    text,
+    copy: () => key('Ctrl-C', ['copy']),
+    paste: () => key('Ctrl-V', ['paste']),
+    fillClipboard: (what) => evaluate(`navigator.clipboard.writeText(${JSON.stringify(what)})`),
+    async drag([x0, y0], [x1, y1]) {
+      await mouse('mousePressed', x0, y0);
+      await mouse('mouseMoved', x1, y1);
+      await mouse('mouseReleased', x1, y1);
+    },
     goTo: (url) => send('Page.navigate', { url }),
     resize: (width, height) => send('Emulation.setDeviceMetricsOverride',
       { width, height, deviceScaleFactor: 1, mobile: false }),
     async type(what) {
-      for (const c of what) await send('Input.dispatchKeyEvent', { type: 'char', text: c, key: c });
-    },
-    insert: (what) => send('Input.insertText', { text: what }),
-    // Wait until an expression is true.
-    async holds(expression, ms = 20000) {
-      const deadline = Date.now() + ms;
-      while (!await evaluate(expression).catch(() => false)) {
-        if (Date.now() > deadline) {
-          throw new Error(`this was never true on the page: ${expression}\n--- it shows:\n${await text()}`);
-        }
-        await new Promise((r) => { setTimeout(r, 20); });
+      for (const c of what) {
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', text: c, key: c });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: c });
       }
     },
-    // Wait until some text is on the page, and get all of it.
-    async until(wanted) {
-      await page.holds(`document.body.innerText.includes(${JSON.stringify(wanted)})`);
-      return text();
+    async compose(started, what) {
+      await send('Input.imeSetComposition', { text: started, selectionStart: started.length, selectionEnd: started.length });
+      await send('Input.insertText', { text: what });
     },
-    async say(what, shows) {
-      await page.type(what);
-      await key('Enter');
-      return page.until(shows);
-    },
-    async screenshot() {
-      return Buffer.from((await send('Page.captureScreenshot')).data, 'base64');
-    },
-  };
-  return page;
-}
-
-// Wait for a child process to print something.
-export function firstMatch(child, stream, pattern) {
-  return new Promise((resolve, reject) => {
-    let seen = '';
-    stream.on('data', (chunk) => {
-      seen += chunk;
-      const match = pattern.exec(seen);
-      if (match) resolve(match[1]);
-    });
-    child.on('error', reject);
-    child.on('exit', () => reject(new Error(`it ended without printing ${pattern}:\n${seen}`)));
+    screenshot: async () => Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
   });
 }

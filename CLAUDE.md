@@ -1095,7 +1095,10 @@ before) some keystrokes. A fake reply can also be a list of pieces, pauses and f
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the
 suite.
 
-`host/test/browser/check.mjs` runs programs in headless Chromium, served by the real
-executable; `chromium.mjs` there drives it through the DevTools protocol, with real key
-events. `BrowserSpec.hs` runs it, or reports `PENDING` where there is no Chromium or Chrome.
-Every wait needs a deadline (`page.until`, `page.holds`), or a failure hangs the suite.
+`host/test/browser/check.mjs` runs programs in headless Chromium and Firefox, served by the real
+executable (`check-chromium.mjs` and `check-firefox.mjs` start it). `driver.mjs` says what a driver
+has to offer; `chromium.mjs` uses the DevTools protocol and `firefox.mjs` WebDriver BiDi, with real
+key events, clipboard and input method in both. `BrowserSpec.hs` runs them, or reports `PENDING` for a
+browser that isn't installed (`firefox-esr` in Debian). Tests that use the clipboard or an input method
+have to run one after the other. Every wait needs a deadline (`page.until`, `page.holds`), or a failure
+hangs the suite. Safari hasn't been tried.
