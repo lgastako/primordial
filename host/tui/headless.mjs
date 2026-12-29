@@ -2,6 +2,7 @@
 // drawn screen is recorded. Used by the tests and for running programs
 // without a terminal.
 
+import { pause } from '../pause.mjs';
 import { layout, plain } from './layout.mjs';
 
 // A script is a list of key names ("a", "Enter"), {text: "hello"} for a run
@@ -60,15 +61,4 @@ export function headless(binding, io = {}) {
     },
   };
   return terminal;
-}
-
-function pause(ms, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error('cancelled'));
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timer);
-      reject(new Error('cancelled'));
-    }, { once: true });
-  });
 }

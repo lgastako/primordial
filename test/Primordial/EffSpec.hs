@@ -4,10 +4,12 @@
 module Primordial.EffSpec
   ( spec_chat
   , spec_chat_concurrent
+  , spec_chat_streaming
   , spec_do
   , spec_endpoints
   , spec_host
   , spec_prelude
+  , spec_streams
   ) where
 
 import Primordial.Prelude
@@ -248,6 +250,88 @@ spec_chat_concurrent = describe "the chat bot while the model is thinking" $ do
       "[ {\"text\": \"hi\"}, \"Enter\", \"Ctrl-C\" ]" slowModel
     r `shouldSatisfy` either (const False) (T.isInfixOf "thinking")
 
+-- | Bindings for the chat bot with a wide terminal that prints every screen, and
+-- a model that sends its replies in pieces.
+streaming :: Text -> Text -> Text
+streaming script replies = T.unlines
+  [ "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"printFrames\": \"all\","
+  , "                  \"width\": 70, \"height\": 12, \"script\": " <> script <> " },"
+  , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": " <> replies <> " } }" ]
+
+spec_chat_streaming :: Spec
+spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
+  it "shows the thinking, then the text, and keeps only the text" $ do
+    src <- chatSource
+    r <- runProgram src $ streaming
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"until\": \"(thinking) hmm\"}, {\"until\": \"bot: Hel\"}, {\"until\": \"bot: Hello\"}, \"Ctrl-C\" ]"
+      "[[ {\"thinking\": \"hmm\"}, {\"wait\": 150}, \"Hel\", {\"wait\": 150}, \"lo\" ]]"
+    let frames = either (: []) (T.splitOn "=====\n") r
+        showing t = filter (T.isInfixOf t) frames
+        end = lastDef "" frames
+    showing "(thinking) hmm" `shouldSatisfy` any (T.isInfixOf " thinking... 3 characters (Esc cancels)")
+    showing "bot: Hel\n" `shouldSatisfy` any (T.isInfixOf " writing... 3 characters (Esc cancels)")
+    showing "bot: Hel" `shouldSatisfy` all (not . T.isInfixOf "(thinking)")
+    end `shouldSatisfy` T.isInfixOf "bot: Hello\n"
+    end `shouldSatisfy` (not . T.isInfixOf "characters")
+  it "cancels a reply that is half written, and gives the question back" $ do
+    src <- chatSource
+    r <- runProgram src $ streaming
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"until\": \"bot: Hel\"}, \"Escape\", {\"until\": \"cancelled\"}, \"Ctrl-C\" ]"
+      "[[ \"Hel\", {\"wait\": 60000}, \"lo\" ]]"
+    let end = either identity (lastDef "" . T.splitOn "=====\n") r
+    end `shouldSatisfy` T.isInfixOf "> hi"
+    end `shouldSatisfy` (not . T.isInfixOf "bot:")
+  it "reports a reply that was cut off as an error" $ do
+    src <- chatSource
+    r <- runProgram src $ streaming
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"until\": \"error: too long\"}, \"Ctrl-C\" ]"
+      "[[ \"Hel\", {\"error\": \"too long\"} ]]"
+    r `shouldSatisfy` isRight
+
+-- | A program that prints a model's reply piece by piece.
+readsReply :: [Text]
+readsReply =
+  [ "readOn : Handle -> Stream LlmError String -> Eff ()"
+  , "readOn out End = consolePrint out \"end\""
+  , "readOn out (Failed (LlmError e)) = consolePrint out (\"failed: \" <> e)"
+  , "readOn out (Next s rest) = do"
+  , "  consolePrint out s"
+  , "  readOn out rest"
+  , "readOn out (Wait next) = do"
+  , "  t <- next"
+  , "  r <- awaitAny [t]"
+  , "  case r of"
+  , "    Nothing -> consolePrint out \"no such task\""
+  , "    Just more -> readOn out more"
+  , "label : Piece -> String"
+  , "label (Thinking s) = \"thinking \" <> s"
+  , "label (Writing s) = \"writing \" <> s"
+  ]
+
+spec_streams :: Spec
+spec_streams = describe "streams" $ do
+  let reads' stream = T.unlines (T.lines (withOut
+        [ "l <- resolve res \"llm\" \"Chat\""
+        , "case l of"
+        , "  Err _ -> pure ()"
+        , "  Ok llm -> do"
+        , "    s <- " <> stream
+        , "    readOn out (mapStream label s)" ]) <> readsReply)
+      model replies = "{\"Out\": {\"interface\": \"console\"}, \"Chat\": {\"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> replies <> "]}}"
+  it "deliver a reply in pieces, and its end" $
+    runProgram (reads' "llmStream llm []") (model "[{\"thinking\": \"a\"}, \"b\", {\"wait\": 60}, \"c\"]")
+      >>= (`shouldBe` Right "thinking a\nwriting b\nwriting c\nend")
+  it "deliver a failure after what came before it" $
+    runProgram (reads' "llmStream llm []") (model "[\"b\", {\"error\": \"cut off\"}]")
+      >>= (`shouldBe` Right "writing b\nfailed: cut off")
+  it "fail when the endpoint is not one for language models" $
+    runProgram (reads' "llmStream out []") (model "\"a\"")
+      >>= (`shouldBe` Right "failed: a handle for console, not llm")
+  it "can be stopped" $
+    runProgram (T.replace "readOn out (mapStream label s)" "bindEff (stopStream s) (\\_ -> consolePrint out \"stopped\")" (reads' "llmStream llm []"))
+      (model "[\"b\", {\"wait\": 60000}]")
+      >>= (`shouldBe` Right "stopped")
+
 spec_host :: Spec
 spec_host = describe "the JavaScript host" $
   it "passes its own tests (layout, keys, ANSI terminal, LLM adapters, wire)" $ do
@@ -268,4 +352,4 @@ compileAndRunHostTests = do
         BS.writeFile "host/test/.wire.wasm" bytes
         setEnv "WIRE_TEST_WASM" "host/test/.wire.wasm"
         files <- filter (".test.mjs" `isSuffixOf`) <$> listDirectory "host/test"
-        runNode "--test" (map ("host/test/" <>) (sort files))
+        runNode "--test" ("--test-timeout=60000" : map ("host/test/" <>) (sort files))

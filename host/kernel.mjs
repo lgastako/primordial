@@ -19,6 +19,8 @@
 // new version confirms, the old one is dropped. If it traps, declines, ends or
 // is stopped before that, the old version's request returns with the reason and it
 // carries on. So a swap that works never returns to the program that asked.
+// Model replies that a version was still reading stay with it (grants.mjs): they
+// go on arriving during the trial, and are stopped when it is dropped.
 //
 // Versions. A version that confirms is recorded (versions.mjs) and is what the
 // program starts from next time; one that fails its trial leaves no trace.
@@ -38,6 +40,7 @@ export async function runKernel(host, artifact) {
   };
   const drop = (version) => {
     running.delete(version);
+    version.grants.close();
     return version.program.stop();
   };
   try {

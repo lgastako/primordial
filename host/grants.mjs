@@ -32,6 +32,19 @@ export class Grants {
     return grant.name;
   }
 
+  // The reply of a language model (reply.mjs) behind a stream token.
+  reply(token) {
+    const reply = this.entries.get(token)?.reply;
+    if (!reply) throw new Error('not a valid stream');
+    return reply;
+  }
+
+  // The version these belong to is gone, and with it whoever read its replies.
+  close() {
+    for (const { reply } of this.entries.values()) reply?.stop();
+    this.entries.clear();
+  }
+
   // A weaker resolver. Asking for more than the original allows gives one that
   // resolves nothing.
   narrow(token, inner) {

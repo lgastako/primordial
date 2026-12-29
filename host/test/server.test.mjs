@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { remote } from '../browser/remote.mjs';
 import { nodeHost } from '../node.mjs';
+import { wholeText } from '../reply.mjs';
+import { pause } from '../pause.mjs';
 import { createPageServer, listen } from '../server.mjs';
 import { Versions, makeArtifact } from '../versions.mjs';
 
@@ -39,7 +41,7 @@ async function serving(t, host = nodeHost(bindings, { log: () => {} })) {
   });
   const post = (path, body, headers = { origin }) =>
     ask(path, { method: 'POST', headers, body: JSON.stringify(body) });
-  return { port, token, origin, ask, post, host };
+  return { port, token, origin, ask, post, host, close: () => server.closeAllConnections() };
 }
 
 test('serves the page and its modules, and nothing else', async (t) => {
@@ -112,25 +114,59 @@ test('relays requests, failures and cancelling', async (t) => {
   const { api, restore } = pageOf(s);
   t.after(restore);
   const messages = [{ role: 'user', content: 'x' }];
-  assert.equal(await api.value('complete', { endpoint: 'Chat', messages }), 'hi');
+  assert.equal(await wholeText(api.pieces('Chat', messages)), 'hi');
   assert.deepEqual([...await api.bytes('module')], [0, 97, 115, 109]);
-  await assert.rejects(api.value('complete', { endpoint: 'Compiler', messages }), /bound as compiler, not llm/);
+  await assert.rejects(wholeText(api.pieces('Compiler', messages)), /bound as compiler, not llm/);
   await assert.rejects(api.bytes('compile', { endpoint: 'Compiler', source: 'x' }), /ENOENT/);
   await assert.rejects(api.value('constructor'), /no such operation/);
 
   // Cancelling in the page cancels what the server is doing.
-  const { signal } = await new Promise((resolve) => {
-    const abort = new AbortController();
-    s.host.endpoints.set('Slow', {
-      complete: (_, given) => new Promise((_resolve, reject) => {
-        given.addEventListener('abort', () => reject(new Error('cancelled')));
-        abort.abort();
-        resolve({ signal: given });
-      }),
-    });
-    assert.rejects(api.value('complete', { endpoint: 'Slow', messages }, abort.signal), /cancelled/);
+  const abort = new AbortController();
+  const reached = Promise.withResolvers();
+  s.host.endpoints.set('Slow', {
+    async* stream(_, given) {
+      reached.resolve(given);
+      await pause(60000, given);
+    },
   });
+  const reading = assert.rejects(wholeText(api.pieces('Slow', messages, abort.signal)), /cancelled/);
+  const signal = await reached.promise;
+  abort.abort();
+  await reading;
   if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve); });
+});
+
+test('relays the pieces of a reply as they come', async (t) => {
+  const s = await serving(t);
+  const { api, restore } = pageOf(s);
+  t.after(restore);
+  // The server goes on only when the page has got what there was.
+  const got = [Promise.withResolvers(), Promise.withResolvers()];
+  s.host.endpoints.set('Slow', {
+    async* stream() {
+      yield { thinking: 'h\u00e9\nm' };
+      await got[0].promise;
+      yield { text: 'a' };
+      await got[1].promise;
+      throw new Error('cut off');
+    },
+  });
+  const pieces = [];
+  await assert.rejects(async () => {
+    for await (const piece of api.pieces('Slow', [])) got[pieces.push(piece) - 1].resolve();
+  }, /^Error: cut off$/);
+  assert.deepEqual(pieces, [{ thinking: 'h\u00e9\nm' }, { text: 'a' }]);
+
+  // A server that stops in the middle.
+  s.host.endpoints.set('Slow', {
+    async* stream() {
+      yield { text: 'a' };
+      await pause(20);
+      s.close();
+      await new Promise(() => {});
+    },
+  });
+  await assert.rejects(wholeText(api.pieces('Slow', [])), /lost the connection to the server/);
 });
 
 test('the page keeps versions in the directory of the server', async (t) => {

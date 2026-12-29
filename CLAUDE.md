@@ -686,7 +686,20 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   outside the program: provider, base URL, model, and the *name of an environment
   variable* holding the key (never the key). See `examples/bindings.json`.
 - **LLM adapters** (`host/llm/`): `ollama`, `openai` (any OpenAI-compatible base
-  URL), `anthropic`, and `fake` (scripted replies, for tests). Non-streaming for now.
+  URL), `anthropic`, and `fake` (scripted replies, for tests). An llm endpoint has one
+  operation, `stream(messages, signal)`, an async iterable of `{ thinking }` and `{ text }`
+  pieces. It must throw if the reply was cut off (a limit of tokens, a lost connection), so
+  that half a reply is never taken for a whole one.
+- **Streaming** (`host/reply.mjs`, `Stream` in the prelude). `llmStream` starts a reply
+  (`llm.stream`) and gives `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff
+  (Task (Stream e a)))`. `Wait` is a task, so `awaitAny` can wait for keys as well; it runs
+  `llm.next`, which returns everything that has arrived since the last time, so a slow
+  program gets fewer and longer pieces. Read a stream only once. Cancelling the task that waits
+  for it, or `stopStream`, stops the HTTP request. A failure comes last, after all that arrived
+  before it. `llmComplete` is for programs that only want the whole text.
+- **A stream belongs to the version of the program that opened it** (its token is in that
+  version's grants) and can't be handed over in a swap. It goes on arriving during a trial;
+  confirming stops it, and after a rollback the old version reads on.
 - **Terminals** (`host/tui/`): the program sends a widget tree (`Lines`, `Input`,
   `Rule`, `Status`, `Column`) and reads events (`Key`, `Resize`, `Closed`).
   `layout.mjs` is the device-independent part; `headless.mjs` records frames and plays
@@ -789,6 +802,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   **When the language changes, update `guide`.**
 - The new version stays on trial until the next message is sent, which is what makes
   `/undo` and recovery from a crash work. `/versions` goes back further.
+- Thinking is shown while it arrives and then dropped: it is not kept in the conversation or
+  sent back to the model. A reply that fails is dropped as a whole.
 - `gpt-oss` (20B) manages small changes in about 20 seconds; `qwen3-vl:4b-instruct` failed
   the simplest one tried. The bindings set Ollama's `num_ctx`, because its default
   context silently cuts off the source, and `num_predict`, because the small model can repeat
@@ -800,9 +815,10 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 - **The kernel, grants, approval screen and version rules run in the page**, and the program in a
   web worker (`browser/worker.mjs`). The server compiles, talks to language models, keeps the
-  versions and serves the files; `browser/remote.mjs` is the page's side of that. The page is told the names and
-  interfaces of the bindings but not what is behind them (`publicBinding`), so keep it that way
-  when bindings get new fields.
+  versions and serves the files; `browser/remote.mjs` is the page's side of that (model replies
+  are relayed piece by piece, as lines of JSON). The page is told the names and interfaces of the
+  bindings but not what is behind them (`publicBinding`), so keep it that way when bindings get
+  new fields.
 - **Whoever can use the server can use the models and the compiler, and install versions** that
   `primordial run` starts later without asking. So every path starts with a
   random token, `Host` must be localhost (against DNS rebinding), and POST requests, which are
@@ -829,9 +845,11 @@ ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, w
 round trips), and the Haskell specs run whole programs under the headless host with
 the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). The headless
 terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
-faster and doesn't depend on timing), its `answers` are the keys for the approval screen (used up across approvals), and the fake model `delayMs`, which is how the
-tests make a reply arrive after (or be cancelled before) some keystrokes. To see the real
-terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
+faster and doesn't depend on timing, but the text has to stay on the screen for some
+milliseconds), its `answers` are the keys for the approval screen (used up across approvals),
+and the fake model `delayMs`, which is how the tests make a reply arrive after (or be cancelled
+before) some keystrokes. A fake reply can also be a list of pieces, pauses and failures
+(`["a", {"thinking": "b"}, {"wait": 50}, {"error": "c"}]`). To see the real terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the
 suite.
 

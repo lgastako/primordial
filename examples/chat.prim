@@ -4,7 +4,8 @@
 -- and which terminal those are is decided by the bindings file, not here.
 --
 -- The bot waits for the keyboard and for the model at the same time, so you
--- can keep typing while it thinks, and Escape cancels what it is doing.
+-- can keep typing while it thinks, and Escape cancels what it is doing. What the
+-- model thinks and writes is shown as it arrives.
 --
 -- "/change <what you want>" has the model edit this source. The bot compiles
 -- the result, lets the model fix what doesn't compile, and is replaced by it,
@@ -15,18 +16,23 @@
 -- What the bot can be woken by.
 data Msg
   = Ev Event
-  | Answer (Result LlmError String)
-  | Proposal (Result LlmError String)
+  | Arrived (Stream LlmError Piece)
   | Built (Result CompileError Artifact)
 
 -- What is going on in the background, and the task that will finish it; or the
 -- versions that are being chosen from.
 data Job
   = Idle
-  | Answering (Task Msg)
-  | Writing Change (Task Msg)
+  | Replying Purpose Draft (Task Msg)
   | Building Change (Task Msg)
   | Choosing Handle [Version]
+
+-- What the model has been asked for: an answer, or a change to the bot.
+data Purpose = AnAnswer | AChange Change
+
+-- What has arrived of a reply: what the model thought, which is only shown until
+-- it starts to write, and what it wrote, each with its length.
+data Draft = Draft String Int String Int
 
 -- A change to the bot in the making: the endpoints for it (the bot itself and
 -- the compiler), what was asked for, the source it starts from, the
@@ -143,8 +149,7 @@ loop chat = case chat of
 
 jobTasks : Job -> [Task Msg]
 jobTasks Idle = []
-jobTasks (Answering t) = [t]
-jobTasks (Writing _ t) = [t]
+jobTasks (Replying _ _ t) = [t]
 jobTasks (Building _ t) = [t]
 jobTasks (Choosing _ _) = []
 
@@ -156,8 +161,7 @@ onEvent chat event = case event of
 
 onDone : Chat -> Job -> Msg -> Eff ()
 onDone chat job msg = case (job, msg) of
-  (_, Answer result) -> gotAnswer chat result
-  (Writing change _, Proposal result) -> gotProposal chat change result
+  (Replying purpose draft _, Arrived stream) -> readOn chat purpose draft stream
   (Building change _, Built result) -> gotBuilt chat change result
   _ -> loop chat
 
@@ -223,9 +227,9 @@ cancelJob chat = case chat of
     cancelTasks (jobTasks job)
     case job of
       Idle -> loop (withStatus "" chat)
-      Answering _ ->
+      Replying AnAnswer _ _ ->
         loop (Chat ends (dropLastMessage history) (lastQuestion history <> input) "cancelled" keys Idle stage)
-      Writing change _ -> loop (abandon "cancelled" change chat)
+      Replying (AChange change) _ _ -> loop (abandon "cancelled" change chat)
       Building change _ -> loop (abandon "cancelled" change chat)
       Choosing _ _ -> loop (withJob Idle (withStatus "" chat))
 
@@ -257,18 +261,50 @@ versionNumber (Version number _ _ _) = showInt number
 
 ask : Chat -> String -> Eff ()
 ask chat input = case chat of
-  Chat (Ends res tui llm) history _ status keys job stage -> do
+  Chat ends history _ status keys job stage -> do
     let asked = history ++ [Message User input]
-    request <- llmCompleteTask llm asked
-    loop (Chat (Ends res tui llm) asked "" "thinking... (Esc cancels)" keys (Answering (mapTask Answer request)) stage)
+    request (Chat ends asked "" "" keys job stage) AnAnswer asked
+
+-- Have the model reply to a conversation.
+request : Chat -> Purpose -> [Message] -> Eff ()
+request chat purpose messages = case chat of
+  Chat (Ends _ _ llm) _ _ _ _ _ _ -> do
+    stream <- llmStream llm messages
+    readOn chat purpose (Draft "" 0 "" 0) stream
+
+-- Take in what has arrived of a reply, and wait for more unless that was all.
+readOn : Chat -> Purpose -> Draft -> Stream LlmError Piece -> Eff ()
+readOn chat purpose draft stream = case stream of
+  Next piece rest -> readOn chat purpose (addPiece piece draft) rest
+  Wait next -> do
+    more <- next
+    loop (withStatus (progress purpose draft) (withJob (Replying purpose draft (mapTask Arrived more)) chat))
+  Failed (LlmError e) -> case purpose of
+    AnAnswer -> loop (withStatus ("error: " <> e) chat)
+    AChange change -> loop (abandon ("error: " <> e) change chat)
+  End -> case (purpose, draft) of
+    (AnAnswer, Draft _ _ text _) -> gotAnswer chat text
+    (AChange change, Draft _ _ text _) -> gotProposal chat change text
+
+addPiece : Piece -> Draft -> Draft
+addPiece piece (Draft thought n text m) = case piece of
+  Thinking more -> Draft (thought <> more) (n + stringLength more) text m
+  Writing more -> Draft thought n (text <> more) (m + stringLength more)
+
+-- The status line while the model is busy.
+progress : Purpose -> Draft -> String
+progress purpose (Draft _ n _ m) = doing <> "... " <> count <> "(Esc cancels)"
+  where
+    doing = if m == 0 then "thinking" else case purpose of
+      AnAnswer -> "writing"
+      AChange (Change _ _ _ _ _ left) -> if left == 4 then "writing the change" else "fixing the change"
+    count = if n + m == 0 then "" else showInt (if m == 0 then n else m) <> " characters "
 
 -- An answer arrived for the conversation as it stands (history already ends
 -- with the question).
-gotAnswer : Chat -> Result LlmError String -> Eff ()
-gotAnswer chat result = case chat of
-  Chat ends history input status keys job stage -> case result of
-    Ok text -> loop (withStatus "" (withHistory (history ++ [Message Assistant text]) chat))
-    Err (LlmError e) -> loop (withStatus ("error: " <> e) chat)
+gotAnswer : Chat -> String -> Eff ()
+gotAnswer chat text = case chat of
+  Chat _ history _ _ _ _ _ -> loop (withStatus "" (withHistory (history ++ [Message Assistant text]) chat))
 
 dropLastMessage : [Message] -> [Message]
 dropLastMessage ms = reverse (drop 1 (reverse ms))
@@ -295,24 +331,19 @@ startChange chat wanted = case chat of
 
 -- Ask the model for (another attempt at) a change.
 write : Chat -> Change -> Eff ()
-write chat change = case (chat, change) of
-  (Chat (Ends _ _ llm) _ _ _ _ _ _, Change _ _ _ _ messages left) -> do
-    request <- llmCompleteTask llm messages
-    let status = if left == 4 then "writing the change... (Esc cancels)" else "fixing the change... (Esc cancels)"
-    loop (withStatus status (withJob (Writing change (mapTask Proposal request)) chat))
+write chat change = case change of
+  Change _ _ _ _ messages _ -> request chat (AChange change) messages
 
-gotProposal : Chat -> Change -> Result LlmError String -> Eff ()
-gotProposal chat change result = case change of
-  Change me c wanted source messages left -> case result of
-    Err (LlmError e) -> loop (abandon ("error: " <> e) change chat)
-    Ok reply -> do
-      let answered = Change me c wanted source (messages ++ [Message Assistant reply]) left
-      let new = merge source (codeIn reply)
-      if new == source
-        then retry chat answered "I found no changed definitions in your reply. Put them in a code block."
-        else do
-          building <- compileSourceTask c new
-          loop (withStatus "compiling the change..." (withJob (Building answered (mapTask Built building)) chat))
+gotProposal : Chat -> Change -> String -> Eff ()
+gotProposal chat change reply = case change of
+  Change me c wanted source messages left -> do
+    let answered = Change me c wanted source (messages ++ [Message Assistant reply]) left
+    let new = merge source (codeIn reply)
+    if new == source
+      then retry chat answered "I found no changed definitions in your reply. Put them in a code block."
+      else do
+        building <- compileSourceTask c new
+        loop (withStatus "compiling the change..." (withJob (Building answered (mapTask Built building)) chat))
 
 gotBuilt : Chat -> Change -> Result CompileError Artifact -> Eff ()
 gotBuilt chat change result = case change of
@@ -364,6 +395,8 @@ guide = intercalate "\n"
   , "  `splitOn : Char -> [Char] -> [[Char]]` splits a list of characters."
   , "- The screen is drawn from `data Widget = Lines [String] | Input String String | Rule | Status String | Column [Widget]`."
   , "  There is no colour or other styling."
+  , "- A reply of the language model arrives as a `Stream LlmError Piece`: `data Piece = Thinking String | Writing String`,"
+  , "  `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))`."
   , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
 
 -- The lines of every code block in a reply.
@@ -454,11 +487,20 @@ dropLast s = pack (reverse (drop 1 (reverse (unpack s))))
 screen : [String] -> String -> String -> Widget
 screen lines input status = Column [Lines lines, Rule, Status status, Input "> " input]
 
--- The conversation, or the versions while one is being chosen.
+-- The conversation and what is being written, or the versions while one is
+-- being chosen.
 shownLines : [Message] -> Job -> [String]
 shownLines history job = case job of
   Choosing _ versions -> map showVersion versions
+  Replying _ draft _ -> concatMap showMessage history ++ showDraft draft
   _ -> concatMap showMessage history
+
+-- Nothing is shown before the first piece.
+showDraft : Draft -> [String]
+showDraft (Draft thought n text m)
+  | m > 0 = showMessage (Message Assistant text)
+  | n > 0 = ["(thinking) " <> thought, ""]
+  | otherwise = []
 
 showVersion : Version -> String
 showVersion (Version number _ when note) = showInt number <> ". " <> when <> "  " <> note

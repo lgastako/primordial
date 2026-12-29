@@ -295,6 +295,28 @@ taskFromWire decode w = case w of
   WStr i -> Just (Task i decode)
   _ -> Nothing
 
+-- Streams: values that arrive over time. What comes next is there already
+-- (Next), or has to be waited for with a task (Wait), so a program can wait for
+-- other things as well. A stream can fail, but only at its end; everything that
+-- arrived before that comes first. Read a stream only once: each Wait takes what
+-- has arrived since the last. A stream belongs to the version of the program that
+-- opened it, and stops when another version has taken over.
+
+data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))
+
+mapStream : (a -> b) -> Stream e a -> Stream e b
+mapStream _ End = End
+mapStream _ (Failed e) = Failed e
+mapStream f (Next x rest) = Next (f x) (mapStream f rest)
+mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
+
+-- For a stream that is no longer wanted. Cancelling a task that waits for one
+-- does the same.
+stopStream : Stream e a -> Eff ()
+stopStream (Next _ rest) = stopStream rest
+stopStream (Wait next) = bindEff next cancelTask
+stopStream _ = pure ()
+
 -- Endpoints. A program reaches the world only through named, typed endpoints.
 -- A resolver is a capability: it says which names its holder may resolve, and
 -- can only be narrowed. Resolvers and handles hold tokens that the host gave
@@ -374,6 +396,37 @@ llmComplete h messages = do
 -- The same, started in the background.
 llmCompleteTask : Handle -> [Message] -> Eff (Task (Result LlmError String))
 llmCompleteTask h messages = spawn "llm.complete" (completeRequest h messages) decodeCompletion
+
+-- The same, as it is being written. Some models think first, and show it.
+
+data Piece = Thinking String | Writing String
+
+llmStream : Handle -> [Message] -> Eff (Stream LlmError Piece)
+llmStream h messages = do
+  r <- perform "llm.stream" (completeRequest h messages)
+  pure (case wireField "stream" r of
+    Just stream -> Wait (nextPieces stream)
+    Nothing -> Failed (LlmError (wireError r)))
+
+nextPieces : Wire -> Eff (Task (Stream LlmError Piece))
+nextPieces stream = spawn "llm.next" (WObj [("stream", stream)]) (decodePieces stream)
+
+-- What has arrived, and then the end if that was all.
+decodePieces : Wire -> Wire -> Stream LlmError Piece
+decodePieces stream r = case wireField "pieces" r of
+  Just (WList pieces) -> foldr Next rest (mapMaybe decodePiece pieces)
+  _ -> rest
+  where
+    rest = case (wireField "error" r, wireField "end" r) of
+      (Just _, _) -> Failed (LlmError (wireError r))
+      (_, Just _) -> End
+      _ -> Wait (nextPieces stream)
+
+decodePiece : Wire -> Maybe Piece
+decodePiece w = case (wireField "thinking" w, wireField "text" w) of
+  (Just (WStr text), _) -> Just (Thinking text)
+  (_, Just (WStr text)) -> Just (Writing text)
+  _ -> Nothing
 
 -- Terminals: a screen described as a tree of widgets, and a stream of events.
 

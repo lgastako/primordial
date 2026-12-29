@@ -1,5 +1,7 @@
 // Asking the server the page came from (serve.mjs) for what a page can't do.
 
+import { linesOf } from '../lines.mjs';
+
 // `base` is the address the operations are under; when `ended` is aborted, so
 // is every request.
 export function remote(base, ended) {
@@ -29,6 +31,24 @@ export function remote(base, ended) {
     (await post(operation, request, signal)).json();
   return {
     value,
+    // The reply of a language model as it arrives (reply.mjs).
+    async* pieces(endpoint, messages, signal = undefined) {
+      const { body } = await post('stream', { endpoint, messages }, signal);
+      try {
+        for await (const line of linesOf(body)) {
+          if (line === '') continue;
+          const { end, error, ...piece } = JSON.parse(line);
+          if (error !== undefined) throw new Error(error);
+          if (end) return;
+          yield piece;
+        }
+      } catch (e) {
+        if (e.name === 'AbortError') throw new Error('cancelled');
+        if (e instanceof TypeError) throw new Error('lost the connection to the server');
+        throw e;
+      }
+      throw new Error('lost the connection to the server');
+    },
     bytes: async (operation, request = {}, signal = undefined) => bytesOf(await post(operation, request, signal)),
 
     // The store (store.mjs) that the server keeps versions of the program in.

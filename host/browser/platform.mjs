@@ -20,7 +20,7 @@ export function browserPlatform({ server, screen, log, quit }) {
   return {
     makers: {
       llm: relayed((endpoint) => ({
-        complete: (messages, signal) => server.value('complete', { endpoint, messages }, signal),
+        stream: (messages, signal) => server.pieces(endpoint, messages, signal),
       })),
       compiler: relayed((endpoint) => ({
         compile: async (source, signal) =>

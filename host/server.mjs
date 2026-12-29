@@ -72,7 +72,8 @@ function publicBinding(host, name, binding) {
 }
 
 // What the page can ask for: each takes the request and a signal that is aborted
-// when the page has given up, and returns bytes or a value to send as JSON.
+// when the page has given up, and returns bytes, a value to send as JSON, or an
+// async iterable of values to send as they come (sendLines).
 function operations(host, { name, source, module }) {
   const store = () => {
     if (host.versionsDir === null) throw new Error('no versions are kept here');
@@ -86,7 +87,7 @@ function operations(host, { name, source, module }) {
         .map(([n, binding]) => [n, publicBinding(host, n, binding)])),
     }),
     module: () => module,
-    complete: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').complete(messages, signal),
+    stream: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').stream(messages, signal),
     compile: async ({ endpoint, source: text }, signal) =>
       (await host.endpoint(endpoint, 'compiler').compile(text, signal)).bytes,
 
@@ -160,7 +161,8 @@ export function createPageServer(host, program, token = randomBytes(24).toString
     res.on('close', () => gone.abort());
     try {
       const result = await perform[operation](await readJson(req), gone.signal);
-      if (result instanceof Uint8Array) send(200, 'application/octet-stream', result);
+      if (result[Symbol.asyncIterator]) await sendLines(res, result);
+      else if (result instanceof Uint8Array) send(200, 'application/octet-stream', result);
       else send(200, 'application/json', JSON.stringify(result));
     } catch (e) {
       if (!res.destroyed) send(422, 'application/json', JSON.stringify({ error: String(e?.message ?? e) }));
@@ -174,6 +176,22 @@ export function createPageServer(host, program, token = randomBytes(24).toString
     });
   });
   return { server, token };
+}
+
+// Send values as they come, each as a line of JSON, and then { end: true }, or
+// { error } if there was a failure on the way.
+async function sendLines(res, values) {
+  res.writeHead(200, { ...HEADERS, 'content-type': 'application/x-ndjson' });
+  const line = (value) => {
+    if (!res.destroyed) res.write(`${JSON.stringify(value)}\n`);
+  };
+  try {
+    for await (const value of values) line(value);
+    line({ end: true });
+  } catch (e) {
+    line({ error: String(e?.message ?? e) });
+  }
+  res.end();
 }
 
 async function readJson(req) {

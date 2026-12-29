@@ -140,7 +140,44 @@ spec_swap = describe "hot swapping" $ do
     runs (swapWith askFirst "taskToWire task" [ "reply <- awaitAny [task]", "consolePrint out (\"old: \" <> shown reply)" ]
       (version (collect "new: ")) <> T.unlines shownDef)
       >>= (`shouldBe` Right "new: the reply\nold: the new version ended before it confirmed\nold: the reply")
+  it "leaves a stream with the old version, which reads on if the new one fails" $ do
+    b <- withReply "[\"a\", {\"wait\": 100}, \"b\", {\"wait\": 100}, \"c\"]"
+    runProgram (swapWith openStream "taskToWire task" [ "text <- textOf (Wait (pure task))", "consolePrint out (\"old: \" <> text)" ]
+      (version (collectPiece <> [ "consolePrint out (\"new: \" <> text)" ]) <> T.unlines textOf) <> T.unlines textOf) b
+      >>= (`shouldBe` Right "new: a, then no stream\nold: the new version ended before it confirmed\nold: abc")
+  it "stops the stream of the old version once the new one has confirmed" $ do
+    b <- withReply "[{\"wait\": 60000}, \"a\"]"
+    runProgram (swapWith openStream "taskToWire task" []
+      (version ([ "selfConfirm self" ] <> collectPiece <> [ "consolePrint out (\"new: \" <> text)" ]) <> T.unlines textOf)) b
+      >>= (`shouldBe` Right "new: , then cancelled")
   where
+    withReply reply = T.replace "\"the reply\"" reply . T.replace "\"delayMs\": 100, " "" <$> bindings
+    openStream =
+      [ "slow <- resolve res \"llm\" \"Slow\""
+      , "stream <- case slow of"
+      , "  Ok llm -> llmStream llm []"
+      , "  Err _ -> pure End"
+      , "task <- case stream of"
+      , "  Wait next -> next"
+      , "  _ -> pure (Task \"\" (\\_ -> End))" ]
+    -- The new version gets the task, but not the stream it is for.
+    collectPiece =
+      [ "text <- textOf (case taskFromWire (decodePieces (WStr \"made up\")) state of"
+      , "  Just t -> Wait (pure t)"
+      , "  Nothing -> End)" ]
+    textOf =
+      [ "textOf : Stream LlmError Piece -> Eff String"
+      , "textOf s = case s of"
+      , "  End -> pure \"\""
+      , "  Failed (LlmError e) -> pure (\", then \" <> (if e == \"not a valid stream\" then \"no stream\" else e))"
+      , "  Next (Writing t) rest -> mapEff (\\more -> t <> more) (textOf rest)"
+      , "  Next _ rest -> textOf rest"
+      , "  Wait next -> do"
+      , "    t <- next"
+      , "    r <- awaitAny [t]"
+      , "    case r of"
+      , "      Just more -> textOf more"
+      , "      Nothing -> pure \"no task\"" ]
     askFirst =
       [ "slow <- resolve res \"llm\" \"Slow\""
       , "task <- case slow of"

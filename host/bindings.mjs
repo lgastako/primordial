@@ -10,6 +10,7 @@
 
 import { approve } from './approve.mjs';
 import { matchesName } from './grants.mjs';
+import { Reply, wholeText } from './reply.mjs';
 import { memoryStore } from './store.mjs';
 import { Versions } from './versions.mjs';
 
@@ -205,7 +206,18 @@ export class Host {
       case 'task.cancel':
         return this.cancel(req.id);
       case 'llm.complete':
-        return { text: await open('llm').complete(req.messages, signal) };
+        return { text: await wholeText(open('llm').stream(req.messages, signal)) };
+      // A reply that is read while it is being written: starting it returns at
+      // once, and asking for what is next waits until something has arrived.
+      // Cancelling a task that waits for it stops it.
+      case 'llm.stream': {
+        const llm = open('llm');
+        const reply = new Reply((given) => llm.stream(req.messages, given));
+        reply.stopWith(signal);
+        return { stream: grants.issue({ reply }) };
+      }
+      case 'llm.next':
+        return await grants.reply(req.stream).next(signal);
       case 'compiler.compile': {
         const artifact = await open('compiler').compile(req.source, signal);
         this.versions.offer(artifact);

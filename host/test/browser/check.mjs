@@ -78,6 +78,17 @@ test('the chat bot talks, changes itself after approval, and undoes it', async (
   await page.until('The program has ended');
 });
 
+test('a reply is shown while it arrives, and Escape stops it', async (t) => {
+  const page = await open(t, chat, chatBindings([[{ thinking: 'hmm' }, { wait: 500 }, 'Hel', { wait: 60000 }, 'lo']]));
+  await page.until('Enter sends');
+  await page.say('hi', '(thinking) hmm');
+  await page.until('thinking... 3 characters');
+  await page.until('bot: Hel');
+  await page.until('writing... 3 characters');
+  await page.key('Escape');
+  await page.until('cancelled');
+});
+
 test('versions are shared with `primordial run`, and last', async (t) => {
   const bindings = chatBindings([relabel]);
   bindings.Self.versions = 'kept';
