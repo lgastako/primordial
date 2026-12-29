@@ -1,0 +1,9 @@
+{
+  "Terminal": { "interface": "tui", "implementation": "ansi" },
+  "Chat": {
+    "interface": "llm",
+    "provider": "ollama",
+    "baseUrl": "http://localhost:11434",
+      "model": "gpt-oss:latest"
+  }
+}
