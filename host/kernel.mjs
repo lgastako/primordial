@@ -6,56 +6,79 @@
 //   Done a                       (tag 0)
 //   Perform op request resume    (tag 1)
 // so the kernel loops: perform the request, resume the program with the
-// response, until it is done. Each step returns promptly, so the loop doesn't
-// grow the stack and the host is free to be asynchronous.
+// response, until it is done. The program computes in a thread of its own
+// (program.mjs), so the kernel and every endpoint stay responsive meanwhile, and
+// the kernel can stop a program that would never finish: one on trial when it
+// has computed for too long, any other when its user presses Ctrl-C and it
+// doesn't react.
 //
 // Swapping. `self.swap` names a compiled artifact and gives the state to hand
 // over. The new version starts at `resume` in an instance of its own, on
 // trial. First the host asks for approval, if the binding says so (approve.mjs).
 // The old version is left where it is, suspended in its request. If the
-// new version confirms, the old one is dropped. If it traps, declines or ends
-// before that, the old version's request returns with the reason and it
+// new version confirms, the old one is dropped. If it traps, declines, ends or
+// is stopped before that, the old version's request returns with the reason and it
 // carries on. So a swap that works never returns to the program that asked.
 //
 // Versions. A version that confirms is recorded (versions.mjs) and is what the
 // program starts from next time; one that fails its trial leaves no trace.
 // Going back to a recorded version is a swap like any other.
 
-import { Runtime } from './wasm.mjs';
 import { Grants } from './grants.mjs';
+import { Program } from './program.mjs';
 import { localTime } from './versions.mjs';
-import { copyWire, fromWire, objectFields, toWire } from './wire.mjs';
 
 // Run an artifact until it, or a version that replaced it, is done.
 export async function runKernel(host, artifact) {
-  let current = start(await Runtime.fromBytes(artifact.bytes), artifact, 'main');
-  let trial = null;   // { previous, resume, note } while a new version is on trial
+  const running = new Set();   // at most two: the current version, and the one before it during a trial
+  const load = async (loaded) => {
+    const version = { program: await Program.load(loaded.bytes), grants: new Grants(), artifact: loaded };
+    running.add(version);
+    return version;
+  };
+  const drop = (version) => {
+    running.delete(version);
+    return version.program.stop();
+  };
+  try {
+    await runVersions(host, await load(artifact), load, drop);
+  } finally {
+    await Promise.all([...running].map(drop));
+  }
+}
 
-  const rollBack = (reason) => {
-    const { previous, resume } = trial;
+async function runVersions(host, first, load, drop) {
+  let current = first;
+  let trial = null;   // { previous, note, limit } while a new version is on trial
+  // What the current version is to be told next.
+  let message = { entry: 'main', resolver: current.grants.root };
+
+  const rollBack = async (reason) => {
+    const failed = current;
+    current = trial.previous;
     trial = null;
+    message = { response: { error: reason } };
     host.rollBackTrial();
-    current = previous;
-    current.eff = current.rt.apply(resume, toWire(current.rt, { error: reason }));
+    await drop(failed);
   };
 
   for (;;) {
     // Anything the program does may trap, including evaluating its request.
     let step;
     try {
-      step = nextRequest(current);
+      step = await compute(host, current.program, message, trial?.limit);
     } catch (e) {
       if (!trial) throw e;
-      rollBack(e.message);
+      await rollBack(e.message);
       continue;
     }
-    if (step === null) {
+    if (step.done) {
       if (!trial) return;
-      rollBack('the new version ended before it confirmed');
+      await rollBack('the new version ended before it confirmed');
       continue;
     }
 
-    const { op, request, resume } = step;
+    const { op, request } = step;
     let response;
     let declined = null;
     try {
@@ -66,23 +89,31 @@ export async function runKernel(host, artifact) {
           break;
         case 'self.swap': {
           if (trial) throw new Error('this version has not confirmed yet, so it cannot be replaced');
-          const next = await host.versions.load(request.artifact);
-          const nextRt = await instantiate(next);
-          const state = copyWire(current.rt, step.state, nextRt);
-          if (!await host.approves(self, current.artifact.source, next.source)) {
-            throw new Error('the change was refused');
+          const next = await load(await host.versions.load(request.artifact));
+          try {
+            if (!next.program.canResume) {
+              throw new Error("the new version has no 'resume : Resolver -> Wire -> Eff ()'");
+            }
+            if (step.stateError !== undefined) throw new Error(step.stateError);
+            if (!await host.approves(self, current.artifact.source, next.artifact.source)) {
+              throw new Error('the change was refused');
+            }
+          } catch (e) {
+            await drop(next);
+            throw e;
           }
-          const started = start(nextRt, next, 'resume', state);
-          trial = { previous: current, resume, note: String(request.note ?? '') };
+          trial = { previous: current, note: String(request.note ?? ''), limit: host.trialLimit(self) };
           host.beginTrial();
-          current = started;
+          current = next;
+          message = { entry: 'resume', resolver: next.grants.root, state: step.state };
           continue;
         }
         case 'self.confirm':
           if (trial) {
-            const { note } = trial;
+            const { note, previous } = trial;
             trial = null;
             host.commitTrial();
+            await drop(previous);
             await record(host, current.artifact, note);
           }
           response = {};
@@ -103,28 +134,37 @@ export async function runKernel(host, artifact) {
     } catch (e) {
       response = { error: String(e && e.message ? e.message : e) };
     }
-    if (declined !== null) {
-      rollBack(declined);
-      continue;
-    }
-
-    try {
-      current.eff = current.rt.apply(resume, toWire(current.rt, response ?? null));
-    } catch (e) {
-      if (!trial) throw e;
-      rollBack(e.message);
-    }
+    if (declined !== null) await rollBack(declined);
+    else message = { response: response ?? null };
   }
 }
 
-// A version of the program, about to run from an entry point that takes a
-// resolver and then the given arguments.
-function start(rt, artifact, entry, ...args) {
-  const grants = new Grants();
-  // data Resolver = Resolver String
-  const resolver = rt.mkCon(0, [rt.mkStr(grants.root)]);
-  const eff = [resolver, ...args].reduce((f, a) => rt.apply(f, a), rt.global(entry));
-  return { rt, grants, artifact, eff };
+// Let the program compute its next request, for at most `limit` milliseconds if
+// there is a limit. Pressing Ctrl-C meanwhile is held back: a program that
+// finishes soon after gets the key as usual, and one that doesn't is stopped.
+export async function compute(host, program, message, limit = null, grace = 1000) {
+  const timers = [];
+  const stopAfter = (ms, reason, note = () => {}) => {
+    timers.push(setTimeout(() => {
+      note();
+      program.stop(reason).catch(() => {});
+    }, ms));
+  };
+  let deliver = null;
+  let stopping = false;
+  if (limit !== null) stopAfter(limit, `it was still computing after ${limit / 1000} s`);
+  host.interrupt = (key) => {
+    if (deliver) return;
+    deliver = key;
+    stopAfter(grace, 'stopped with Ctrl-C, because it was busy computing', () => { stopping = true; });
+  };
+  try {
+    return await program.step(message);
+  } finally {
+    host.interrupt = null;
+    timers.forEach(clearTimeout);
+    if (!stopping) deliver?.();
+  }
 }
 
 // Keep a version that has confirmed. It is running and has been approved, so if
@@ -135,27 +175,4 @@ async function record(host, artifact, note) {
   } catch (e) {
     host.log(`primordial: this change will be lost at the end, because it could not be saved: ${e.message}`);
   }
-}
-
-// An instance of a new version, with nothing run yet.
-async function instantiate(artifact) {
-  const rt = await Runtime.fromBytes(artifact.bytes);
-  if (!rt.has('resume')) {
-    throw new Error("the new version has no 'resume : Resolver -> Wire -> Eff ()'");
-  }
-  return rt;
-}
-
-// The program's next request, fully evaluated, or null when it is done. The
-// state given to a swap stays in the program's own memory, to be copied
-// exactly instead of going through JavaScript values.
-function nextRequest({ rt, eff }) {
-  if (rt.tag(eff) === 0) return null;
-  const op = rt.str(rt.field(eff, 0));
-  const wire = rt.field(eff, 1);
-  const resume = rt.field(eff, 2);
-  if (op !== 'self.swap') return { op, request: fromWire(rt, wire) ?? {}, resume };
-  const { state, ...fields } = objectFields(rt, wire);
-  const request = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, fromWire(rt, v)]));
-  return { op, request, state, resume };
 }

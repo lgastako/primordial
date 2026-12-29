@@ -26,7 +26,6 @@ import qualified Data.Text       as T
 import Primordial.Compile ( compileModule
                           , compileProgram
                           )
-import Primordial.Host    ( nodeCommand )
 
 -- | Compile a program, write the module to a temporary file, and pass its
 -- path to the action; the file is removed afterwards.
@@ -47,7 +46,7 @@ withWasm compile src act = case compile "test.prim" src of
 -- | Run @node script args...@ from the repository root.
 runNode :: FilePath -> [[Char]] -> IO (Either Text Text)
 runNode script args = do
-  (code, out, err) <- uncurry readProcessWithExitCode (nodeCommand (script : args)) ""
+  (code, out, err) <- readProcessWithExitCode "node" (script : args) ""
   pure $ if code == ExitSuccess
     then Right (T.strip (cs out))
     else Left (T.strip (cs err))

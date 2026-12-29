@@ -60,7 +60,9 @@ function createSelf(binding) {
     throw new Error('the binding must say who approves changes: '
       + '"approve" is the name of a terminal endpoint to ask on, or false for nobody');
   }
-  return { approve };
+  const { trialTimeoutMs = 10000 } = binding;
+  if (!(trialTimeoutMs > 0)) throw new Error('"trialTimeoutMs" must be a positive number');
+  return { approve, trialTimeoutMs };
 }
 
 // Every request comes with the grants of the program version that made it
@@ -69,7 +71,18 @@ function createSelf(binding) {
 export class Host {
   constructor(bindings, io = {}) {
     this.bindings = bindings;
-    this.io = io;
+    // An endpoint that reads the keyboard calls `interrupt` on Ctrl-C, with a
+    // function that passes the key on to the program. While the program computes
+    // the kernel takes charge of that (kernel.mjs); otherwise this is false.
+    this.interrupt = null;
+    this.io = {
+      ...io,
+      interrupt: (deliver) => {
+        if (!this.interrupt) return false;
+        this.interrupt(deliver);
+        return true;
+      },
+    };
     this.endpoints = new Map();
     this.write = io.log ?? ((msg) => process.stderr.write(msg + '\n'));
     this.held = [];
@@ -91,6 +104,11 @@ export class Host {
   async approves(name, before, after) {
     const { approve: terminal } = this.endpoint(name, 'self');
     return terminal === false || approve(this.endpoint(terminal, 'tui'), before, after);
+  }
+
+  // How long a new version may compute without a pause while it is on trial.
+  trialLimit(name) {
+    return this.endpoint(name, 'self').trialTimeoutMs;
   }
 
   // Tasks: a request started in the background. The program spawns one,

@@ -111,3 +111,27 @@ test('cancelling an answered request leaves a later one alone', async () => {
   assert.deepEqual(await second, { type: 'key', key: 'b' });
   tui.close();
 });
+
+test('Ctrl-C goes through the kernel while it takes charge of it', async () => {
+  const t = fakeTerminal();
+  let held = null;
+  let computing = true;
+  const interrupt = (deliver) => {
+    if (computing) held = deliver;
+    return computing;
+  };
+  const tui = ansi({}, { ...t, interrupt });
+  const next = tui.nextEvent();
+  let got = null;
+  next.then((e) => { got = e; });
+  t.stdin.emit('data', '\x03');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(got, null);
+  held();
+  assert.deepEqual(await next, { type: 'key', key: 'Ctrl-C' });
+  computing = false;
+  const later = tui.nextEvent();
+  t.stdin.emit('data', '\x03');
+  assert.deepEqual(await later, { type: 'key', key: 'Ctrl-C' });
+  tui.close();
+});

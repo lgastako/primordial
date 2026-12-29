@@ -56,11 +56,15 @@ export function ansi(binding, io = {}) {
 
   const onData = (chunk) => {
     for (const event of parser.feed(chunk)) {
-      // Ctrl-C always works, even while the program is busy and not reading
-      // events (a stuck request, say).
-      if (event.key === 'Ctrl-C' && !waiting && !taken) {
-        restore();
-        process.exit(130);
+      // Ctrl-C always works: the kernel stops a program that is computing and
+      // doesn't react, and one that isn't reading events (because of a stuck
+      // request, say) is ended here.
+      if (event.key === 'Ctrl-C' && !taken) {
+        if (io.interrupt?.(() => push(event))) continue;
+        if (!waiting) {
+          restore();
+          process.exit(130);
+        }
       }
       push(event);
     }

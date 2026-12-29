@@ -108,6 +108,10 @@ spec_swap = describe "hot swapping" $ do
       "new\nold: runtime error: divide by zero"
     fails "recurses too deeply" [ "consolePrint out (showInt (length2 (replicate 100000000 1)))", "where", "  length2 xs = case xs of", "    [] -> 0", "    _ :: r -> 1 + length2 r" ]
       "old: runtime error: stack overflow (recursion too deep)"
+    it "computes for ever" $ do
+      b <- T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" <$> bindings
+      r <- runProgram (swapTo "WInt 1" (version [ "consolePrint out \"new\"", "consolePrint out (showInt (spin 0))", "where", "  spin n = if n < 0 then n else spin (n + 1)" ])) b
+      r `shouldBe` Right "new\nold: it was still computing after 0.3 s"
     fails "declines the state" [ "selfDecline self \"not this\"", "consolePrint out \"unreachable\"" ]
       "old: the new version declined: not this"
     fails "ends before confirming" [ "consolePrint out \"new\"" ]

@@ -109,9 +109,10 @@ with hosts, ports, URLs, credentials or file paths.
    edit the bot's own source. See "The self-changing chat bot" below.
 8. **Changes that last** (done): versions of a program are kept in a content-addressed
    store, and it starts from the latest. See "Keeping versions" below.
+9. **Versions run in worker threads** (done), so the kernel can stop one that hangs. See
+   "Threads" below.
 
-Next: run program versions in a worker thread, so that the kernel can stop one that hangs
-(git-bug 58c6eae). After that: the browser, with the version store on IndexedDB.
+Next: the browser, with the version store on IndexedDB.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -635,10 +636,11 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
     passed along undemanded don't grow chains.
 - **Known limit:** state that is updated but never looked at still accumulates
   thunks when the update isn't arithmetic. Use `seq` or `$!`.
-- **The stack:** recursion that isn't in tail position uses the WASM stack.
-  `Host.nodeCommand` runs Node with a 256 MB stack (64 MB on macOS), good for
-  about a million calls on Linux; browsers will not allow that (Node's default of
-  about 1 MB lasts for some ten thousand). Overflow is reported as a runtime error.
+- **The stack:** recursion that isn't in tail position uses the WASM stack. Programs run in a
+  worker thread with a 256 MB stack (`STACK_MB` in `host/program.mjs`), good for some
+  millions of calls, whatever `ulimit -s` says; browsers will not allow that (Node's default
+  for the main thread, about 1 MB, lasts for some ten thousand). Overflow is reported as a
+  runtime error. Tested on Linux only.
 - The module has no imports. It exports `init`, `apply`, `get_main`,
   `get_resume` (if defined), and accessors (`con_tag`, `str_at`, ...) so the host can build
   and inspect values. The accessors force, so the host never sees a thunk, but any of
@@ -712,10 +714,9 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   SHA-256 that covers both the source and the module, or a `CompileError`. The host runs `primordial build --program`
   with the executable that started it, or the binding's `command`.
 - `selfSwap self artifact state` (interface `self`) starts the new version at `resume`, in a
-  WASM instance and with grants of its own. The state is a `Wire`, copied exactly
-  (`copyWire`). **It returns only if the swap failed**, with the reason.
+  WASM instance and with grants of its own. The state is a `Wire`, copied exactly. **It returns only if the swap failed**, with the reason.
 - **Trial and rollback.** The old version stays suspended in its `selfSwap` request until
-  the new one calls `selfConfirm`. If the new one traps, calls `selfDecline` or ends
+  the new one calls `selfConfirm`. If the new one traps, hangs, calls `selfDecline` or ends
   first, the old one resumes. Confirm as late as is practical: after it, a crash ends
   the program. A version on trial can't itself swap.
 - **Tasks outlive versions.** Hand over the ones still running with `taskToWire` and
@@ -731,8 +732,21 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   version runs nothing before the answer.
 - **`self` is the most powerful endpoint**: whoever holds it can install code that gets
   the full resolver. Never pass it to code that isn't trusted.
-- **Limits:** a new version that computes for ever can't be interrupted (it shares the
-  host's thread), and effects performed during a trial are not undone.
+- **Limits:** effects performed during a trial are not undone.
+
+### Threads (`host/program.mjs`, `host/worker.mjs`)
+
+- **Each version runs in a worker thread of its own**; the kernel, grants and endpoints stay on
+  the main thread. Program values never leave the worker: requests and responses cross as plain
+  data, and the state of a swap as `toExact`/`fromExact` (`wire.mjs`), which lose nothing.
+- **So the kernel can stop a version that computes for ever** (`compute` in `kernel.mjs`). One
+  on trial is rolled back when a single step takes longer than the `self` binding's
+  `trialTimeoutMs` (10 s by default). Otherwise there is no limit, because a long
+  computation can be legitimate, but Ctrl-C stops a program that is computing and doesn't
+  get to the key within a second. The key is used up by that, so on trial it goes back to the
+  old version instead of quitting it.
+- Only computing is limited. A version that performs effects in an endless loop is not caught.
+- Running out of memory ends the worker, not the host, and counts as a failure like a trap.
 
 ### Keeping versions (`host/versions.mjs`, `host/store.mjs`)
 

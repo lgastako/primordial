@@ -57,7 +57,7 @@ import Primordial.Compile       ( Checked( checkedTypes, checkedUser )
                                 , compileModule
                                 , compileProgram
                                 )
-import Primordial.Host         ( nodeCommand, withHostDir )
+import Primordial.Host         ( withHostDir )
 import Primordial.Syntax        ( parseProgram
                                 , renderSyntaxError
                                 )
@@ -220,7 +220,7 @@ runNode script wasm bindings source start = do
   requireNode
   -- For the compiler endpoint: programs are compiled by this same executable.
   setEnv "PRIMORDIAL_COMPILER" =<< getExecutablePath
-  (_, _, _, ph) <- createProcess (uncurry proc (nodeCommand ([script, wasm, "--bindings", bindings, "--source", source] <> startArgs)))
+  (_, _, _, ph) <- createProcess (proc "node" ([script, wasm, "--bindings", bindings, "--source", source] <> startArgs))
     `catch` \(e :: IOException) ->
       die ("could not start node (version 22 or later is needed): " <> show e)
   waitForProcess ph

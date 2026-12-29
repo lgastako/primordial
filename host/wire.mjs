@@ -64,26 +64,34 @@ export function objectFields(rt, v) {
     .map((pair) => [rt.str(rt.field(pair, 0)), rt.field(pair, 1)]));
 }
 
-// Copy a Wire value from one instance to another. This is exact, which going
-// through fromWire and toWire is not: JavaScript numbers can't hold every Int,
-// and objects can't hold repeated keys. It evaluates the whole value.
-export function copyWire(from, v, to) {
-  const tag = from.tag(v);
-  const string = (s) => to.mkBytes(from.bytes(s));
-  switch (tag) {
-    case W_NULL: return to.mkCon(W_NULL);
-    case W_BOOL: return to.mkCon(W_BOOL, [to.mkCon(from.tag(from.field(v, 0)))]);
-    case W_INT: return to.mkCon(W_INT, [to.mkInt(from.int(from.field(v, 0)))]);
-    case W_STR: return to.mkCon(W_STR, [string(from.field(v, 0))]);
-    case W_LIST: {
-      const items = listToArray(from, from.field(v, 0)).map((x) => copyWire(from, x, to));
-      return to.mkCon(W_LIST, [arrayToList(to, items)]);
-    }
-    case W_OBJ: {
-      const pairs = listToArray(from, from.field(v, 0)).map((pair) =>
-        to.mkCon(0, [string(from.field(pair, 0)), copyWire(from, from.field(pair, 1), to)]));
-      return to.mkCon(W_OBJ, [arrayToList(to, pairs)]);
-    }
+// A Wire value as plain data that can be sent to another thread, and back.
+// This is exact, which going through fromWire and toWire is not: JavaScript
+// numbers can't hold every Int, strings can't hold every sequence of bytes, and
+// objects can't hold repeated keys. It evaluates the whole value.
+//
+//   null, true, false, 1n, bytes, { list: [value] }, { pairs: [[bytes, value]] }
+export function toExact(rt, v) {
+  switch (rt.tag(v)) {
+    case W_NULL: return null;
+    case W_BOOL: return rt.tag(rt.field(v, 0)) === 1;
+    case W_INT: return rt.int(rt.field(v, 0));
+    case W_STR: return rt.bytes(rt.field(v, 0));
+    case W_LIST: return { list: listToArray(rt, rt.field(v, 0)).map((x) => toExact(rt, x)) };
+    case W_OBJ:
+      return {
+        pairs: listToArray(rt, rt.field(v, 0)).map((pair) =>
+          [rt.bytes(rt.field(pair, 0)), toExact(rt, rt.field(pair, 1))]),
+      };
     default: throw new Error('not a Wire value');
   }
+}
+
+export function fromExact(rt, x) {
+  if (x === null) return rt.mkCon(W_NULL);
+  if (typeof x === 'boolean') return rt.mkCon(W_BOOL, [rt.mkCon(x ? 1 : 0)]);
+  if (typeof x === 'bigint') return rt.mkCon(W_INT, [rt.mkInt(x)]);
+  if (x instanceof Uint8Array) return rt.mkCon(W_STR, [rt.mkBytes(x)]);
+  if (x.list) return rt.mkCon(W_LIST, [arrayToList(rt, x.list.map((y) => fromExact(rt, y)))]);
+  return rt.mkCon(W_OBJ, [arrayToList(rt,
+    x.pairs.map(([k, y]) => rt.mkCon(0, [rt.mkBytes(k), fromExact(rt, y)])))]);
 }

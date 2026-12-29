@@ -1,11 +1,15 @@
 // Print the value of the program's `main` (for programs whose main is a
 // plain value): node host/show.mjs program.wasm
-import { Runtime } from './wasm.mjs';
+import { readFileSync } from 'node:fs';
+import { Program } from './program.mjs';
 
+let program = null;
 try {
-  const rt = await Runtime.load(process.argv[2]);
-  console.log(rt.show(rt.global('main')));
+  program = await Program.load(readFileSync(process.argv[2]));
+  console.log((await program.step({ show: true })).shown);
 } catch (e) {
   console.error(e.message);
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  await program?.stop();
 }

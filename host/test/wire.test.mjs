@@ -23,7 +23,7 @@ if (!wasm) {
 }
 
 const { Runtime } = await import('../wasm.mjs');
-const { fromWire, toWire } = await import('../wire.mjs');
+const { fromExact, fromWire, toExact, toWire } = await import('../wire.mjs');
 
 test('round-trips JSON-like values through the wasm module', { skip: !built }, async () => {
   const rt = await Runtime.load(wasm);
@@ -32,4 +32,14 @@ test('round-trips JSON-like values through the wasm module', { skip: !built }, a
     { a: 1, b: { c: ['x'] } },
   ];
   for (const s of samples) assert.deepEqual(fromWire(rt, toWire(rt, s)), s);
+});
+
+test('exact values survive being sent to another instance', { skip: !built }, async () => {
+  const [a, b] = [await Runtime.load(wasm), await Runtime.load(wasm)];
+  const bytes = (...xs) => new Uint8Array(xs);
+  const value = { list: [null, true, false, 9007199254740993n, -(2n ** 63n), bytes(), bytes(255, 65),
+    { list: [] }, { pairs: [[bytes(107), 1n], [bytes(107), { pairs: [] }]] }] };
+  const sent = structuredClone(toExact(a, fromExact(a, value)));
+  assert.deepEqual(sent, value);
+  assert.deepEqual(toExact(b, fromExact(b, sent)), value);
 });

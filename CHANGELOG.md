@@ -8,6 +8,9 @@ and this project adheres to the
 
 ## Unreleased
 
+- Programs run in a worker thread, so one that computes for ever can be stopped: on trial after
+  `trialTimeoutMs` (in the `self` binding, 10 s by default), and otherwise with Ctrl-C.
+  The 256 MB stack no longer depends on `ulimit` (tested on Linux only).
 - Changes last: the host keeps every installed version of a program, if the `self`
   binding names a directory (`versions`), and starts from the latest one, or from the
   file if that has been edited. `primordial run` has `--version N` and `--fresh`.
@@ -29,8 +32,8 @@ and this project adheres to the
   evaluated when first needed, and at most once. Recursive values and infinite
   data work. Strictness analysis keeps accumulator loops in constant space.
   `seq` and `$!` force evaluation, and `foldl` evaluates its accumulator.
-- `primordial run` gives Node a 256 MB stack (64 MB on macOS), and reports a stack
-  overflow as a runtime error.
+- `primordial run` gives programs a 256 MB stack, and reports a stack overflow as a
+  runtime error.
 - Concurrency: background tasks (`spawn`, `awaitAny`, `cancelTask`) in the prelude
   and host. The chat bot now keeps taking keystrokes while the model thinks, and
   Escape cancels the request (which aborts the HTTP call). The node host also
