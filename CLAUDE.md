@@ -629,6 +629,23 @@ different GHC or library set. A first attempt with Ubuntu's GHC 9.4 packages
 missed a layout bug caused by a megaparsec version difference. Claude's cloud
 workspace can reach Hackage, Stackage and GHC downloads, so Stack works there too.
 
+## The compiler in the language itself (`compiler/`)
+
+Step 2 of the bootstrapping plan, begun with the lexer (git-bug 0c10a44). Nothing uses it yet but its tests.
+
+- **`Lexer.prim`**: `lex : String -> [Token]`, a lazy list. Unlike in v0, tokens don't depend on the parser: a
+  qualified name is one token, and so is `.text` right after another token. Layout is left to the parser. The first
+  error is the last token (`Wrong`).
+- `Number` can hold the smallest `Int`, which stands for 9223372036854775808. The parser has to reject that where
+  there is no minus sign before it.
+- **It has to agree with v0.** `SelfHosted/LexerSpec.hs` compares it with the tokens that the Haskell parser
+  read (`tokenSpans`), for all `.prim` files and generated modules. So a change to the syntax of tokens has to be made
+  in both.
+- It has to work with the stack of a browser: no recursion for each character or token that isn't a tail call or lazy, and a
+  place that is passed along has to be evaluated (`rest`). The tests run with 1 MB.
+- 75 KB take about 40 ms in Node, 32 in Chromium and 93 in Firefox.
+- `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file.
+
 ## The type checker (`Primordial.Typecheck.*`)
 
 Runs after the scope check, on the fixity-resolved module. `Primordial.Typecheck`

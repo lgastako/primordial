@@ -1,0 +1,21 @@
+-- Prints the tokens of the source that it reads (see ShowTokens).
+--   primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE
+
+import Lexer (lex)
+import ShowTokens (showTokens)
+
+main : Resolver -> Eff {Console} ()
+main res = do
+  console <- resolve res console "Out"
+  case console of
+    Err _ -> pure ()
+    Ok out -> do
+      ls <- readLines out []
+      consolePrint out (showTokens (lex (intercalate "\n" ls)))
+
+readLines : Handle Console -> [String] -> Eff {Console} [String]
+readLines out found = do
+  line <- consoleReadLine out
+  case line of
+    Nothing -> pure (reverse found)
+    Just l -> readLines out (l :: found)

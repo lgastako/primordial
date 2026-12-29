@@ -1,0 +1,31 @@
+-- Tokens as text, one on each line: where it starts and ends, what it is, and how it is
+-- written. The characters of literals are given as numbers, so that nothing can be mixed up.
+module ShowTokens (showTokens) where
+
+import Lexer (Token, Lexeme(..), Place(..))
+
+showTokens : [Token] -> String
+showTokens ts = intercalate "\n" (map describe ts)
+
+describe : Token -> String
+describe t = place t.start <> " " <> place t.end <> " " <> what t.lexeme
+
+place : Place -> String
+place (Place l k) = showInt l <> ":" <> showInt k
+
+what : Lexeme -> String
+what x = case x of
+  Variable m n -> "variable " <> named m n
+  Constructor m n -> "constructor " <> named m n
+  Operator m n -> "operator " <> named m n
+  Field n -> "field ." <> n
+  Keyword w -> "keyword " <> w
+  Symbol s -> "symbol " <> s
+  Number n -> "number " <> showInt n
+  Character c -> "character " <> showInt (ord c)
+  Text s -> intercalate " " ("text" :: map (\c -> showInt (ord c)) (unpack s))
+  Wrong message -> "wrong " <> message
+
+named : Maybe String -> String -> String
+named Nothing n = n
+named (Just m) n = m <> "." <> n

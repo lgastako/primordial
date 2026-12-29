@@ -58,6 +58,7 @@ module Primordial.Syntax.Parser
   , parseModules
   , parsePat
   , parseType
+  , tokenSpans
   ) where
 
 import Primordial.Prelude hiding ( try )
@@ -86,6 +87,10 @@ parseModule = runParser (moduleP <* eof)
 -- header. There is always a first one, although it may be empty.
 parseModules :: FilePath -> Text -> Either ParseError (NonEmpty Module)
 parseModules = runParser ((:|) <$> moduleP <*> many (headerP >>= bodyP . Just) <* eof)
+
+-- | Where the tokens of a text with any number of modules are.
+tokenSpans :: FilePath -> Text -> Either ParseError [Span]
+tokenSpans file = map snd . runParserNoting (moduleP *> many (headerP >>= bodyP . Just) *> eof) file
 
 parseExpr :: FilePath -> Text -> Either ParseError Expr
 parseExpr = runParser (expr <* eof)

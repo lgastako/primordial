@@ -1,0 +1,243 @@
+-- The first piece of the compiler in the language itself: from source text to tokens.
+-- It gives the same tokens as the Haskell compiler reads (LexerSpec.hs compares them).
+--
+-- Layout is up to the parser, which can tell from the places of the tokens which block they
+-- belong to, and whether there is a space before one.
+module Lexer (Token(..), Place(..), Lexeme(..), lex) where
+
+-- A line and a column, both from 1. Columns count characters, and a tab goes on to the
+-- next multiple of 8.
+data Place = Place Int Int deriving (Eq, Ord, Show)
+
+-- The end is the place after the last character.
+data Token = Token { start : Place, end : Place, lexeme : Lexeme } deriving (Eq, Show)
+
+data Lexeme
+  -- Names, with the module that is written before them: area, Shapes.area
+  = Variable (Maybe String) String
+  | Constructor (Maybe String) String
+  | Operator (Maybe String) String
+  -- .text after something, without a space
+  | Field String
+  -- Words and symbols with a fixed meaning, and punctuation
+  | Keyword String
+  | Symbol String
+  -- 9223372036854775808 doesn't fit in an Int, but its negation does. It is the smallest Int
+  -- here, and only correct after a minus sign. No other number is negative.
+  | Number Int
+  | Character Char
+  | Text String
+  -- What is wrong at this place. It is the last token.
+  | Wrong String
+  deriving (Eq, Show)
+
+-- The tokens are found as they are needed.
+lex : String -> [Token]
+lex s = tokens False (rest (unpack s) 1 1)
+
+-- What is left of the source, and the line and column where that starts.
+data Rest = Rest [Char] Int Int
+
+-- Always make one with this: it evaluates the place, which would otherwise become a longer
+-- and longer computation while nobody looks at it.
+rest : [Char] -> Int -> Int -> Rest
+rest cs l k = l `seq` k `seq` Rest cs l k
+
+-- What is left after the next character.
+after : Char -> [Char] -> Int -> Int -> Rest
+after c cs l k
+  | c == '\n' = rest cs (l + 1) 1
+  | c == '\t' = rest cs l ((k - 1) `div` 8 * 8 + 9)
+  | otherwise = rest cs l (k + 1)
+
+-- One token, or what is wrong and where.
+data Found = Found Lexeme Rest | Trouble Place String
+
+-- Whether another token ends right here decides if a dot can begin a field.
+tokens : Bool -> Rest -> [Token]
+tokens _ (Rest [] _ _) = []
+tokens touching (Rest (c :: cs) l k)
+  | isSpace c = tokens False (after c cs l k)
+  | c == '{' && startsWith '-' cs = case skipComment 1 (rest (drop 1 cs) l (k + 2)) of
+      Nothing -> [wrong (Place l k) "this comment has no end"]
+      Just more -> tokens False more
+  | c == '-' && isLineComment cs = tokens False (skipLine cs l k)
+  | otherwise = case readToken touching c cs l k of
+      Trouble place message -> [wrong place message]
+      Found x (Rest more l2 k2) -> Token (Place l k) (Place l2 k2) x :: tokens True (Rest more l2 k2)
+
+wrong : Place -> String -> Token
+wrong place message = Token place place (Wrong message)
+
+readToken : Bool -> Char -> [Char] -> Int -> Int -> Found
+readToken touching c cs l k
+  | startsName c = case span isNameChar here of
+      (w, more) -> Found (if elem w reservedWords then Keyword w else Variable Nothing w) more
+  | isUpper c = case span isNameChar here of
+      (w, more) -> qualified w more
+  | isDigit c = case span isNameChar here of
+      (w, more) -> either (Trouble (Place l k)) (\n -> Found (Number n) more) (number (unpack w))
+  | c == '.' && touching && any startsName (take 1 cs) = case span isNameChar (rest cs l (k + 1)) of
+      (w, more) -> if elem w reservedWords then symbols else Found (Field w) more
+  | isSymbolChar c = symbols
+  | elem c punctuation = Found (Symbol (charToString c)) (rest cs l (k + 1))
+  | c == '"' = readText (Place l k) [] (rest cs l (k + 1))
+  | c == '\'' = readCharacter (Place l k) (rest cs l (k + 1))
+  | ord c > 127 = Trouble (Place l k) "only ASCII characters can be used here; others can be in strings, characters and comments"
+  | otherwise = Trouble (Place l k) ("unexpected character " <> show c)
+  where
+    here = Rest (c :: cs) l k
+    symbols = case span isSymbolChar here of
+      (w, more) -> Found (if elem w reservedSymbols then Symbol w else Operator Nothing w) more
+
+either : (e -> b) -> (a -> b) -> Result e a -> b
+either f _ (Err e) = f e
+either _ g (Ok x) = g x
+
+-- The characters up to the first that doesn't belong, none of which may be a tab or a line break.
+span : (Char -> Bool) -> Rest -> (String, Rest)
+span p (Rest cs l k) = spanFrom p [] cs l k
+
+spanFrom : (Char -> Bool) -> [Char] -> [Char] -> Int -> Int -> (String, Rest)
+spanFrom p found (c :: cs) l k | p c = spanFrom p (c :: found) cs l (k + 1)
+spanFrom _ found cs l k = (pack (reverse found), rest cs l k)
+
+-- What begins with a capital letter: a constructor, or a module and a name of it. There are no
+-- spaces around that dot.
+qualified : String -> Rest -> Found
+qualified w (Rest ('.' :: c :: cs) l k)
+  | isSymbolChar c = case span isSymbolChar (rest (c :: cs) l (k + 1)) of
+      (o, more) -> if elem o reservedSymbols then alone else Found (Operator (Just w) o) more
+  | startsName c = case span isNameChar (rest (c :: cs) l (k + 1)) of
+      (v, more) -> if elem v reservedWords then alone else Found (Variable (Just w) v) more
+  | isUpper c = case span isNameChar (rest (c :: cs) l (k + 1)) of
+      (v, Rest more l2 k2) -> case qualified v (Rest more l2 k2) of
+        Found (Operator _ _) _ -> Trouble (Place l2 k2) "the name of a module is a single word"
+        _ -> Found (Constructor (Just w) v) (Rest more l2 k2)
+  where
+    alone = Found (Constructor Nothing w) (Rest ('.' :: c :: cs) l k)
+qualified w more = Found (Constructor Nothing w) more
+
+-- Comments
+
+isLineComment : [Char] -> Bool
+isLineComment cs = startsWith '-' cs && not (any isSymbolChar (take 1 (dropDashes cs)))
+
+dropDashes : [Char] -> [Char]
+dropDashes ('-' :: cs) = dropDashes cs
+dropDashes cs = cs
+
+skipLine : [Char] -> Int -> Int -> Rest
+skipLine (c :: cs) l k | c /= '\n' = skipLine cs l (k + 1)
+skipLine cs l k = rest cs l k
+
+-- To the end of a comment, which can have others in it; the number is how many have begun.
+skipComment : Int -> Rest -> Maybe Rest
+skipComment 0 more = Just more
+skipComment _ (Rest [] _ _) = Nothing
+skipComment n (Rest ('-' :: '}' :: cs) l k) = skipComment (n - 1) (rest cs l (k + 2))
+skipComment n (Rest ('{' :: '-' :: cs) l k) = skipComment (n + 1) (rest cs l (k + 2))
+skipComment n (Rest (c :: cs) l k) = skipComment n (after c cs l k)
+
+-- Literals
+
+number : [Char] -> Result String Int
+number ('0' :: x :: d :: ds) | (x == 'x' || x == 'X') && all isHexDigit (d :: ds) = digits 16 0 (d :: ds)
+number ds
+  | all isDigit ds = digits 10 0 ds
+  | otherwise = Err "this is neither a number nor a name"
+
+digits : Int -> Int -> [Char] -> Result String Int
+digits _ n [] = Ok n
+digits base n (c :: cs)
+  -- That is, n * base + d is at most 9223372036854775808. If it is just that, it becomes negative.
+  | n >= 0 && n <= (9223372036854775807 - d - (base - 1)) `div` base + 1 = digits base (n * base + d) cs
+  | otherwise = Err "this number is too large for an Int, which goes up to 9223372036854775807"
+  where
+    d = digitValue c
+
+digitValue : Char -> Int
+digitValue c
+  | isDigit c = ord c - ord '0'
+  | c >= 'a' = ord c - ord 'a' + 10
+  | otherwise = ord c - ord 'A' + 10
+
+-- The rest of a string that begins at a place, given what was read of it, backwards.
+readText : Place -> [Char] -> Rest -> Found
+readText _ found (Rest ('"' :: cs) l k) = Found (Text (pack (reverse found))) (rest cs l (k + 1))
+readText place found more = case readChar more of
+  NoChar -> Trouble place "this string has no end on its line"
+  BadChar p message -> Trouble p message
+  GoodChar c more2 -> readText place (c :: found) more2
+
+readCharacter : Place -> Rest -> Found
+readCharacter place (Rest ('\'' :: _) _ _) = Trouble place "there is no character between these quotes"
+readCharacter place more = case readChar more of
+  GoodChar c (Rest ('\'' :: cs) l k) -> Found (Character c) (rest cs l (k + 1))
+  BadChar p message -> Trouble p message
+  _ -> Trouble place "a quote has to follow after one character; strings are in double quotes"
+
+data CharRead = GoodChar Char Rest | BadChar Place String | NoChar
+
+-- One character of a literal, which may be written as an escape.
+readChar : Rest -> CharRead
+readChar (Rest [] _ _) = NoChar
+readChar (Rest ('\n' :: _) _ _) = NoChar
+readChar (Rest ('\\' :: 'u' :: '{' :: cs) l k) = case span isHexDigit (rest cs l (k + 3)) of
+  (ds, Rest ('}' :: more) l2 k2) -> case digits 16 0 (unpack ds) of
+    Ok n | ds /= "" && isScalar n -> GoodChar (chr n) (rest more l2 (k2 + 1))
+    _ -> BadChar (Place l k) "\\u{...} is not a Unicode scalar value"
+  _ -> BadChar (Place l k) "this should be \\u{...}, with a hexadecimal number"
+readChar (Rest ('\\' :: cs) l k) = case cs of
+  c :: more -> case lookup c escapes of
+    Just e -> GoodChar e (rest more l (k + 2))
+    Nothing -> BadChar (Place l k) "unknown escape; there are \\n \\t \\r \\0 \\\\ \\\" \\' and \\u{...}"
+  [] -> NoChar
+readChar (Rest (c :: cs) l k) = GoodChar c (after c cs l k)
+
+escapes : [(Char, Char)]
+escapes = [('n', '\n'), ('t', '\t'), ('r', '\r'), ('0', '\0'), ('\\', '\\'), ('"', '"'), ('\'', '\'')]
+
+isScalar : Int -> Bool
+isScalar n = n >= 0 && n <= 0x10FFFF && not (n >= 0xD800 && n <= 0xDFFF)
+
+-- Characters
+
+startsWith : Char -> [Char] -> Bool
+startsWith c cs = any (\d -> d == c) (take 1 cs)
+
+isSpace : Char -> Bool
+isSpace c = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+
+startsName : Char -> Bool
+startsName c = c >= 'a' && c <= 'z' || c == '_'
+
+isUpper : Char -> Bool
+isUpper c = c >= 'A' && c <= 'Z'
+
+isDigit : Char -> Bool
+isDigit c = c >= '0' && c <= '9'
+
+isHexDigit : Char -> Bool
+isHexDigit c = isDigit c || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+
+isNameChar : Char -> Bool
+isNameChar c = startsName c || isUpper c || isDigit c || c == '\''
+
+isSymbolChar : Char -> Bool
+isSymbolChar c = elem c symbolChars
+
+symbolChars : [Char]
+symbolChars = unpack "!#$%&*+./<=>?@\\^|-~:"
+
+punctuation : [Char]
+punctuation = unpack "()[]{},`"
+
+reservedWords : [String]
+reservedWords =
+  [ "_", "case", "class", "data", "deriving", "do", "else", "if", "import"
+  , "in", "infix", "infixl", "infixr", "instance", "let", "module"
+  , "newtype", "of", "then", "type", "where" ]
+
+reservedSymbols : [String]
+reservedSymbols = ["..", ":", "=", "\\", "|", "<-", "->", "@", "~", "=>"]

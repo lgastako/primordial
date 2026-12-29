@@ -19,6 +19,7 @@ module Primordial.Syntax.Lexer
   ( Parser
   , ParseError
   , runParser
+  , runParserNoting
     -- * Layout
   , block
   , unindented
@@ -116,17 +117,29 @@ posAt (SourceLines starts columns) off = Pos (i + 1) (columns VU.! off)
                then lastLineStartingBy mid hi
                else lastLineStartingBy lo (mid - 1)
 
--- | Parsers carry the layout context, and the end position of the last token
--- consumed (so spans don't include trailing whitespace).
-type Parser = ReaderT Env (StateT Pos (Parsec Void Text))
+-- | What has been read: the end of the last token (so spans don't include trailing
+-- whitespace), and where all of them are, the last one first. Backtracking undoes it, so in
+-- the end these are the tokens that the source was really read as.
+data Progress = Progress
+  { lastEnd :: !Pos
+  , noted   :: [Span]
+  }
+
+-- | Parsers carry the layout context and their progress.
+type Parser = ReaderT Env (StateT Progress (Parsec Void Text))
 
 type ParseError = ParseErrorBundle Text Void
 
 -- | Run a parser over a whole input. Leading whitespace is skipped; trailing
 -- input is the caller's business.
 runParser :: Parser a -> FilePath -> Text -> Either ParseError a
-runParser p file src =
-  fst <$> MP.runParser (runStateT (runReaderT (sc *> p) topEnv) (Pos 1 1)) file src
+runParser p file src = fst <$> runParserNoting p file src
+
+-- | The same, and where the tokens are, to compare them with those of another lexer. A qualified
+-- name is one token, and so is @.text@ in @m.text@.
+runParserNoting :: Parser a -> FilePath -> Text -> Either ParseError (a, [Span])
+runParserNoting p file src =
+  map (reverse . noted) <$> MP.runParser (runStateT (runReaderT (sc *> p) topEnv) (Progress (Pos 1 1) [])) file src
   where
     topEnv = Env (sourceLines src) 0 (-1)
 
@@ -182,7 +195,7 @@ withSpan :: Parser (Span -> a) -> Parser a
 withSpan p = do
   start <- currentPos
   f     <- p
-  end   <- get
+  end   <- gets lastEnd
   pure (f (Span start end))
 
 -- * Tokens
@@ -211,11 +224,18 @@ sc = do
 lexeme :: Parser a -> Parser a
 lexeme p = do
   checkIndent
-  x   <- p
-  end <- currentPos
-  put end
+  start <- currentPos
+  x     <- p
+  end   <- currentPos
+  modify (\done -> Progress end (Span start end : noted done))
   sc
   pure x
+
+-- | Have the last token start here instead, because it includes what is before it.
+startingAt :: Pos -> Parser ()
+startingAt start = modify $ \done -> case noted done of
+  Span _ end : rest -> done { noted = Span start end : rest }
+  []                -> done
 
 keyword :: Text -> Parser ()
 keyword w = label (cs ("'" <> w <> "'")) . lexeme . try $
@@ -244,10 +264,10 @@ conId = lexeme (try (ident C.isAsciiUpper <* notFollowedBy (char '.' *> operator
 -- composition.
 fieldAccess :: Parser Text
 fieldAccess = do
-  end   <- get
+  end   <- gets lastEnd
   start <- currentPos
   guard (end == start)
-  try (char '.' *> varId)
+  try (char '.' *> varId) <* startingAt start
 
 ident :: (Char -> Bool) -> Parser Text
 ident firstOk = do
@@ -265,8 +285,9 @@ qualified :: Parser Text -> Parser Name
 qualified p = do
   -- Most operands have no module, so look before trying: this keeps parsing fast.
   input <- MP.getInput
+  start <- currentPos
   if startsWithModule input
-    then try (Qualified <$> prefix <*> p) <|> Name <$> p
+    then try (Qualified <$> prefix <*> p <* startingAt start) <|> Name <$> p
     else Name <$> p
   where
     prefix = checkIndent *> ident C.isAsciiUpper <* char '.'
