@@ -23,7 +23,7 @@ data Msg
 -- versions that are being chosen from.
 data Job
   = Idle
-  | Replying Purpose Draft (Task Msg)
+  | Replying Purpose (Fold Piece Draft) (Task Msg)
   | Building Change (Task Msg)
   | Choosing Handle [Version]
 
@@ -32,7 +32,7 @@ data Purpose = AnAnswer | AChange Change
 
 -- What has arrived of a reply: what the model thought, which is only shown until
 -- it starts to write, and what it wrote, each with its length.
-data Draft = Draft String Int String Int
+data Draft = Draft (String, Int) (String, Int)
 
 -- A change to the bot in the making: the endpoints for it (the bot itself and
 -- the compiler), what was asked for, the source it starts from, the
@@ -270,30 +270,37 @@ request : Chat -> Purpose -> [Message] -> Eff ()
 request chat purpose messages = case chat of
   Chat (Ends _ _ llm) _ _ _ _ _ _ -> do
     stream <- llmStream llm messages
-    readOn chat purpose (Draft "" 0 "" 0) stream
+    readOn chat purpose drafting stream
 
 -- Take in what has arrived of a reply, and wait for more unless that was all.
-readOn : Chat -> Purpose -> Draft -> Stream LlmError Piece -> Eff ()
+readOn : Chat -> Purpose -> Fold Piece Draft -> Stream LlmError Piece -> Eff ()
 readOn chat purpose draft stream = case stream of
-  Next piece rest -> readOn chat purpose (addPiece piece draft) rest
+  Next piece rest -> readOn chat purpose (stepFold draft piece) rest
   Wait next -> do
     more <- next
-    loop (withStatus (progress purpose draft) (withJob (Replying purpose draft (mapTask Arrived more)) chat))
+    loop (withStatus (progress purpose (foldResult draft)) (withJob (Replying purpose draft (mapTask Arrived more)) chat))
   Failed (LlmError e) -> case purpose of
     AnAnswer -> loop (withStatus ("error: " <> e) chat)
     AChange change -> loop (abandon ("error: " <> e) change chat)
-  End -> case (purpose, draft) of
-    (AnAnswer, Draft _ _ text _) -> gotAnswer chat text
-    (AChange change, Draft _ _ text _) -> gotProposal chat change text
+  End -> case (purpose, foldResult draft) of
+    (AnAnswer, Draft _ (text, _)) -> gotAnswer chat text
+    (AChange change, Draft _ (text, _)) -> gotProposal chat change text
 
-addPiece : Piece -> Draft -> Draft
-addPiece piece (Draft thought n text m) = case piece of
-  Thinking more -> Draft (thought <> more) (n + stringLength more) text m
-  Writing more -> Draft thought n (text <> more) (m + stringLength more)
+-- Collects a reply and measures it, in one pass.
+drafting : Fold Piece Draft
+drafting = bothFolds Draft (mapMaybeFold thought measured) (mapMaybeFold written measured)
+  where
+    measured = bothFolds (\text n -> (text, n)) foldText (mapFoldInput stringLength foldSum)
+    thought piece = case piece of
+      Thinking text -> Just text
+      Writing _ -> Nothing
+    written piece = case piece of
+      Thinking _ -> Nothing
+      Writing text -> Just text
 
 -- The status line while the model is busy.
 progress : Purpose -> Draft -> String
-progress purpose (Draft _ n _ m) = doing <> "... " <> count <> "(Esc cancels)"
+progress purpose (Draft (_, n) (_, m)) = doing <> "... " <> count <> "(Esc cancels)"
   where
     doing = if m == 0 then "thinking" else case purpose of
       AnAnswer -> "writing"
@@ -397,6 +404,8 @@ guide = intercalate "\n"
   , "  There is no colour or other styling."
   , "- A reply of the language model arrives as a `Stream LlmError Piece`: `data Piece = Thinking String | Writing String`,"
   , "  `data Stream e a = End | Failed e | Next a (Stream e a) | Wait (Eff (Task (Stream e a)))`."
+  , "- A `Fold a b` takes in values of type a one at a time (`stepFold : Fold a b -> a -> Fold a b`) and has a result"
+  , "  (`foldResult : Fold a b -> b`)."
   , "- Comments start with `--`. Indentation is significant, as in Haskell." ]
 
 -- The lines of every code block in a reply.
@@ -492,12 +501,12 @@ screen lines input status = Column [Lines lines, Rule, Status status, Input "> "
 shownLines : [Message] -> Job -> [String]
 shownLines history job = case job of
   Choosing _ versions -> map showVersion versions
-  Replying _ draft _ -> concatMap showMessage history ++ showDraft draft
+  Replying _ draft _ -> concatMap showMessage history ++ showDraft (foldResult draft)
   _ -> concatMap showMessage history
 
 -- Nothing is shown before the first piece.
 showDraft : Draft -> [String]
-showDraft (Draft thought n text m)
+showDraft (Draft (thought, n) (text, m))
   | m > 0 = showMessage (Message Assistant text)
   | n > 0 = ["(thinking) " <> thought, ""]
   | otherwise = []

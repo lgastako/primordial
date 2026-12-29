@@ -169,6 +169,12 @@ spec_prelude = describe "the prelude" $ do
       [ "main : ([Int], (Int, ([Int], [Int])))"
       , "main = (map (\\x -> x * x) [1, 2, 3], (foldl (+) 0 [1, 2, 3, 4], (take 2 (reverse [1, 2, 3]), drop 2 [1, 2, 3] ++ [9])))" ])
       "[0,[1,1,[1,4,[1,9,[0]]]],[0,10,[0,[1,3,[1,2,[0]]],[1,3,[1,9,[0]]]]]]"
+  it "has folds that can be combined" $
+    shows' (T.unlines
+      [ "main : (Int, (String, (Maybe Int, Maybe Int)))"
+      , "main = (foldList (bothFolds (\\s n -> s * 10 + n) foldSum foldCount) [1, 2, 3], (foldList joined [\"a\", \"bc\"], (foldList foldLast [1, 2], foldList foldLast [])))"
+      , "joined = mapFold (\\t -> t <> \"!\") (mapFoldInput (\\t -> \"-\" <> t) (mapMaybeFold (\\t -> if t == \"-a\" then Nothing else Just t) foldText))" ])
+      "[0,63,[0,\"-bc!\",[0,[1,2],[0]]]]"
   it "looks things up" $
     shows' (T.unlines
       [ "main : (Maybe Int, (Bool, Bool))"
@@ -262,8 +268,9 @@ spec_chat_streaming :: Spec
 spec_chat_streaming = describe "the chat bot while a reply arrives" $ do
   it "shows the thinking, then the text, and keeps only the text" $ do
     src <- chatSource
+    -- the status line is empty when the reply is complete
     r <- runProgram src $ streaming
-      "[ {\"text\": \"hi\"}, \"Enter\", {\"until\": \"(thinking) hmm\"}, {\"until\": \"bot: Hel\"}, {\"until\": \"bot: Hello\"}, \"Ctrl-C\" ]"
+      "[ {\"text\": \"hi\"}, \"Enter\", {\"until\": \"(thinking) hmm\"}, {\"until\": \"bot: Hel\"}, {\"until\": \"\\n\\n>\"}, \"Ctrl-C\" ]"
       "[[ {\"thinking\": \"hmm\"}, {\"wait\": 150}, \"Hel\", {\"wait\": 150}, \"lo\" ]]"
     let frames = either (: []) (T.splitOn "=====\n") r
         showing t = filter (T.isInfixOf t) frames
@@ -327,6 +334,15 @@ spec_streams = describe "streams" $ do
   it "fail when the endpoint is not one for language models" $
     runProgram (reads' "llmStream out []") (model "\"a\"")
       >>= (`shouldBe` Right "failed: a handle for console, not llm")
+  it "can be folded, up to the end or a failure" $ do
+    let folded = T.replace "readOn out (mapStream label s)" "bindEff (foldStream (mapFoldInput label (bothFolds (\\t n -> t <> showInt n) foldText foldCount)) s) (\\r -> consolePrint out (told r))" (reads' "llmStream llm []")
+          <> T.unlines
+            [ "told : Maybe (Result LlmError String) -> String"
+            , "told (Just (Ok t)) = t"
+            , "told (Just (Err (LlmError e))) = \"failed: \" <> e"
+            , "told Nothing = \"no such task\"" ]
+    runProgram folded (model "[\"a\", {\"wait\": 60}, \"b\"]") >>= (`shouldBe` Right "writing awriting b2")
+    runProgram folded (model "[\"a\", {\"error\": \"cut off\"}]") >>= (`shouldBe` Right "failed: cut off")
   it "can be stopped" $
     runProgram (T.replace "readOn out (mapStream label s)" "bindEff (stopStream s) (\\_ -> consolePrint out \"stopped\")" (reads' "llmStream llm []"))
       (model "[\"b\", {\"wait\": 60000}]")

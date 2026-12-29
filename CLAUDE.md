@@ -599,6 +599,12 @@ string primitives) is in `Syntax.Builtins` and `Codegen.Desugar.primTable`.
   optimisation; a user's own short-circuiting function works too.
 - **`foldl` evaluates its accumulator** at each step, unlike Haskell's. `seq` (a
   built-in) and `$!` force a value to its outermost constructor.
+- **Folds** are values: `data Fold a b = Fold (a -> Fold a b) b`, what to do with the next value
+  and the result so far. A fold returns its next self, because the language can't hide the type
+  of its state. `makeFold` makes one, `bothFolds`, `mapFold`, `mapFoldInput` and `mapMaybeFold`
+  combine them, and `foldList`, `foldStream` and `stepFold` run them. New combinators must take
+  their folds apart by pattern matching, so that each step is evaluated and a long fold
+  doesn't need a deep stack; `LazinessSpec` tests that.
 - Strings are UTF-8 bytes. `unpack`/`pack`, `stringLength`, `showInt`, `splitLines`
   and friends are in the prelude, written over `primStrLen`/`primStrAt`/
   `primStrFromList`/`primStrSlice`/`primStrAppend`.

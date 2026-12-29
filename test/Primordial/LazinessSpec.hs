@@ -155,5 +155,17 @@ spec_laziness_stack = describe "the stack" $ do
         runMainInStack 1 (T.unlines
           [ "long : String", "long = pack (replicate 100000 'a')", "main = " <> body ])
           >>= (`shouldBe` Right expected)
+  describe "is hardly used by long folds, combined ones included" $
+    for_ [ ("a list", "foldList foldSum (replicate 300000 1)", "300000")
+         , ("two at once", "foldList (bothFolds (\\a b -> (a, b)) foldSum foldCount) (replicate 300000 2)", "[0,600000,300000]")
+         , ("every way to combine them", T.unwords
+              [ "foldList (mapFold (\\n -> n + 1) (mapMaybeFold (\\x -> if x == 1 then Just 5 else Nothing)"
+              , "(mapFoldInput (\\x -> x * 2) (bothFolds (\\a b -> a - b) foldSum foldCount)))) (concat (replicate 150000 [1, 2]))" ], "1350001")
+         , ("the last value", "foldList foldLast (replicate 300000 1)", "[1,1]")
+         , ("text", "stringLength (foldList foldText (replicate 20000 \"a\"))", "20000")
+         , ("step by step", "foldResult (foldl stepFold (bothFolds (\\a b -> a + b) foldSum foldCount) (replicate 300000 1))", "600000")
+         ] $ \(name, body, expected) ->
+      it (T.unpack name) $
+        runMainInStack 1 ("main = " <> body) >>= (`shouldBe` Right expected)
   it "says so when recursion is too deep" $
     [ "f : Int -> Int", "f n = 1 + f (n + 1)", "main : Int", "main = f 0" ] `failsWith` "stack overflow"

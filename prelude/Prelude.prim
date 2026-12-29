@@ -132,6 +132,63 @@ isPrefixOf [] _ = True
 isPrefixOf (x :: xs) (y :: ys) = x == y && isPrefixOf xs ys
 isPrefixOf _ _ = False
 
+-- Folds: a way to use up values one at a time, as a value itself, so that
+-- several can be combined and run in one pass, over a list, a stream (foldStream) or
+-- whatever values come from (stepFold). A fold is what to do with the next value,
+-- and the result if there are no more.
+
+data Fold a b = Fold (a -> Fold a b) b
+
+-- A fold from a function that takes in a value, a state to start with, and how to
+-- get the result from the state. The state is evaluated at each step, but only to its
+-- outermost constructor; combine two folds rather than keep a pair.
+makeFold : (s -> a -> s) -> s -> (s -> b) -> Fold a b
+makeFold f s done = s `seq` Fold (\x -> makeFold f (f s x) done) (done s)
+
+stepFold : Fold a b -> a -> Fold a b
+stepFold (Fold step _) x = step x
+
+foldResult : Fold a b -> b
+foldResult (Fold _ r) = r
+
+foldList : Fold a b -> [a] -> b
+foldList (Fold _ r) [] = r
+foldList (Fold step _) (x :: xs) = foldList (step x) xs
+
+-- Both folds over the same values.
+bothFolds : (b -> c -> d) -> Fold a b -> Fold a c -> Fold a d
+bothFolds f (Fold step1 r1) (Fold step2 r2) =
+  Fold (\x -> bothFolds f (step1 x) (step2 x)) (f r1 r2)
+
+-- Change the result.
+mapFold : (b -> c) -> Fold a b -> Fold a c
+mapFold f (Fold step r) = Fold (\x -> mapFold f (step x)) (f r)
+
+-- Change the values before they are folded.
+mapFoldInput : (a -> c) -> Fold c b -> Fold a b
+mapFoldInput f (Fold step r) = Fold (\x -> mapFoldInput f (step (f x))) r
+
+-- The same, leaving out those that give Nothing.
+mapMaybeFold : (a -> Maybe c) -> Fold c b -> Fold a b
+mapMaybeFold f (Fold step r) = Fold next r
+  where
+    next x = case f x of
+      Nothing -> mapMaybeFold f (Fold step r)
+      Just y -> mapMaybeFold f (step y)
+
+foldSum : Fold Int Int
+foldSum = makeFold (\n x -> n + x) 0 identity
+
+foldCount : Fold a Int
+foldCount = makeFold (\n _ -> n + 1) 0 identity
+
+foldLast : Fold a (Maybe a)
+foldLast = makeFold (\_ x -> Just x) Nothing identity
+
+-- All the strings joined together.
+foldText : Fold String String
+foldText = makeFold (<>) "" identity
+
 -- Strings: UTF-8 bytes underneath, with the primitive operations from the
 -- built-ins; everything else is written here.
 
@@ -309,6 +366,21 @@ mapStream _ End = End
 mapStream _ (Failed e) = Failed e
 mapStream f (Next x rest) = Next (f x) (mapStream f rest)
 mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
+
+-- Fold a stream to its end, waiting for nothing else meanwhile. A program that has
+-- more to wait for takes the stream apart itself and uses stepFold. Like awaitAny,
+-- it gives Nothing if a task does not exist, as when a stream is read twice.
+foldStream : Fold a b -> Stream e a -> Eff (Maybe (Result e b))
+foldStream fold stream = case stream of
+  Next x rest -> foldStream (stepFold fold x) rest
+  End -> pure (Just (Ok (foldResult fold)))
+  Failed e -> pure (Just (Err e))
+  Wait next -> do
+    task <- next
+    more <- awaitAny [task]
+    case more of
+      Nothing -> pure Nothing
+      Just rest -> foldStream fold rest
 
 -- For a stream that is no longer wanted. Cancelling a task that waits for one
 -- does the same.
