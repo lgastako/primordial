@@ -11,25 +11,14 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runKernel } from './kernel.mjs';
 import { loadBindings, nodeHost } from './node.mjs';
+import { startProgram } from './start.mjs';
 import { makeArtifact } from './versions.mjs';
 
 export async function runProgram(wasmPath, bindings, { source = null, start = {}, ...io } = {}) {
   const host = nodeHost(bindings, io);
   try {
-    const artifact = await host.versions.choose(
-      await makeArtifact(readFileSync(wasmPath), source), start);
-    try {
-      await runKernel(host, artifact);
-    } catch (e) {
-      if (host.versionsDir === null) throw e;
-      // A version can be broken in a way its trial didn't show, and it would
-      // be started again next time.
-      const latest = (await host.versions.list()).at(-1).number;
-      throw new Error(`${e.message}\n(next time the program starts from version ${latest}; `
-        + 'use --version N to start from another, or --fresh for the source file)');
-    }
+    await startProgram(host, await makeArtifact(readFileSync(wasmPath), source), start);
   } finally {
     await host.close();
   }

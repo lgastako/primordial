@@ -38,10 +38,10 @@ import System.Environment ( getExecutablePath
 import System.FilePath  ( dropExtension
                         , (</>)
                         )
-import System.Process   ( createProcess
-                        , proc
+import System.Process   ( proc
                         , readProcess
                         , waitForProcess
+                        , withCreateProcess
                         )
 
 import qualified Data.UUID    as UUID
@@ -73,7 +73,7 @@ data Cmd
   | Run FilePath FilePath StartFrom
   | Docs
   | Parse FilePath DumpAst
-  | Serve Port
+  | Serve FilePath FilePath Port Address
   | Show
   deriving (Show)
 
@@ -94,6 +94,9 @@ type DumpAst = Bool
 type ShowTypes = Bool
 
 type Port = Int
+
+-- | The network address to listen on.
+type Address = [Char]
 
 main :: IO ()
 main = execParser cmdInfoP >>= run
@@ -116,7 +119,7 @@ cmdP = hsubparser . mconcat $
   , command "run"   (runP
       `withInfo` "Compile a program and run it with the given bindings")
   , command "serve" (serveP
-      `withInfo` "Serve the application on the given port")
+      `withInfo` "Compile a program and serve it, to run in a browser")
   , command "show"  (showP
       `withInfo` "Show the application")
   ]
@@ -134,9 +137,12 @@ buildP = Build
 runP :: Parser Cmd
 runP = Run
   <$> strArgument (metavar "FILE")
-  <*> strOption (long "bindings" <> short 'b' <> metavar "BINDINGS"
-                 <> help "JSON file mapping endpoint names to real resources")
+  <*> bindingsP
   <*> startFromP
+
+bindingsP :: Parser FilePath
+bindingsP = strOption (long "bindings" <> short 'b' <> metavar "BINDINGS"
+  <> help "JSON file mapping endpoint names to real resources")
 
 startFromP :: Parser StartFrom
 startFromP = version <|> fresh <|> pure FromLatest
@@ -160,7 +166,11 @@ parseP = Parse
   <*> switch (long "ast" <> help "Print the syntax tree instead of source")
 
 serveP :: Parser Cmd
-serveP = Serve <$> portP
+serveP = Serve
+  <$> strArgument (metavar "FILE")
+  <*> bindingsP
+  <*> portP
+  <*> addressP
 
 showP :: Parser Cmd
 showP = pure Show
@@ -169,8 +179,17 @@ portP :: Parser Port
 portP = option auto . mconcat $
   [ long "port"
   , short 'p'
-  , help "The port to serve the application on"
+  , metavar "PORT"
+  , help "The port to serve the program on (default: 8080; 0 for any that is free)"
   , value 8080
+  ]
+
+addressP :: Parser Address
+addressP = strOption . mconcat $
+  [ long "listen"
+  , metavar "ADDRESS"
+  , help "The address to listen on (default: 127.0.0.1; 0.0.0.0 in a container with a published port)"
+  , value "127.0.0.1"
   ]
 
 run :: Cmd -> IO ()
@@ -189,23 +208,15 @@ run = \case
         when (n `Set.member` checkedUser checked) $
           putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
-  Run file bindings start -> do
-    src   <- readSource file
-    bytes <- either die pure (compileProgram file src)
-    tmp   <- getTemporaryDirectory
-    uuid  <- UUID.nextRandom
-    let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
-    BS.writeFile wasm bytes
-    code <- withHostDir (\dir -> runNode (dir </> "main.mjs") wasm bindings file start)
-              `finally` removeFile wasm
-    exitWith code
+  Run file bindings start -> runHost "main.mjs" file bindings (startArgs start)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
     m <- loadModule file
     if dumpAst
       then putText (show m)
       else putStr (renderModule m)
-  Serve port -> putText $ "Serving on port " <> show port
+  Serve file bindings port address ->
+    runHost "serve.mjs" file bindings ["--port", show port, "--listen", address]
   Show -> putText "Showing the application"
 
 -- | Read and parse a source file, or exit with the error.
@@ -214,21 +225,36 @@ loadModule file = do
   src <- readSource file
   either (die . renderSyntaxError file) pure (parseProgram file src)
 
--- | Run the host on a compiled module, with the terminal inherited.
-runNode :: FilePath -> FilePath -> FilePath -> FilePath -> StartFrom -> IO ExitCode
-runNode script wasm bindings source start = do
+-- | The host's arguments for the version to start from.
+startArgs :: StartFrom -> [[Char]]
+startArgs = \case
+  FromLatest    -> []
+  FromVersion n -> ["--version", show n]
+  FromFile      -> ["--fresh"]
+
+-- | Compile a program and pass it to one of the host's scripts, with the
+-- bindings and more arguments. Exits when the script does.
+runHost :: FilePath -> FilePath -> FilePath -> [[Char]] -> IO ()
+runHost script file bindings args = do
+  src   <- readSource file
+  bytes <- either die pure (compileProgram file src)
+  tmp   <- getTemporaryDirectory
+  uuid  <- UUID.nextRandom
+  let wasm = tmp </> ("primordial-" <> UUID.toString uuid <> ".wasm")
+  BS.writeFile wasm bytes
+  code <- withHostDir (\dir -> runNode (dir </> script) ([wasm, "--bindings", bindings, "--source", file] <> args))
+            `finally` removeFile wasm
+  exitWith code
+
+-- | Run a script under Node, with the terminal inherited. A missing node is
+-- reported by 'requireNode'.
+runNode :: FilePath -> [[Char]] -> IO ExitCode
+runNode script args = do
   requireNode
   -- For the compiler endpoint: programs are compiled by this same executable.
   setEnv "PRIMORDIAL_COMPILER" =<< getExecutablePath
-  (_, _, _, ph) <- createProcess (proc "node" ([script, wasm, "--bindings", bindings, "--source", source] <> startArgs))
-    `catch` \(e :: IOException) ->
-      die ("could not start node (version 22 or later is needed): " <> show e)
-  waitForProcess ph
-  where
-    startArgs = case start of
-      FromLatest    -> []
-      FromVersion n -> ["--version", show n]
-      FromFile      -> ["--fresh"]
+  -- An interrupt that only reaches this process has to end the script too.
+  withCreateProcess (proc "node" (script : args)) $ \_ _ _ ph -> waitForProcess ph
 
 -- | The generated WasmGC needs Node 22 or later; say so instead of letting
 -- V8 fail with an opaque message.

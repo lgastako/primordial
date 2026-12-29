@@ -101,6 +101,7 @@ test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
   other-modules:
+      Primordial.BrowserSpec
       Primordial.ChatChangeSpec
       Primordial.Codegen.StrictnessSpec
       Primordial.CodegenSpec

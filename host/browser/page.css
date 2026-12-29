@@ -1,0 +1,52 @@
+:root { color-scheme: light dark; }
+
+body {
+  box-sizing: border-box;
+  height: 100dvh;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  background: Canvas;
+  color: CanvasText;
+  font: 14px/18px ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-variant-ligatures: none;
+}
+
+#screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#notes { white-space: pre-wrap; }
+#notes:not(:empty) { margin-top: 8px; padding-top: 8px; border-top: 1px solid GrayText; }
+
+/* The terminal: rows of text. --cell is the width of a column. */
+.terminal { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.terminal .row { height: 18px; white-space: pre; }
+.terminal .inverse { background: CanvasText; color: Canvas; }
+.terminal .dim { opacity: 0.6; }
+.terminal .cell {
+  display: inline-block;
+  width: var(--cell);
+  height: 18px;
+  overflow: hidden;
+  vertical-align: top;
+  text-align: center;
+}
+.terminal .wide { font-size: 8px; }
+.terminal .cursor { background: CanvasText; color: Canvas; }
+.terminal:not(:focus-within) .cursor { background: none; color: inherit; outline: 1px solid; outline-offset: -1px; }
+.terminal .probe { position: absolute; visibility: hidden; white-space: pre; }
+/* Where the browser sends typed text; it sits on the cursor, for input methods. */
+.terminal textarea {
+  position: absolute;
+  width: 1px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  opacity: 0;
+  font: inherit;
+}
+
+.console { flex: 1; min-height: 0; overflow: auto; }
+.console pre { margin: 0; font: inherit; white-space: pre-wrap; }
+.console input { box-sizing: border-box; width: 100%; font: inherit; }

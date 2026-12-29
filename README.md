@@ -31,6 +31,18 @@ primordial run examples/swap.prim --bindings examples/bindings.swap.json
 runs a program that edits its own source, compiles it and replaces itself with the
 result, carrying its state over.
 
+### In a browser
+
+```
+primordial serve examples/chat.prim --bindings examples/bindings.json
+```
+
+prints an address; open it, and the chat bot runs in the page instead of the terminal. The
+address holds a random token, and whoever has it can use the program and the models behind
+it. API keys and the rest of the bindings stay with the server. `--port` chooses another
+port than 8080. In a container, publish the port and add `--listen 0.0.0.0`; then open the
+address as `localhost` with the published port. Tested in Chromium only.
+
 ### A program that changes itself
 
 In the chat bot, type for example

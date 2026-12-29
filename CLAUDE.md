@@ -111,9 +111,11 @@ with hosts, ports, URLs, credentials or file paths.
    store, and it starts from the latest. See "Keeping versions" below.
 9. **Versions run in worker threads** (done), so the kernel can stop one that hangs. See
    "Threads" below.
+10. **Programs run in a web page** (done, v0), served by `primordial serve`. See "In a
+   browser" below.
 
-Next: the browser, with a local server for the compiler, the LLM and the version store, which
-it shares with `primordial run` (git-bug b80f3f9). IndexedDB waits until there is no server.
+Next: the page shares the version store with `primordial run`, through the server (git-bug
+b80f3f9). IndexedDB waits until there is no server.
 
 **Keeping self-hosting viable.** The compiler will eventually be rewritten in the
 language itself. Laziness and (later) typeclasses are fine to rely on, because the
@@ -437,8 +439,8 @@ the exhaustiveness check (with the language's prelude in scope), and prints `ok`
 the errors; `--types` prints the inferred type of every top-level definition of the
 file instead of `ok`. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
 `primordial run FILE --bindings B.json` compiles and runs it under the embedded
-JavaScript host. `examples/basics.prim` is a tour of the current syntax and
-`examples/chat.prim` is the chat bot.
+JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a browser.
+`examples/basics.prim` is a tour of the current syntax and `examples/chat.prim` is the chat bot.
 
 ### Design decisions
 
@@ -710,7 +712,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - **The host is split by platform**, so that it can also run in a browser (git-bug b80f3f9).
   `bindings.mjs` (the `Host`), `kernel.mjs`, `program.mjs`, `evaluate.mjs` and everything they
   import must not need Node; `portable.test.mjs` checks that. What depends on Node goes in the
-  platform that a `Host` is given (`node.mjs`: endpoint makers, version directory, threads, log).
+  platform that a `Host` is given (`node.mjs` or `browser/platform.mjs`: endpoint makers,
+  version directory, threads, log).
 
 ### Hot swapping (`host/kernel.mjs`, `host/compiler.mjs`)
 
@@ -792,6 +795,26 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - Every string on the screen goes through `printable` in `layout.mjs`: program and model
   text must never reach the terminal as control characters.
 
+### In a browser (`host/server.mjs`, `host/browser/`)
+
+- **The kernel, grants, approval screen and version rules run in the page**, and the program in a
+  web worker (`browser/worker.mjs`). The server compiles, talks to language models and serves
+  the files; `browser/remote.mjs` is the page's side of that. The page is told the names and
+  interfaces of the bindings but not what is behind them (`publicBinding`), so keep it that way
+  when bindings get new fields.
+- **Whoever can use the server can use the models and the compiler.** So every path starts with a
+  random token, `Host` must be localhost (against DNS rebinding), and POST requests, which are
+  the ones that do something, need the page's own `Origin`.
+- `--listen 0.0.0.0` is for a container with a published port. The page still has to be opened as
+  localhost, whatever the port: browsers only give it `crypto.subtle` there.
+- **The terminal** (`browser/terminal.mjs`) turns the rows of `layout.mjs` into text nodes. Every
+  character that isn't ASCII gets a cell of exactly one column, because fonts disagree about
+  widths; so nothing can be pushed out of sight, which the approval screen depends on.
+- Events of both terminals go through `tui/events.mjs`, so Ctrl-C and `takeOver` work the same.
+  Text arrives from a hidden textarea (for input methods); `browser/keys.mjs` names other keys.
+- A `tui` binding is the page's terminal, whatever its `implementation`. There is one per page.
+- Reloading the page starts the program again, from the source `serve` was started with.
+
 ### Testing the host
 
 `stack test` also runs `node --test` over `host/test/` (layout, key decoding, the
@@ -804,3 +827,8 @@ tests make a reply arrive after (or be cancelled before) some keystrokes. To see
 terminal path, drive `primordial run examples/chat.prim` in a pty (Python's `pty` +
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the
 suite.
+
+`host/test/browser/check.mjs` runs programs in headless Chromium, served by the real
+executable; `chromium.mjs` there drives it through the DevTools protocol, with real key
+events. `BrowserSpec.hs` runs it, or reports `PENDING` where there is no Chromium or Chrome.
+Every wait needs a deadline (`page.until`, `page.holds`), or a failure hangs the suite.
