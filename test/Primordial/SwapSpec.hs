@@ -159,8 +159,10 @@ spec_swap = describe "hot swapping" $ do
       runs (ticking "WNull" []
         (version ([ "selfConfirm self" ] <> waitSlow <> waitSlow <> [ "consolePrint out \"new\"" ])))
         >>= (`shouldBe` Right "tick 1\nnew")
-    it "does not hand one over" $
-      runs (ticking "WList [taskToWire ticks]" [] (version [ "selfConfirm self" ]))
+    it "does not hand one over" $ do
+      -- The fork must still be waiting when the program ends, however slow the machine is.
+      b <- T.replace "\"delayMs\": 100" "\"delayMs\": 60000" <$> bindings
+      runProgram (ticking "WList [taskToWire ticks]" [] (version [ "selfConfirm self" ])) b
         >>= (`shouldBe` Right "tick 1\nold: the state has a fork in it, which can't be handed over because its code is this version's")
     it "goes back when one of the new version traps or computes for ever" $ do
       let forking body = swapTo "WNull" (version ([ "_ <- forkTask stringCodec (" <> body <> ")" ] <> waitSlow <> [ "pure ()" ]))
