@@ -50,7 +50,7 @@ class Version {
   constructor(program, artifact) {
     this.program = program;
     this.artifact = artifact;
-    this.grants = new Grants();
+    this.grants = new Grants(artifact.source);
     this.ready = [];
     this.cancelled = [];   // forks that the thread can forget
     this.wake = () => {};

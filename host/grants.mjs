@@ -6,7 +6,10 @@
 // version of a program has its own grants, which are dropped along with it.
 
 export class Grants {
-  constructor() {
+  // `source` is that of the version, or null. It isn't a grant, but the compiler endpoint
+  // wants to know what a change starts from.
+  constructor(source = null) {
+    this.source = source;
     this.entries = new Map();
     this.root = this.issue({ resolver: '*' });
   }

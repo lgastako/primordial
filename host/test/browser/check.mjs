@@ -10,6 +10,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { directoryStore } from '../../directory.mjs';
+import { Versions, makeArtifact } from '../../versions.mjs';
 import { firstMatch, launch } from './chromium.mjs';
 
 const { CHROMIUM, PRIMORDIAL } = process.env;
@@ -125,6 +127,34 @@ test('versions are shared with `primordial run`, and last', async (t) => {
     await back.goTo(second.address);
   }
   assert.equal(readdirSync(join(dir, 'kept', 'versions')).length, 3);
+});
+
+test('a version from before the boundary had a number is compiled again', async (t) => {
+  const bindings = chatBindings([]);
+  bindings.Self.versions = 'kept';
+  const dir = setUp(t, chat, bindings);
+  const build = (source) => {
+    writeFileSync(join(dir, 'other.prim'), source);
+    return promisify(execFile)(PRIMORDIAL, ['build', '--program', join(dir, 'other.prim'), '-o', join(dir, 'other.wasm')]);
+  };
+  // Without its number, which is in a section of this name, and without what `main` needs to run.
+  const older = async (source) => {
+    await build(source);
+    const text = readFileSync(join(dir, 'other.wasm'), 'latin1');
+    const without = text.replace('primordial.boundary', 'primordial.boundarx').replace('get_main', 'get_niam');
+    assert.notEqual(without, text);
+    return makeArtifact(Buffer.from(without, 'latin1'), source);
+  };
+  const kept = new Versions(directoryStore(join(dir, 'kept')));
+  await kept.record(await older(chat), 'file', 'p.prim');
+  await kept.record(await older(chat.replace('Enter sends', 'Return sends')), 'change', 'say return');
+  const { address } = await serve(t, dir);
+  const page = await browser.open(address);
+  for (let i = 0; i < 2; i++) {
+    await page.until('Return sends');
+    await page.goTo(address);
+  }
+  assert.deepEqual((await kept.list()).map((v) => v.note), ['p.prim', 'say return', 'version 2, compiled again']);
 });
 
 test('typing, pasting, input methods and a new window size', async (t) => {

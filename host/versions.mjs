@@ -26,8 +26,10 @@ function manifest(source, module) {
 }
 
 export class Versions {
-  constructor(store) {
+  // `fit` turns a stored artifact into one that this host can run (boundary.mjs).
+  constructor(store, fit = async (artifact) => artifact) {
     this.store = store;
+    this.fit = fit;
     this.compiled = new Map();   // artifacts not (yet) installed, by hash
   }
 
@@ -44,20 +46,22 @@ export class Versions {
     return (await this.store.entries()).map(([number, entry]) => ({ ...entry, number }));
   }
 
-  // The artifact with a hash, if it was compiled here or is one of the versions.
+  // The artifact with a hash, if it was compiled here or is one of the versions. A
+  // version that no longer fits the host is compiled again, which makes it another
+  // artifact, with another hash.
   async load(hash) {
     const artifact = this.compiled.get(hash);
     if (artifact) return artifact;
     if (!(await this.list()).some((v) => v.artifact === hash)) throw new Error('no such artifact');
     const { source, module } = JSON.parse(decoder.decode(await this.blob(hash)));
     const bytes = await this.blob(module);
-    return {
+    return this.fit({
       hash,
       bytes,
       source: source === null ? null : decoder.decode(await this.blob(source)),
       sourceHash: source,
       moduleHash: module,
-    };
+    });
   }
 
   async blob(hash) {
@@ -98,18 +102,30 @@ export class Versions {
       await this.record(artifact, origin, note);
       return artifact;
     };
+    // Compiling a version again can fail, and there has to be a way out of that.
+    const loadVersion = async ({ number, artifact }) => {
+      try {
+        return await this.load(artifact);
+      } catch (e) {
+        throw new Error(`cannot start version ${number}: ${e.message}\n`
+          + '(use --version N to start from another, or --fresh for the source file)');
+      }
+    };
 
     const edited = versions.findLast((v) => v.origin === 'file')?.source !== file.sourceHash;
     if (chosen) {
-      const artifact = await this.load(chosen.artifact);
+      const artifact = await loadVersion(chosen);
       // The edit has now been seen, so it doesn't displace this version next time.
       if (edited) await this.record(file, 'file', name);
-      else if (chosen === latest) return artifact;
+      else if (chosen === latest && artifact.hash === latest.artifact) return artifact;
       return install(artifact, 'change', `version ${chosen.number} again`);
     }
     if (!edited && latest.artifact === file.hash) return file;
     if (fresh || edited || latest.source === file.sourceHash) return install(file, 'file', name);
-    return this.load(latest.artifact);
+    const artifact = await loadVersion(latest);
+    if (artifact.hash === latest.artifact) return artifact;
+    // Recorded, so that it needn't be compiled again every time.
+    return install(artifact, 'change', `version ${latest.number}, compiled again`);
   }
 }
 

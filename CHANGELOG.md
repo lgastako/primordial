@@ -8,6 +8,10 @@ and this project adheres to the
 
 ## Unreleased
 
+- Stored versions of a program that were compiled for another version of the host are noticed, and compiled
+  again from their source before they run. **Changed:** if the source no longer compiles, the version is
+  refused with the reason. That includes all versions from before this change, even if they still ran.
+- When a change to a program doesn't compile, the compiler says if the program didn't before the change either.
 - **Changed:** `Eff`, `Op`, `Task`, `Resolver` and `Handle` are abstract. Programs can't take them apart
   or make them up, and `perform` and the codecs that show tokens are private. So are helpers of
   the prelude such as `digit` and `decodeAt`, whose names programs can now use freely.
@@ -16,7 +20,6 @@ and this project adheres to the
   endpoints and operations that a program provides itself; the host never takes them for its own.
 - **Changed:** comparing two effects that ask for something stops the program, as comparing functions does
   (which now says so). Code that was given an effect could find out the handles in it that way.
-  Versions that were compiled before still run.
 - Modules: `module Shapes (Shape(..), area) where` in a file `Shapes.prim` next to the program, with an
   export list that can keep the constructors of a type private. `import Shapes`, `import Shapes as S` and
   `import Shapes (area)`. The files are joined into one text, which is what a program sees as its

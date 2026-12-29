@@ -9,6 +9,7 @@
 // The program never sees any of this, only the names.
 
 import { approve } from './approve.mjs';
+import { fitted } from './boundary.mjs';
 import { matchesName } from './grants.mjs';
 import { Reply, wholeText } from './reply.mjs';
 import { memoryStore } from './store.mjs';
@@ -49,6 +50,7 @@ function createSelf(binding) {
 //   makers              interface -> (binding, io) => endpoint; "self" is made here
 //   openStore(dir)      the store (store.mjs) for the versions kept in a directory
 //   startThread         see program.mjs
+//   recompile(source)   an artifact, for a stored version that no longer fits the host
 //   log(message)        for whoever runs the host
 export class Host {
   constructor(bindings, platform, io = {}) {
@@ -72,7 +74,8 @@ export class Host {
     this.held = [];
     this.tasks = new Map();
     this.versionsDir = versionsDir(bindings);   // null: they are only kept in memory
-    this.versions = new Versions(this.versionsDir === null ? memoryStore() : platform.openStore(this.versionsDir));
+    this.versions = new Versions(this.versionsDir === null ? memoryStore() : platform.openStore(this.versionsDir),
+      (artifact) => fitted(artifact, platform.recompile));
     this.trial = null;
   }
 
@@ -259,7 +262,7 @@ export class Host {
       case 'llm.next':
         return await grants.reply(req.stream).next(signal);
       case 'compiler.compile': {
-        const artifact = await open('compiler').compile(req.source, signal);
+        const artifact = await open('compiler').compile(req.source, signal, grants.source);
         this.versions.offer(artifact);
         return { artifact: artifact.hash };
       }

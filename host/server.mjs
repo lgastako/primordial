@@ -88,8 +88,9 @@ function operations(host, { name, source, module }) {
     }),
     module: () => module,
     stream: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').stream(messages, signal),
-    compile: async ({ endpoint, source: text }, signal) =>
-      (await host.endpoint(endpoint, 'compiler').compile(text, signal)).bytes,
+    compile: async ({ endpoint, source: text, base }, signal) =>
+      (await host.endpoint(endpoint, 'compiler').compile(text, signal, base)).bytes,
+    recompile: async ({ source: text }) => (await host.platform.recompile(text)).bytes,
 
     // The store of versions (store.mjs), for browser/remote.mjs. Names of files
     // are made from hashes and numbers, so nothing else is accepted as one.

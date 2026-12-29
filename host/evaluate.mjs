@@ -24,8 +24,6 @@
 import { Runtime } from './wasm.mjs';
 import { fromExact, fromWire, objectFields, toExact, toWire, withField } from './wire.mjs';
 
-const FUNCTION = 3;   // a kind of value (wasm.mjs)
-
 let rt;
 const suspended = new Map();   // computation -> what it does with the answer it waits for
 const results = new Map();     // fork -> its result, until it is collected; it never leaves the thread
@@ -80,13 +78,6 @@ function answer({ response, collect }) {
   return withField(rt, toWire(rt, response), 'response', result);
 }
 
-// The fields of a Perform or Fork: what to do next, then what is asked for. Versions that were
-// compiled before that was the order have what to do next at the end.
-function resumeFirst(eff, count) {
-  const fields = Array.from({ length: count }, (_, i) => rt.field(eff, i));
-  return rt.kind(fields[0]) === FUNCTION ? fields : [fields.at(-1), ...fields.slice(0, -1)];
-}
-
 // What the Eff value of a computation wants done, with requests fully evaluated.
 function nextRequest(of, eff) {
   const tag = rt.tag(eff);
@@ -94,17 +85,17 @@ function nextRequest(of, eff) {
     if (of !== 'main') results.set(of, rt.field(eff, 0));
     return { done: true };
   }
-  const [resume, ...asked] = resumeFirst(eff, tag === 2 ? 2 : 3);
+  const resume = rt.field(eff, 0);
   if (tag === 2) {
-    const [body] = asked;
+    const body = rt.field(eff, 1);
     suspended.set(of, ({ forked }) => {
       suspended.set(forked, () => body);
       return rt.apply(resume, rt.mkStr(forked));
     });
     return { fork: true };
   }
-  const op = rt.str(asked[0]);
-  const wire = asked[1];
+  const op = rt.str(rt.field(eff, 1));
+  const wire = rt.field(eff, 2);
   suspended.set(of, (message) => rt.apply(resume, answer(message)));
   if (op !== 'self.swap') return { op, request: fromWire(rt, wire) ?? {} };
   const { state, ...fields } = objectFields(rt, wire);

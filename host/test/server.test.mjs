@@ -169,6 +169,14 @@ test('relays the pieces of a reply as they come', async (t) => {
   await assert.rejects(wholeText(api.pieces('Slow', [])), /lost the connection to the server/);
 });
 
+test('the server compiles old versions again for the page', async (t) => {
+  const host = nodeHost(bindings, { log: () => {} });
+  host.platform = { ...host.platform, recompile: (source) => makeArtifact(new TextEncoder().encode(source), source) };
+  const { api, restore } = pageOf(await serving(t, host));
+  t.after(restore);
+  assert.equal(new TextDecoder().decode(await api.bytes('recompile', { source: 'a \u00e9' })), 'a \u00e9');
+});
+
 test('the page keeps versions in the directory of the server', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'prim-relay-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

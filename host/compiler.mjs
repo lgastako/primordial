@@ -13,21 +13,48 @@ export function createCompiler(binding) {
     ?? (process.env.PRIMORDIAL_COMPILER ? [process.env.PRIMORDIAL_COMPILER] : null);
   if (!command) throw new Error('no compiler is available: set "command" in the binding');
   const timeout = binding.timeoutMs ?? 60000;
+  const compiles = new Map();   // the source of a running version -> whether it compiles
   return {
-    async compile(source, signal) {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-compile-'));
+    // `base` is the source that this one was made from, if that is known. A version that was
+    // compiled some time ago may be running from a source that the compiler no longer
+    // accepts; then the errors aren't all the fault of the change, and it says so.
+    async compile(source, signal, base = null) {
       try {
-        await fs.writeFile(path.join(dir, 'program.prim'), source);
-        const [exe, ...args] = command;
-        await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm'],
-          { cwd: dir, signal, timeout });
-        return await makeArtifact(await fs.readFile(path.join(dir, 'program.wasm')), source);
-      } finally {
-        await fs.rm(dir, { recursive: true, force: true });
+        return await build(source, signal);
+      } catch (e) {
+        if (!(e instanceof Rejected) || base === null || base === source) throw e;
+        if (!compiles.has(base)) {
+          try {
+            await build(base, signal);
+            compiles.set(base, true);
+          } catch (e2) {
+            if (!(e2 instanceof Rejected)) throw e;
+            compiles.set(base, false);
+          }
+        }
+        if (compiles.get(base)) throw e;
+        throw new Error(`${e.message}\n\nThe program as it was before this change does not compile any more either, `
+          + 'because the language has changed since. So these errors may be in definitions that you did not change.');
       }
     },
   };
+
+  async function build(source, signal) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-compile-'));
+    try {
+      await fs.writeFile(path.join(dir, 'program.prim'), source);
+      const [exe, ...args] = command;
+      await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm'],
+        { cwd: dir, signal, timeout });
+      return await makeArtifact(await fs.readFile(path.join(dir, 'program.wasm')), source);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
 }
+
+// The compiler found errors in the source, as opposed to not running or being stopped.
+class Rejected extends Error {}
 
 function execute(exe, args, options) {
   return new Promise((resolve, reject) => {
@@ -36,7 +63,8 @@ function execute(exe, args, options) {
       if (err.killed && !options.signal?.aborted) {
         return reject(new Error(`the compiler took longer than ${options.timeout} ms`));
       }
-      reject(new Error(stderr.trim() || err.message));
+      const Failure = typeof err.code === 'number' ? Rejected : Error;
+      reject(new Failure(stderr.trim() || err.message));
     });
   });
 }

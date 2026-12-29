@@ -23,8 +23,8 @@ export function browserPlatform({ server, screen, log, quit }) {
         stream: (messages, signal) => server.pieces(endpoint, messages, signal),
       })),
       compiler: relayed((endpoint) => ({
-        compile: async (source, signal) =>
-          makeArtifact(await server.bytes('compile', { endpoint, source }, signal), source),
+        compile: async (source, signal, base) =>
+          makeArtifact(await server.bytes('compile', { endpoint, source, base }, signal), source),
       })),
       tui(_binding, io) {
         if (terminal) throw new Error('a page has only one terminal');
@@ -34,6 +34,7 @@ export function browserPlatform({ server, screen, log, quit }) {
       console: () => browserConsole(screen),
     },
     openStore: () => server.store,
+    recompile: async (source) => makeArtifact(await server.bytes('recompile', { source }), source),
     startThread,
     log,
   };

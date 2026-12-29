@@ -158,10 +158,11 @@ data WasmModule = WasmModule
   , wmGlobals :: [Global]
   , wmExports :: [Export]
   , wmData    :: [DataSeg]           -- ^ passive data segments
+  , wmCustom  :: [(Text, ByteString)]  -- ^ custom sections: a name, and bytes for whoever reads it
   } deriving (Eq, Show)
 
 emptyModule :: WasmModule
-emptyModule = WasmModule [] [] [] [] []
+emptyModule = WasmModule [] [] [] [] [] []
 
 -- * Encoding
 
@@ -315,6 +316,7 @@ export (Export n k i) = name n <> BB.word8 (case k of ExFunc -> 0; ExGlobal -> 3
 encodeModule :: WasmModule -> ByteString
 encodeModule m = LBS.toStrict . BB.toLazyByteString $ mconcat
   [ BB.byteString "\0asm\1\0\0\0"
+  , foldMap (\(n, d) -> section 0 (name n <> BB.byteString d)) (wmCustom m)
   , section 1  (vec (map typeDef (wmTypes m)))
   , section 3  (vec [ int t | (t, _) <- wmFuncs m ])
   , section 6  (vec (map global (wmGlobals m)))

@@ -456,6 +456,16 @@ runtimeFuncs = do
         , LocalGet 0 ]
     ]
 
+-- | The number of the boundary between a compiled program and the host: the operations and
+-- the form of their requests, the order of the constructors that the host reads (@Eff@,
+-- @Wire@, @Resolver@) and what a module exports. A stored version of a program with another
+-- number is compiled again before it runs. Increase it, along with @BOUNDARY@ in
+-- @host/boundary.mjs@, when a change means that older modules no longer work.
+--
+-- Modules without a number are older than this.
+hostBoundary :: Int
+hostBoundary = 1
+
 -- | The exported runtime functions, by function index.
 runtimeExports :: [Export]
 runtimeExports =
@@ -889,4 +899,5 @@ lowerProgram exported (Program globals) = do
     , wmGlobals = globalsW
     , wmExports = exports
     , wmData    = map DataSeg (reverse (sData st))
+    , wmCustom  = [("primordial.boundary", show hostBoundary)]
     }

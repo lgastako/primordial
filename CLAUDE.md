@@ -738,8 +738,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
   `data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)`
-  (the host knows the order of these; `evaluate.mjs` still accepts the one of older versions, with
-  the function last), with `pure`, `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
+  (the host knows the order of these), with `pure`, `bindEff` and `perform`. The host runs it with a trampoline (`host/kernel.mjs`):
   perform the request, resume the program with the response. Reading a request forces
   all of it, so nothing unevaluated crosses the boundary. Nothing in the WASM
   module is async, so no JSPI is needed.
@@ -926,9 +925,17 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   changes take effect. `--version N` and `--fresh` override this.
 - **A trial runs `resume`, but the next start runs `main`**, so a confirmed version can
   still fail to start. The error then says how to get out with `--version` or `--fresh`.
-- Stored versions run as the modules they were compiled to, with their own prelude. **A change
-  to the host's side of the boundary (operations, `Wire`, module exports) can break stored
-  versions**; nothing detects that yet.
+- Stored versions run as the modules they were compiled to, with their own prelude. **A change to the
+  boundary with the host can break them**: operations and their requests, the order of the constructors
+  of `Eff`, `Wire` and `Resolver`, module exports. So every module has the number of the boundary that it was
+  compiled for, in a custom section. **Increase it with such a change**, in both `hostBoundary`
+  (`Codegen/Wasm.hs`) and `BOUNDARY` (`host/boundary.mjs`). A new operation alone doesn't need it.
+  - `Versions.load` compiles a version with another number, or none, again from its source. The result is
+    another artifact; when the program starts from it, it is recorded as a new version, so that this
+    happens once. If the source no longer compiles, the version is refused, with the errors.
+  - A change of the language or the prelude alone doesn't need a new number: older versions still run,
+    even if their sources no longer compile. When a change to such a version doesn't compile, the
+    compiler endpoint adds that the source it started from doesn't either (`base` in `compiler.mjs`).
 - A store is four asynchronous operations (`getBlob`, `putBlob`, `entries`, `addEntry`) that
   IndexedDB can also provide. Keep the rules in `versions.mjs`, not in a store.
 - In the language: `selfVersions` lists them, `selfSwap` takes their artifacts (with approval

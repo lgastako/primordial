@@ -2,9 +2,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BOUNDARY, boundaryOf, fitted } from '../boundary.mjs';
+import { createCompiler } from '../compiler.mjs';
 import { directoryStore } from '../directory.mjs';
 import { memoryStore } from '../store.mjs';
 import { Versions, makeArtifact } from '../versions.mjs';
@@ -161,4 +163,78 @@ test('the binding names the directory, relative to the bindings file', (t) => {
   assert.equal(nodeHost({}).versionsDir, null);
   assert.throws(() => nodeHost({ Self: { interface: 'self', versions: true } }), /name of a directory/);
   assert.throws(() => nodeHost({ A: { interface: 'self', versions: 'a' }, B: { interface: 'self', versions: 'b' } }), /different/);
+});
+
+// An empty module for a boundary, or from before there was a number.
+const moduleFor = (boundary, extra = '') => {
+  const custom = (name, text) => {
+    const body = [name.length, ...Buffer.from(name + text)];
+    return [0, body.length, ...body];
+  };
+  return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...custom('x', extra),
+    ...(boundary === null ? [] : custom('primordial.boundary', String(boundary)))]);
+};
+const older = (source) => makeArtifact(moduleFor(null, source), source);
+const newer = (source) => makeArtifact(moduleFor(BOUNDARY, source), source);
+
+test('the compiler and the host have the same number for the boundary', async () => {
+  const codegen = readFileSync(new URL('../../src/Primordial/Codegen/Wasm.hs', import.meta.url), 'utf8');
+  assert.equal(Number(/^hostBoundary = (\d+)$/m.exec(codegen)[1]), BOUNDARY);
+  assert.equal(await boundaryOf(moduleFor(12)), 12);
+  assert.equal(await boundaryOf(moduleFor(null)), null);
+});
+
+test('only what does not fit the host is compiled again', async () => {
+  const fits = await newer('a');
+  assert.equal(await fitted(fits, () => assert.fail()), fits);
+  for (const boundary of [null, BOUNDARY - 1, BOUNDARY + 1]) {
+    const old = await makeArtifact(moduleFor(boundary), 'a');
+    assert.equal((await fitted(old, newer)).hash, fits.hash);
+    await assert.rejects(fitted(old, older), /and so is the compiler/);
+    await assert.rejects(fitted(old, async () => { throw new Error('1:1: no'); }), /compiling it again failed: 1:1: no/);
+  }
+  await assert.rejects(fitted(await makeArtifact(moduleFor(null), null), newer), /source was not kept/);
+});
+
+test('an old version is compiled again once, and kept', async () => {
+  const store = memoryStore();
+  const before = new Versions(store);
+  const file = await older('file');
+  await before.choose(file);
+  await before.record(await older('changed'), 'change');
+  let count = 0;
+  const now = new Versions(store, (a) => fitted(a, (source) => { count++; return newer(source); }));
+  for (let i = 0; i < 2; i++) assert.equal((await now.choose(await newer('file'))).hash, (await newer('changed')).hash);
+  assert.equal(count, 1);
+  assert.deepEqual((await now.list()).map((v) => v.note), ['the source file', '', 'version 2, compiled again']);
+  // One that is asked for is recorded as what it is now.
+  assert.equal((await now.choose(await newer('file'), { version: 1 })).hash, (await newer('file')).hash);
+  assert.equal((await now.list()).at(-1).artifact, (await newer('file')).hash);
+});
+
+test('an old version that no longer compiles says how to start another', async () => {
+  const store = memoryStore();
+  const before = new Versions(store);
+  await before.choose(await older('file'));
+  await before.record(await older('changed'), 'change');
+  const now = new Versions(store, (a) => fitted(a, async () => { throw new Error('1:1: no'); }));
+  const file = await newer('file');
+  await assert.rejects(now.choose(file), /cannot start version 2: .*failed: 1:1: no\n.*--fresh/);
+  assert.equal(await now.choose(file, { fresh: true }), file);
+  assert.equal(await now.choose(file), file);
+});
+
+test('the compiler says if the source before the change does not compile either', async (t) => {
+  const exe = join(tempDir(t), 'compiler');
+  // Compiles what doesn't have "bad" in it: `exe build --program program.prim -o program.wasm`.
+  writeFileSync(exe, '#!/bin/sh\nif grep -q bad "$3"; then echo "1:1: bad" >&2; exit 1; fi\ncp "$3" "$5"\n');
+  chmodSync(exe, 0o755);
+  const compiler = createCompiler({ command: [exe] });
+  assert.equal((await compiler.compile('good', undefined, 'bad')).source, 'good');
+  await assert.rejects(compiler.compile('bad 2', undefined, 'good'), { message: '1:1: bad' });
+  await assert.rejects(compiler.compile('bad 2'), { message: '1:1: bad' });
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(compiler.compile('bad 2', undefined, 'bad'), /^Error: 1:1: bad\n\n.*before this change does not compile any more/);
+  }
+  await assert.rejects(compiler.compile('x', AbortSignal.abort(), 'bad'), (e) => !/before this change/.test(e.message));
 });
