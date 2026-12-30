@@ -1,0 +1,863 @@
+-- Hindley-Milner inference over the definitions of a program, as in the Haskell compiler (Primordial.Typecheck.Infer).
+--
+-- Definitions are inferred a block at a time, in the order of bindingGroups (Deps), and each group gets a type for all
+-- types that it works for. One with a signature is checked against that instead. Signatures are in scope from the start of
+-- the block, which is what makes polymorphic recursion possible.
+--
+-- An error ends the inference of the group that it is in. Its names then get a type that fits anywhere, so that one
+-- mistake doesn't lead to more errors in the rest of the program.
+module Infer
+  ( builtinEnv, extendDecls, inferBlock, recording, settle
+  , TypeVars, schemeWith, typeWithVars, constraint, lookupClass, extendValues, checkSigned, withGivens, splitFun, quoted
+  ) where
+
+import Builtins (primitiveTypes, dataTypes, signatures)
+import Deps (bindingGroups)
+import Elaborate (Dict(..), Use(..), Record(..), addRecord, addUse, addParameters, addGroup, addFound)
+import Helpers (each, each_, foldEach, when, distinct, count)
+import Kinds (Kind(..), KindSig(..), arityOf, inferKinds, varKinds, spine)
+import Map (Map)
+import Set (Set)
+import Syntax
+  ( Span, Name(..), unName, isConName, isOperatorName, moduleOf, compilerModules, preludeModule
+  , Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..), Guard(..), Type(..), TypeParam, Pred(..), Pat(..), Expr(..)
+  , CaseAlt(..), Field(..), Literal(..), paramName, typeVars, typeSpan, patSpan, exprSpan )
+import Types
+  ( Ty(..), TyPred(..), Scheme(..), monoScheme, tyInt, tyChar, tyString, tyBool, tyFun, tyList, tyRow, tyTuple
+  , unwindApp, metasOf, renderTys, renderTy )
+import Unify
+  ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Given(..), Wanted(..), Env(..), emptyEnv
+  , Pending(..), Infer, foundErrors, attempt, failWith, report, asks, local, evidence, place
+  , postpone, takePending, want, wantAgain, takeWanted
+  , freshId, freshMeta, inLevel, currentLevel, levelOf, lowerTo
+  , followed, zonk, replaceBound, instantiate, skolemize, generalize, openRow, openFor, unify )
+
+typeError : Span -> String -> Infer a
+typeError s message = failWith (TypeError s message)
+
+-- The built-in types, constructors and values.
+builtinEnv : Infer Env
+builtinEnv = do
+  env <- extendDecls (emptyEnv { types = Map.fromList (map (\n -> (n, DataType (KindSig [] KType) [])) primitiveTypes) }) dataTypes
+  found <- local (\_ -> env) (each (\(n, t) -> map (\s -> (n, s)) (schemeOfType t)) signatures)
+  -- They are the prelude's, but a module that is checked without having its names resolved has them as they are.
+  pure (env { values = Map.fromList (found ++ map (\(n, s) -> (Global preludeModule (unName n), s)) found) })
+
+-- Types and constructors
+
+-- Adds the types that are declared. Errors in them are reported, and the declaration is skipped, or if it is a constructor,
+-- gets a type that fits anywhere.
+extendDecls : Env -> [Decl] -> Infer Env
+extendDecls env ds = do
+  let env1 = env { types = Map.union (Map.fromList (mapMaybe info ds)) env.types }
+  found <- local (\_ -> env1) (do
+    each_ checkSynonym ds
+    each dataCons ds)
+  pure (env1 { cons = Map.union (Map.fromList (concat found)) env1.cons })
+  where
+    variances = covariance env.types ds
+    kinds = inferKinds (map kindsOf env.types) ds
+    kindSig n ps = Map.findWithDefault (KindSig (map (\_ -> KType) ps) KType) n kinds
+    info d = case d of
+      DData _ n ps _ _ -> Just (n, DataType (kindSig n ps) (Map.findWithDefault (map (\_ -> False) ps) n variances))
+      DType _ n ps t -> Just (n, Synonym (kindSig n ps) (map paramName ps) t)
+      _ -> Nothing
+
+    checkSynonym : Decl -> Infer ()
+    checkSynonym d = case d of
+      DType _ n ps t -> do
+        _ <- recording (declVars n ps >>= \vars -> convert 64 vars t)
+        pure ()
+      _ -> pure ()
+
+-- For the types that are declared, whether each is covariant in each of its parameters: these occur only as values that it
+-- has or produces, never as ones that it takes. Types can be recursive, so this starts with all of them and takes away until
+-- nothing changes.
+covariance : Map Name TypeInfo -> [Decl] -> Map Name [Bool]
+covariance others ds = go (Map.fromList (map (\(n, vs, _) -> (n, map (\_ -> True) vs)) declared))
+  where
+    declared = mapMaybe (\d -> case d of
+      DData _ n vs cs _ -> Just (n, map paramName vs, concatMap (\(ConDecl _ _ _ ts) -> ts) cs)
+      _ -> Nothing) ds ++ mapMaybe (\d -> case d of
+      DType _ n vs t -> Just (n, map paramName vs, [t])
+      _ -> Nothing) ds
+
+    go : Map Name [Bool] -> Map Name [Bool]
+    go found = if next == found then found else go next
+      where
+        next = Map.fromList (map (\(n, vs, ts) ->
+          let taken = Set.fromList (concatMap (negative found False) ts)
+          in (n, map (\v -> Set.notMember v taken) vs)) declared)
+
+    -- The variables that occur where values are taken; the flag says whether the type itself is in such a place.
+    negative : Map Name [Bool] -> Bool -> Type -> [Name]
+    negative found neg t = case t of
+      TVar _ v -> if neg then [v] else []
+      TCon _ _ -> []
+      TFun _ a b -> negative found (not neg) a ++ negative found neg b
+      TTuple _ ts -> concatMap (negative found neg) ts
+      TList _ a -> negative found neg a
+      TRow _ _ r -> case r of
+        Nothing -> []
+        Just a -> negative found neg a
+      TQual _ _ a -> negative found neg a
+      TApp _ _ _ -> case spine t of
+        (h, args) -> negative found neg h ++ inArgs found neg args (flagsOf found h)
+
+    inArgs : Map Name [Bool] -> Bool -> [Type] -> [Bool] -> [Name]
+    inArgs _ _ [] _ = []
+    inArgs found neg (a :: args) flags = case flags of
+      True :: rest -> negative found neg a ++ inArgs found neg args rest
+      _ -> typeVars a ++ inArgs found neg args (drop 1 flags)
+
+    flagsOf found h = case h of
+      TCon _ n -> case Map.lookup n found of
+        Just flags -> flags
+        Nothing -> case Map.lookup n others of
+          Just (DataType _ flags) -> flags
+          _ -> []
+      _ -> []
+
+dataCons : Decl -> Infer [(Name, ConInfo)]
+dataCons d = case d of
+  DData _ owner ps cs _ -> do
+    vars <- declVars owner ps
+    let vs = map paramName ps
+    let result = foldl TyApp (TyCon owner) (map TyBound vs)
+    each (\(ConDecl _ c names fields) -> do
+      found <- recording (each (toTy vars) fields)
+      pure (c, ConInfo (case found of
+        Just tys -> Forall vs [] (foldr tyFun result tys)
+        Nothing -> poison) (length fields) names owner)) cs
+  _ -> pure []
+
+-- The type variables in scope, with their kinds.
+type TypeVars = Map Name (Kind, Ty)
+
+boundVars : [(Name, Kind)] -> TypeVars
+boundVars vs = Map.fromList (map (\(v, k) -> (v, (k, TyBound v))) vs)
+
+-- The parameters of a type that is declared.
+declVars : Name -> [TypeParam] -> Infer TypeVars
+declVars n ps = asks (\env -> boundVars (withKinds (map paramName ps) (case Map.lookup n env.types of
+  Just info -> (kindsOf info).params
+  Nothing -> [])))
+  where
+    withKinds [] _ = []
+    withKinds (v :: vs) [] = (v, KType) :: withKinds vs []
+    withKinds (v :: vs) (k :: ks) = (v, k) :: withKinds vs ks
+
+-- A type as it is written, as a Ty. Constructors must be applied to as many arguments as they take, each of the right kind, and
+-- synonyms are replaced by what they stand for. A row of effects, or a constructor that lacks arguments, can only be an
+-- argument, or what a synonym stands for.
+toTy : TypeVars -> Type -> Infer Ty
+toTy vars t = convert 64 vars t >>= needType t
+
+-- A type of any kind, and which it has. The number limits how deep synonyms are replaced.
+convert : Int -> TypeVars -> Type -> Infer (Kind, Ty)
+convert fuel vars t = case t of
+  TVar s n -> case Map.lookup n vars of
+    Just found -> pure found
+    Nothing -> typeError s ("type variable not in scope: '" <> unName n <> "'")
+  TFun _ a b -> do
+    a2 <- asType a
+    b2 <- asType b
+    pure (KType, tyFun a2 b2)
+  TList _ a -> map (\a2 -> (KType, tyList a2)) (asType a)
+  TTuple _ ts -> map (\ts2 -> (KType, tyTuple ts2)) (each asType ts)
+  TRow _ ls rest -> do
+    names <- each label ls
+    -- Being the rest of a row makes a variable a row, so its kind is right.
+    more <- (case rest of
+      Nothing -> pure Nothing
+      Just r -> map (\(_, r2) -> Just r2) (convert fuel vars r))
+    pure (KRow, tyRow (Set.fromList names) more)
+  TQual s _ _ -> typeError s "constraints can only come before the whole type of a signature"
+  _ -> case spine t of
+    (TCon s n, args) -> asks (\env -> Map.lookup n env.types) >>= \known -> case known of
+      Nothing -> do
+        isClass <- asks (\env -> Map.member n env.classes)
+        typeError s (if isClass
+          then "'" <> unName n <> "' is a class, not a type; a constraint comes before the type, as in " <> unName n <> " a => a -> a"
+          else "type not in scope: '" <> unName n <> "'")
+      Just info -> constructor s n info args
+    -- A variable can stand for a constructor, but only for one that takes types. Unification relies on that.
+    (h, args) -> do
+      found <- convert fuel vars h
+      foldEach (\(kf, f) a -> case kf of
+        KFun _ kr -> map (\a2 -> (kr, TyApp f a2)) (asType a)
+        _ -> typeError (typeSpan h) (named h <> " is used as a type elsewhere, or with fewer arguments, so it can't be applied here"))
+        found args
+  where
+    asType : Type -> Infer Ty
+    asType a = convert fuel vars a >>= needType a
+
+    constructor : Span -> Name -> TypeInfo -> [Type] -> Infer (Kind, Ty)
+    constructor s n info args =
+      let
+        sig = kindsOf info
+        needed = length sig.params
+        takes = needed + arityOf sig.result
+        given = length args
+        wrongNumber = arityError s n takes given
+      in if given > takes then wrongNumber else case info of
+        DataType _ _ -> do
+          args2 <- each (\(k, a) -> argument n k a) (zip sig.params args)
+          pure (foldr KFun sig.result (drop given sig.params), foldl TyApp (TyCon n) args2)
+        Synonym _ ps body
+          | fuel <= 0 -> typeError s ("type synonym '" <> unName n <> "' expands forever")
+          | given < needed -> wrongNumber
+          | otherwise -> do
+              args2 <- each (\(k, a) -> map (\a2 -> (k, a2)) (argument n k a)) (zip sig.params args)
+              whole <- convert (fuel - 1) (Map.fromList (zip ps args2)) body
+              -- It can stand for a constructor, which takes the other arguments.
+              foldEach (\(k, f) a -> case k of
+                KFun ka kr -> map (\a2 -> (kr, TyApp f a2)) (argument n ka a)
+                _ -> wrongNumber) whole (drop needed args)
+
+    argument : Name -> Kind -> Type -> Infer Ty
+    argument n wantedKind a = convert fuel vars a >>= \(k, a2) ->
+      if wantedKind == k then pure a2 else case (wantedKind, k) of
+        (KType, KRow) -> case a of
+          TVar _ _ -> misplacedRow a
+          _ -> typeError (typeSpan a) ("'" <> unName n <> "' takes a type here, not a row of effects" <> marking n)
+        (KType, _) -> needType a (k, a2)
+        (KRow, _) -> typeError (typeSpan a) ("'" <> unName n <> "' takes a row of effects here, not a type" <> asRow a)
+        _ -> typeError (typeSpan a) ("'" <> unName n <> "' takes a type constructor with " <> count (arityOf wantedKind) <> " here")
+
+    -- The program's own types may only need a mark.
+    marking n = case n of
+      Global m _ | elem m compilerModules -> ""
+      _ -> "\n(if this parameter is meant for a row, mark it where the type is declared: data " <> unName n <> " {r} = ...)"
+    asRow a = case a of
+      TCon _ n | not (elem n primitiveTypes) -> "; did you mean {" <> unName n <> "}?"
+      _ -> ", as in {Console}"
+
+    label : Type -> Infer Name
+    label l = case l of
+      TCon s n -> asks (\env -> Map.lookup n env.types) >>= \known -> case known of
+        Just (DataType sig _) | null sig.params -> pure n
+        _ -> typeError s ("'" <> unName n <> "' can't be an effect: that has to be a data type without parameters")
+      _ -> typeError (typeSpan l) "an effect has to be a type's name"
+
+arityError : Span -> Name -> Int -> Int -> Infer a
+arityError s n takes given = typeError s ("type '" <> unName n <> "' takes " <> count takes <> ", but is given " <> showInt given)
+
+-- A type in words, for messages about its kind.
+named : Type -> String
+named t = case spine t of
+  (TVar _ v, _) -> "'" <> unName v <> "'"
+  (TCon _ n, _) -> "'" <> unName n <> "'"
+  _ -> "this"
+
+-- What something is converted to where there has to be a type.
+needType : Type -> (Kind, Ty) -> Infer Ty
+needType t (k, t2) = case k of
+  KType -> pure t2
+  KFun _ _ -> case spine t of
+    (TCon s n, args) -> arityError s n (length args + arityOf k) (length args)
+    _ -> typeError (typeSpan t) (named t <> " is a type constructor elsewhere, which lacks " <> count (arityOf k) <> " here")
+  _ -> misplacedRow t
+
+-- A row where there has to be a type.
+misplacedRow : Type -> Infer a
+misplacedRow t = typeError (typeSpan t) (case spine t of
+  (TVar _ v, _) -> "'" <> unName v <> "' can't be a type here, because it is a row of effects elsewhere"
+  (TCon _ n, _) -> "'" <> unName n <> "' is a row of effects, which can only be the argument of a type, as in Eff " <> unName n <> " ()"
+  _ -> "a row of effects can only be the argument of a type, as in Eff {Console} ()")
+
+-- The scheme of a type in a signature or an annotation, which is for all of its variables. Where they are says what kind they
+-- have.
+schemeOfType : Type -> Infer Scheme
+schemeOfType whole = schemeWith [] whole
+
+-- The same, with some variables that come first, whether they occur or not.
+schemeWith : [(Name, Kind)] -> Type -> Infer Scheme
+schemeWith first whole = do
+  (vars, body) <- typeWithVars (Map.fromList first) KType whole
+  ps <- each (constraint vars) (case whole of
+    TQual _ ctx _ -> ctx
+    _ -> [])
+  pure (Forall (distinct (map (\(v, _) -> v) first ++ typeVars whole)) ps body)
+
+-- A type of this kind, with all of its variables in scope. Where they are says what kind they have, unless that is given.
+typeWithVars : Map Name Kind -> Kind -> Type -> Infer (TypeVars, Ty)
+typeWithVars given wantedKind whole = do
+  kinds <- asks (\env -> varKinds (\n -> map kindsOf (Map.lookup n env.types)) (\c -> map (\info -> info.kind) (Map.lookup c env.classes))
+    given wantedKind whole)
+  let vars = boundVars (Map.toList kinds)
+  (k, t2) <- convert 64 vars t
+  if k == wantedKind then pure (vars, t2)
+    else if wantedKind == KType then map (\t3 -> (vars, t3)) (needType t (k, t2))
+    else typeError (typeSpan t) ("this has to be a type constructor that lacks " <> count (arityOf wantedKind) <> example k)
+  where
+    t = case whole of
+      TQual _ _ body -> body
+      _ -> whole
+    example k = case spine t of
+      (TCon _ n, args) | arityOf k + length args > arityOf wantedKind ->
+        ", as in " <> intercalate " " (unName n :: take (arityOf k + length args - arityOf wantedKind) (letters 'a'))
+      _ -> ""
+    letters c = charToString c :: letters (chr (ord c + 1))
+
+constraint : TypeVars -> Pred -> Infer TyPred
+constraint vars (Pred s c t) = do
+  info <- lookupClass s c
+  case t of
+    TVar _ v -> case Map.lookup v vars of
+      Just (k, t2)
+        | k == info.kind -> pure (TyPred c t2)
+        | otherwise -> typeError s (case info.kind of
+            KType -> "'" <> unName c <> "' is a class of types, but '" <> unName v <> "' is "
+              <> (if k == KRow then "a row of effects" else "a type constructor") <> " here"
+            k2 -> "'" <> unName c <> "' is a class of type constructors with " <> count (arityOf k2)
+              <> ", but '" <> unName v <> "' is something else here")
+      Nothing -> typeError s ("the constraint is about '" <> unName v <> "', which the type doesn't mention")
+    _ -> typeError s "a constraint has to be about a type variable"
+
+lookupClass : Span -> Name -> Infer ClassInfo
+lookupClass s c = asks (\env -> Map.lookup c env.classes) >>= \found -> case found of
+  Just info -> pure info
+  Nothing -> typeError s ("'" <> unName c <> "' is not a class")
+
+-- Goes on after an error, which is reported.
+recording : Infer a -> Infer (Maybe a)
+recording m = attempt m >>= \r -> case r of
+  Ok x -> pure (Just x)
+  Err e -> report e >>= \_ -> pure Nothing
+
+-- The type of what is wrong: it fits anywhere.
+poison : Scheme
+poison = Forall [Name "a"] [] (TyBound (Name "a"))
+
+-- Blocks of definitions
+
+-- The types of what a block defines (a module, let or where).
+inferBlock : [Decl] -> Infer (Map Name Scheme)
+inferBlock ds = if null ds then pure Map.empty else do
+  sigs <- map (\found -> Map.fromList (mapMaybe identity found)) (each (\(n, t) ->
+    map (map (\s -> (n, s))) (recording (schemeOfType t))) signed)
+  env <- asks (extendValues sigs)
+  map (\(_, found) -> found) (foldEach (\(around, found) group -> do
+    new <- local (\_ -> around) (inferGroup sigs group)
+    let next = extendValues new around
+    let all = Map.union new found
+    next `seq` all `seq` pure (next, all)) (env, sigs) (bindingGroups ds))
+  where
+    defined = Set.fromList (concatMap (\d -> case d of
+      DFun _ n _ -> [n]
+      _ -> []) ds)
+    signed = concatMap (\d -> case d of
+      DSig _ ns t -> mapMaybe (\n -> if Set.member n defined then Just (n, t) else Nothing) ns
+      _ -> []) ds
+
+inferGroup : Map Name Scheme -> [Decl] -> Infer (Map Name Scheme)
+inferGroup sigs members = inModule (case (functions, map (\(_, n, _) -> Map.lookup n sigs) functions) of
+  ([(s, n, clauses)], [Just sch]) -> do
+    _ <- recording (checkSigned s sch clauses)
+    pure (Map.singleton n sch)
+  _ -> recording (inferUnsigned functions) >>= \r -> pure (Map.fromList (case r of
+    Just schemes -> schemes
+    Nothing -> map (\(_, n, _) -> (n, poison)) functions)))
+  where
+    functions = mapMaybe (\d -> case d of
+      DFun s n clauses -> Just (s, n, clauses)
+      _ -> Nothing) members
+    -- Only top-level definitions say what module they are in.
+    inModule m = case functions of
+      (_, n@(Global _ _), _) :: _ -> local (\env -> env { home = moduleOf n }) m
+      _ -> m
+
+-- Checks a definition against its signature.
+checkSigned : Span -> Scheme -> [Clause] -> Infer ()
+checkSigned s sch clauses = checkAgainst s sch (\expected -> do
+  actual <- inferClauses (Just expected) clauses >>= openFor expected
+  unify s expected actual)
+
+-- Checks something against a scheme, given what does that for its type. What is at the span takes the dictionaries for the
+-- constraints as parameters.
+checkAgainst : Span -> Scheme -> (Ty -> Infer ()) -> Infer ()
+checkAgainst s sch check = inLevel (do
+  (ps, expected) <- skolemize sch
+  withGivens s ps (do
+    check expected
+    _ <- settle False
+    pure ()))
+
+-- With parameters for some constraints on rigid variables.
+withGivens : Span -> [TyPred] -> Infer a -> Infer a
+withGivens s ps m = if null ps then m else do
+  names <- each (\_ -> dictParam) ps
+  at <- place s
+  evidence (addParameters at names)
+  gs <- each (\(n, TyPred c t) -> withSupers c t (DictParam n)) (zip names ps)
+  local (\env -> env { givens = concat gs ++ env.givens }) m
+
+dictParam : Infer Name
+dictParam = map (\i -> Name ("dictionary " <> showInt i)) freshId
+
+-- What a dictionary gives: its own class and all superclasses.
+withSupers : Name -> Ty -> Dict -> Infer [Given]
+withSupers c t d = do
+  supers <- asks (\env -> case Map.lookup c env.classes of
+    Just info -> info.supers
+    Nothing -> [])
+  more <- each (\s -> withSupers s t (DictSuper (superName c s) d)) supers
+  pure (Given c t d :: concat more)
+
+-- The function that takes the dictionary of a superclass out of that of a class.
+superName : Name -> Name -> Name
+superName c s = Global (moduleOf c) (moduleOf s <> "." <> unName s <> " of " <> unName c)
+
+-- Infers definitions without signatures that refer to each other, and generalises them together. They all get the same
+-- constraints.
+inferUnsigned : [(Span, Name, [Clause])] -> Infer [(Name, Scheme)]
+inferUnsigned fs = do
+  gid <- freshId
+  (tys, open) <- settling True (do
+    metas <- each (\_ -> freshMeta) fs
+    local (\env -> let env2 = extendValues (Map.fromList (zip names (map monoScheme metas))) env
+        in env2 { group = foldl (\found n -> Map.insert n gid found) env2.group names })
+      (each_ (\((s, _, clauses), m) -> do
+        t <- inferClauses Nothing clauses
+        unify s m t) (zip fs metas))
+    pure metas)
+  if any (\(_, _, clauses) -> any (\(Clause _ ps _) -> null ps) clauses) fs
+    -- A value is computed once, so it can't depend on dictionaries. What is wanted for it has to be found with the type that
+    -- its uses give it.
+    then do
+      around <- currentLevel
+      each_ (\w -> do
+        let needed = w.needs
+        lowerTo around (typeOf needed)
+        wantAgain w) open
+      schemes <- each (generalize []) tys
+      pure (zip names schemes)
+    else do
+      kept <- abstractOver open
+      let params = map (\(n, _) -> n) kept
+      evidence (addGroup gid params)
+      when (not (null kept)) (each_ (\(s, _, _) -> do
+        at <- place s
+        evidence (addParameters at params)) fs)
+      schemes <- each (\t -> do
+        t2 <- zonk t
+        let seen = metasOf t2
+        each_ (\w -> do
+          p <- zonk (typeOf w.needs)
+          when (not (all (\i -> elem i seen) (metasOf p))) (undetermined w)) open
+        generalize (map (\(_, p) -> p) kept) t2) tys
+      pure (zip names schemes)
+  where
+    names = map (\(_, n, _) -> n) fs
+
+typeOf : TyPred -> Ty
+typeOf (TyPred _ t) = t
+
+-- Makes parameters for constraints on variables that are about to be generalised: one for each class and variable, and none
+-- for the superclasses of another.
+abstractOver : [Wanted] -> Infer [(Name, TyPred)]
+abstractOver open = if null open then pure [] else do
+  ws <- each (\w -> case w.needs of
+    TyPred c t -> map (\t2 -> (w, TyPred c t2)) (zonk t)) open
+  let different = once (map (\(_, p) -> p) ws)
+  implied <- each (\p@(TyPred c t) -> map (\gs -> filter (\q -> q /= p) (map (\(Given c2 t2 _) -> TyPred c2 t2) gs))
+    (withSupers c t (DictRef 0))) different
+  let kept = filter (\p -> not (elem p (concat implied))) different
+  names <- each (\_ -> dictParam) kept
+  gs <- each (\(n, TyPred c t) -> withSupers c t (DictParam n)) (zip names kept)
+  each_ (\(w, TyPred c t) -> case filter (\(Given c2 t2 _) -> c2 == c && t2 == t) (concat gs) of
+    Given _ _ d :: _ -> evidence (addFound w.number d)
+    [] -> pure ()) ws
+  pure (zip names kept)
+  where
+    once : [TyPred] -> [TyPred]
+    once [] = []
+    once (p :: ps) = p :: filter (\q -> q /= p) (once ps)
+
+extendValues : Map Name Scheme -> Env -> Env
+extendValues new env = if Map.null new then env else
+  (\vs -> env { values = vs, group = if Map.null env.group then env.group else Map.difference env.group new }) $! Map.union new env.values
+
+-- The type of a function from its equations, which must all have the same. If the type that it should have is known, so are
+-- those of the patterns before the bodies are looked at. What they bind then has exactly the effects of the signature, and can
+-- be opened (openFor).
+inferClauses : Maybe Ty -> [Clause] -> Infer Ty
+inferClauses expected clauses = do
+  tys <- each (\(Clause s ps r) -> do
+    (pts, binds) <- inferPats ps
+    result <- expectParams (zip ps pts) expected
+    rt <- local (extendValues (monoBinds binds)) (inferRhs result r)
+    pure (s, foldr tyFun rt pts)) clauses
+  case tys of
+    [] -> freshMeta
+    (_, t) :: rest -> do
+      each_ (\(s, t2) -> unify s t t2) rest
+      pure t
+
+-- Gives patterns the types of the parameters of the expected type, as far as it is known to be a function. The result is what is
+-- expected of the function's result.
+expectParams : [(Pat, Ty)] -> Maybe Ty -> Infer (Maybe Ty)
+expectParams pts expected = case (pts, expected) of
+  ((p, pt) :: rest, Just t) -> followed t >>= \t2 -> case unwindApp t2 of
+    (TyCon (Name "->"), [a, b]) -> do
+      unify (patSpan p) a pt
+      expectParams rest (Just b)
+    -- If there are too many parameters, that is reported when the whole is compared.
+    _ -> map Just freshMeta
+  _ -> pure expected
+
+monoBinds : [(Name, Ty)] -> Map Name Scheme
+monoBinds binds = Map.fromList (map (\(n, t) -> (n, monoScheme t)) binds)
+
+-- What an equation or alternative gives: where definitions over guards or an expression.
+inferRhs : Maybe Ty -> Rhs -> Infer Ty
+inferRhs expected (Rhs _ body ds) = do
+  schemes <- inferBlock ds
+  local (extendValues schemes) (case body of
+    Unguarded e -> inferOpen expected e
+    Guarded gs -> do
+      result <- freshMeta
+      each_ (\(Guard _ c e) -> do
+        tc <- infer c
+        unify (exprSpan c) tyBool tc
+        te <- inferOpen expected e
+        unify (exprSpan e) result te) gs
+      pure result)
+
+-- Expressions
+
+-- The type of an expression whose value is passed on, so that it can be used where more effects are allowed than it has.
+inferOpen : Maybe Ty -> Expr -> Infer Ty
+inferOpen expected e = inferFor expected e >>= openRow
+
+-- With the type that is expected, if that is known. It is only a hint, for the parameters of a lambda: the caller still has to
+-- compare the types. Knowing what the effects of a parameter are before looking at the body is what keeps them apart from
+-- those of the body (see openFor).
+inferFor : Maybe Ty -> Expr -> Infer Ty
+inferFor expected whole = case whole of
+  ELam _ ps b -> do
+    (pts, binds) <- inferPats ps
+    result <- expectParams (zip ps pts) expected
+    tb <- local (extendValues (monoBinds binds)) (inferOpen result b)
+    pure (foldr tyFun tb pts)
+  ELet _ ds b -> do
+    schemes <- inferBlock ds
+    local (extendValues schemes) (inferFor expected b)
+  EIf _ c t e -> do
+    tc <- infer c
+    unify (exprSpan c) tyBool tc
+    tt <- inferOpen expected t
+    te <- inferOpen expected e
+    unify (exprSpan e) tt te
+    pure tt
+  ECase _ x alts -> do
+    tx <- infer x
+    result <- freshMeta
+    each_ (\(CaseAlt _ p r@(Rhs s _ _)) -> do
+      (tp, binds) <- inferPat p
+      unify (patSpan p) tx tp
+      tr <- local (extendValues (monoBinds binds)) (inferRhs expected r)
+      unify s result tr) alts
+    pure result
+  EDo s _ -> typeError s "do is not supported yet"
+  _ -> infer whole
+
+infer : Expr -> Infer Ty
+infer whole = case whole of
+  EVar s n -> valueType s n
+  ECon s n -> conType s n
+  ELit _ l -> pure (litType l)
+  EApp _ f x -> do
+    tf <- infer f
+    applyTo (exprSpan f) tf x
+  ERecord s _ _ -> typeError s "internal error: unresolved record"
+  EField s e f cons -> do
+    te <- infer e
+    ts <- fieldTypes s te [f] cons
+    case ts of
+      t :: _ -> pure t
+      [] -> freshMeta
+  EUpdate s e fs cons -> do
+    te <- infer e
+    ts <- fieldTypes s te (map (\(Field _ f _) -> f) fs) cons
+    each_ (\(t, Field _ _ x) -> do
+      tx <- inferFor (Just t) x >>= openFor t
+      unify (exprSpan x) t tx) (zip ts fs)
+    pure te
+  ETuple _ es -> map tyTuple (each (inferOpen Nothing) es)
+  EList _ es -> do
+    element <- freshMeta
+    each_ (\e -> inferOpen Nothing e >>= unify (exprSpan e) element) es
+    pure (tyList element)
+  EAnn s e t -> do
+    sch <- schemeOfType t
+    checkAgainst s sch (\expected -> do
+      actual <- inferFor (Just expected) e >>= openFor expected
+      unify (exprSpan e) expected actual)
+    instantiateAt s sch
+  ENeg _ e -> do
+    te <- infer e
+    unify (exprSpan e) tyInt te
+    pure tyInt
+  EOp s n l r -> do
+    tf <- if isConName n then conType s n else valueType s n
+    tf2 <- applyTo s tf l
+    applyTo s tf2 r
+  EOpSeq s _ -> typeError s "internal error: unresolved operator sequence"
+  _ -> inferFor Nothing whole
+
+-- The result of a function of this type, at this span, with an argument. If the type is already known to be that of a
+-- function, the argument is compared with its parameter, so that a mistake is reported at the argument.
+applyTo : Span -> Ty -> Expr -> Infer Ty
+applyTo s tf x = followed tf >>= \tf2 -> case unwindApp tf2 of
+  (TyCon (Name "->"), [a, b]) -> do
+    ta <- inferFor (Just a) x >>= openFor a
+    unify (exprSpan x) a ta
+    pure b
+  _ -> do
+    ta <- inferOpen Nothing x
+    result <- freshMeta
+    unify s (tyFun ta result) tf2
+    pure result
+
+-- Records
+--
+-- Several records can have a field of the same name, so the type of a value decides what m.text is. If it isn't known yet and
+-- there are several records in scope that it could be, that waits until more has been inferred, at most until the type of the
+-- value would be generalised.
+
+-- The types of some fields of a value, given its type and the constructors in scope that have all of these fields.
+fieldTypes : Span -> Ty -> [Name] -> [Name] -> Infer [Ty]
+fieldTypes s te fs cons = do
+  t <- zonk te
+  case (unwindApp t, cons) of
+    ((TyMeta _, _), []) -> typeError s ("no record in scope has " <> theFields fs <> spacesHint fs)
+    ((TyMeta _, _), [c]) -> ofRecord c
+    ((TyMeta _, _), _) -> do
+      ts <- each (\_ -> freshMeta) fs
+      postpone (Pending s te (zip fs ts) cons)
+      pure ts
+    ((TyCon owner, _), _) -> do
+      infos <- each (\c -> map (\info -> (c, info.owner)) (lookupCon s c)) cons
+      case filter (\(_, o) -> o == owner) infos of
+        (c, _) :: _ -> ofRecord c
+        [] -> noField t owner
+    _ -> typeError s ("a value of the type " <> renderTy t <> " has no fields")
+  where
+    ofRecord : Name -> Infer [Ty]
+    ofRecord c = do
+      info <- lookupCon s c
+      at <- place s
+      evidence (addRecord at (Record c info.fields))
+      (_, t) <- instantiate info.scheme
+      case splitFun info.arity t of
+        (ts, result) -> do
+          unify s result te
+          let types = Map.fromList (zip info.fields ts)
+          each (\f -> case Map.lookup f types of
+            Just t2 -> pure t2
+            Nothing -> typeError s "internal error: a field without a type") fs
+
+    noField : Ty -> Name -> Infer a
+    noField t owner = do
+      own <- asks (\env -> concatMap (\info -> if info.owner == owner then info.fields else []) (Map.elems env.cons))
+      here <- asks (\env -> env.home)
+      typeError s (reason t owner own here)
+
+    reason t owner own here
+      | owner == Name "->" = "a function has no fields" <> spacesHint fs
+      -- Those of other modules may be private.
+      | not (null own) && isElsewhere here owner && all (\f -> elem f own) fs =
+          "the fields of '" <> unName owner <> "' are private to the module '" <> moduleOf owner <> "'"
+      | null own = "a value of the type " <> renderTy t <> " has no fields"
+      | otherwise = "'" <> unName owner <> "' has no " <> fieldNames (filter (\f -> not (elem f own)) fs) <> "; it has " <> quoted own
+    isElsewhere here owner = case owner of
+      Global m _ -> m /= here
+      _ -> False
+
+theFields, fieldNames : [Name] -> String
+theFields fs = (case fs of
+  [_] -> "the "
+  _ -> "all of the ") <> fieldNames fs
+fieldNames fs = (case fs of
+  [_] -> "field "
+  _ -> "fields ") <> quoted fs
+
+quoted : [Name] -> String
+quoted ns = intercalate ", " (map (\n -> "'" <> unName n <> "'") ns)
+
+-- For what may have been meant as a composition.
+spacesHint : [Name] -> String
+spacesHint fs = case fs of
+  [_] -> "\n(to compose functions, put spaces around the dot)"
+  _ -> ""
+
+-- Runs something one level deeper, and decides what was postponed in it as far as that can't wait: the types of values that are
+-- about to be generalised. If they can get constraints, those that are left for them are part of the result.
+settling : Bool -> Infer a -> Infer (a, [Wanted])
+settling canAbstract m = inLevel (do
+  x <- m
+  open <- settle canAbstract
+  pure (x, open))
+
+settle : Bool -> Infer [Wanted]
+settle canAbstract = do
+  takePending >>= records
+  ws <- takeWanted
+  open <- each solve ws
+  pure (concat open)
+  where
+    solve : Wanted -> Infer [Wanted]
+    solve w = case w.needs of
+      TyPred c p -> do
+        t <- zonk p
+        case unwindApp t of
+          (TyCon n, args) -> asks (\env -> Map.lookup (c, n) env.instances) >>= \found -> case found of
+            Nothing -> noInstance w c n
+            Just inst -> do
+              let new = Map.fromList (zip inst.vars args)
+              subs <- each (\(TyPred c2 q) -> map (\i -> Wanted i w.at (TyPred c2 (replaceBound new q))) freshId) inst.context
+              rest <- each solve subs
+              evidence (addFound w.number (DictInst inst.called (map (\sub -> DictRef sub.number) subs)))
+              pure (concat rest)
+          (TyRigid n _, []) -> asks (\env -> filter (\(Given c2 t2 _) -> c2 == c && t2 == t) env.givens) >>= \gs -> case gs of
+            Given _ _ d :: _ -> do
+              evidence (addFound w.number d)
+              pure []
+            [] -> typeError w.at ("this needs an instance of '" <> unName c <> "' for the type '" <> unName n <> "'"
+              <> "\n(add the constraint to the signature or the instance: " <> unName c <> " " <> unName n <> " => ...)")
+          (h@(TyMeta _), args) -> do
+            l <- levelOf h
+            now <- currentLevel
+            broken <- foundErrors
+            if l < now then map (\_ -> []) (wantAgain w)
+              else if canAbstract && null args then pure [w]
+              else if broken then pure []
+              else undetermined w
+          (h, args)
+            | not (null args) -> typeError w.at ("this needs an instance of '" <> unName c <> "' for " <> renderTy t
+                <> ", and nothing says that there is one for every " <> renderTy h)
+            | otherwise -> undetermined w
+
+    noInstance : Wanted -> Name -> Name -> Infer a
+    noInstance w c n = typeError w.at (if n == Name "->"
+      then "functions have no instance of '" <> unName c <> "'"
+      else "the type '" <> unName n <> "' has no instance of '" <> unName c <> "'" <> (case n of
+        Global m _ | not (elem m compilerModules) && elem c derivable ->
+          "\n(add it where the type is declared: deriving (" <> unName c <> "))"
+        _ -> ""))
+
+    -- What one is can tell what another one is.
+    records : [Pending] -> Infer ()
+    records ps = do
+      waiting <- each (\p -> do
+        t <- zonk p.value
+        case unwindApp t of
+          (TyMeta _, _) -> pure [p]
+          _ -> do
+            ts <- fieldTypes p.at t (map (\(f, _) -> f) p.wanted) p.candidates
+            each_ (\(expected, (_, actual)) -> unify p.at expected actual) (zip ts p.wanted)
+            pure []) ps
+      if length (concat waiting) < length ps then records (concat waiting) else each_ leave (concat waiting)
+
+    leave : Pending -> Infer ()
+    leave p = do
+      t <- zonk p.value
+      l <- (case unwindApp t of
+        (h, _) -> levelOf h)
+      now <- currentLevel
+      -- After another error the type may only be unknown because of that.
+      broken <- foundErrors
+      when (l >= now && not broken) (typeError p.at ("several records have " <> theFields (map (\(f, _) -> f) p.wanted) <> ": "
+        <> quoted p.candidates <> "\n(say which one it is with a type signature or an annotation)"))
+      each_ (\(_, t2) -> lowerTo l t2) p.wanted
+      postpone p
+
+-- The classes that can be derived.
+derivable : [Name]
+derivable = map (Global preludeModule) ["Eq", "Ord", "Show"]
+
+-- A constraint on a type that nothing says anything about.
+undetermined : Wanted -> Infer a
+undetermined w = case w.needs of
+  TyPred c _ -> typeError w.at ("it is not known for which type this needs an instance of '" <> unName c <> "'"
+    <> "\n(say which with a type signature or an annotation)")
+
+litType : Literal -> Ty
+litType l = case l of
+  LInt _ -> tyInt
+  LChar _ -> tyChar
+  LString _ -> tyString
+
+valueType : Span -> Name -> Infer Ty
+valueType s n = asks (\env -> Map.lookup n env.values) >>= \found -> case found of
+  Just sch -> do
+    around <- asks (\env -> Map.lookup n env.group)
+    case around of
+      Just gid -> do
+        at <- place s
+        evidence (addUse at (UseGroup gid))
+      Nothing -> pure ()
+    instantiateAt s sch
+  Nothing -> typeError s ((if isOperatorName n then "operator" else "variable") <> " not in scope: '" <> unName n <> "'")
+
+-- A copy of a scheme's type for what is at a span, which needs its constraints.
+instantiateAt : Span -> Scheme -> Infer Ty
+instantiateAt s sch = do
+  (ps, t) <- instantiate sch
+  when (not (null ps)) (do
+    ds <- each (want s) ps
+    at <- place s
+    evidence (addUse at (UseDicts ds)))
+  pure t
+
+conType : Span -> Name -> Infer Ty
+conType s n = do
+  info <- lookupCon s n
+  (_, t) <- instantiate info.scheme
+  pure t
+
+lookupCon : Span -> Name -> Infer ConInfo
+lookupCon s n = asks (\env -> Map.lookup n env.cons) >>= \found -> case found of
+  Just info -> pure info
+  Nothing -> typeError s ("data constructor not in scope: '" <> unName n <> "'")
+
+-- Patterns
+
+-- The types of patterns, and the variables that they bind.
+inferPats : [Pat] -> Infer ([Ty], [(Name, Ty)])
+inferPats ps = map (\rs -> (map (\(t, _) -> t) rs, concatMap (\(_, binds) -> binds) rs)) (each inferPat ps)
+
+inferPat : Pat -> Infer (Ty, [(Name, Ty)])
+inferPat whole = case whole of
+  PVar _ n -> map (\t -> (t, [(n, t)])) freshMeta
+  PWild _ -> map (\t -> (t, [])) freshMeta
+  PAs _ n p -> map (\(t, binds) -> (t, (n, t) :: binds)) (inferPat p)
+  PLit _ l -> pure (litType l, [])
+  PCon s n ps -> do
+    info <- lookupCon s n
+    (_, t) <- instantiate info.scheme
+    when (info.arity /= length ps) (typeError s ("constructor '" <> unName n <> "' takes " <> showInt info.arity
+      <> " arguments, but has " <> showInt (length ps)))
+    (actual, binds) <- inferPats ps
+    case splitFun info.arity t of
+      (expected, result) -> do
+        each_ (\(p, (e, a)) -> unify (patSpan p) e a) (zip ps (zip expected actual))
+        pure (result, binds)
+  PRecord s _ _ -> typeError s "internal error: unresolved record pattern"
+  PTuple _ ps -> map (\(ts, binds) -> (tyTuple ts, binds)) (inferPats ps)
+  PList _ ps -> do
+    element <- freshMeta
+    (ts, binds) <- inferPats ps
+    each_ (\(p, t) -> unify (patSpan p) element t) (zip ps ts)
+    pure (tyList element, binds)
+  POpSeq s _ -> typeError s "internal error: unresolved pattern operator sequence"
+
+-- The types of the first k arguments of a function, and what is left.
+splitFun : Int -> Ty -> ([Ty], Ty)
+splitFun k whole = go k [] whole
+  where
+    go i found t = if i <= 0 then (reverse found, t) else case unwindApp t of
+      (TyCon (Name "->"), [a, b]) -> go (i - 1) (a :: found) b
+      _ -> (reverse found, t)

@@ -5,6 +5,7 @@
 module Primordial.SelfHosted.Run
   ( allSources
   , applied
+  , examplesIn
   , frontEnd
   , ourPrograms
   , preparedBase
@@ -77,6 +78,19 @@ ourPrograms = allFiles >>= traverse (\path -> do
         exists <- doesFileExist file
         if exists then Just . (,) file <$> readFile file else pure Nothing
   either (const src) snd <$> joinProgram locate path src)
+
+-- | The programs in one of our own specs: its strings with several lines, and its lists of strings, whose elements are the
+-- lines. What isn't a literal is left out, so some of them are no programs.
+examplesIn :: FilePath -> IO [Text]
+examplesIn path = ordNub . go . T.unpack <$> readFile path
+  where
+    go s = case s of
+      [] -> []
+      '[' : _ | [(ls@(_ : _), rest)] <- reads s -> T.unlines (map T.pack ls) : go rest
+      -- The character for a quote isn't the beginning of a string.
+      '\'' : '"' : '\'' : rest -> go rest
+      '"' : _ | [(t, rest)] <- reads s -> [ T.pack t | '\n' `elem` t ] <> go rest
+      _ : rest -> go rest
 
 -- * Loading programs
 

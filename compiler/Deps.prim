@@ -1,9 +1,11 @@
 -- What refers to what, and the names that things bind.
-module Deps (components, declBinders, patBinders, typeCons) where
+module Deps (components, bindingGroups, declBinders, patBinders, typeCons) where
 
 import Map (Map)
 import Set (Set)
-import Syntax (Span(..), Name(..), Decl(..), Pat(..), Field(..), Type(..))
+import Syntax
+  ( Span(..), Name(..), Decl(..), Clause(..), Rhs(..), Body(..), Guard(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..)
+  , Field(..), Type(..) )
 
 -- The strongly connected components of a graph, each after those that it refers to, and whether it is a
 -- circle: has several nodes, or one that refers to itself. A node is a value, its key, and the keys that it
@@ -57,6 +59,69 @@ trees graph starts = go Set.empty [] starts
     tree seen ks (k :: rest)
       | Set.member k seen = tree seen ks rest
       | otherwise = tree (Set.insert k seen) (k :: ks) (push (edges graph k) rest)
+
+-- The definitions of a block in groups that have to be inferred together, each after those that it refers to.
+-- One that has a signature can be used before it has been inferred, so referring to it doesn't count.
+bindingGroups : [Decl] -> [[Decl]]
+bindingGroups ds = map (\(group, _) -> group) (components nodes)
+  where
+    signed = foldl (\found d -> case d of
+      DSig _ ns _ -> foldl (\names n -> Set.insert n names) found ns
+      _ -> found) Set.empty ds
+    unsigned = Set.fromList (filter (\n -> Set.notMember n signed) (map (\(_, n) -> n) (declBinders ds)))
+    nodes = mapMaybe (\d -> case d of
+      DFun _ n _ -> Just (d, n, Set.toList (usedInDecl unsigned Set.empty d))
+      _ -> Nothing) ds
+
+-- Which of some names are used as variables, besides those found so far. What is defined further inside hides them.
+
+used : Set Name -> Set Name -> Expr -> Set Name
+used names found e = case e of
+  EVar _ n -> variable n
+  ECon _ _ -> found
+  ELit _ _ -> found
+  EApp _ f x -> used names (used names found f) x
+  ERecord _ _ fs -> fields found fs
+  EField _ x _ _ -> used names found x
+  EUpdate _ x fs _ -> fields (used names found x) fs
+  ELam _ ps b -> used (hidden (concatMap patBinders ps) names) found b
+  ELet _ ds b -> let inner = hidden (declBinders ds) names in used inner (foldl (usedInDecl inner) found ds) b
+  EIf _ c t f -> used names (used names (used names found c) t) f
+  ECase _ x alts -> foldl (\before (CaseAlt _ p r) -> usedInRhs (hidden (patBinders p) names) before r) (used names found x) alts
+  EDo _ stmts -> usedInDo names found stmts
+  ETuple _ es -> foldl (used names) found es
+  EList _ es -> foldl (used names) found es
+  EAnn _ x _ -> used names found x
+  ENeg _ x -> used names found x
+  EOp _ n l r -> used names (used names (variable n) l) r
+  -- There are none after fixities have been taken into account.
+  EOpSeq _ _ -> found
+  where
+    variable n = if Set.member n names then Set.insert n found else found
+    fields before fs = foldl (\others (Field _ _ x) -> used names others x) before fs
+
+usedInDo : Set Name -> Set Name -> [Stmt] -> Set Name
+usedInDo _ found [] = found
+usedInDo names found (s :: rest) = case s of
+  SExpr _ e -> (usedInDo names $! used names found e) rest
+  SBind _ p e -> (usedInDo (hidden (patBinders p) names) $! used names found e) rest
+  SLet _ ds -> let inner = hidden (declBinders ds) names in (usedInDo inner $! foldl (usedInDecl inner) found ds) rest
+
+usedInDecl : Set Name -> Set Name -> Decl -> Set Name
+usedInDecl names found d = case d of
+  DFun _ _ clauses -> foldl (\before (Clause _ ps r) -> usedInRhs (hidden (concatMap patBinders ps) names) before r) found clauses
+  _ -> found
+
+usedInRhs : Set Name -> Set Name -> Rhs -> Set Name
+usedInRhs names found (Rhs _ body ds) = case body of
+  Unguarded e -> used inner before e
+  Guarded gs -> foldl (\others (Guard _ c e) -> used inner (used inner others c) e) before gs
+  where
+    inner = hidden (declBinders ds) names
+    before = foldl (usedInDecl inner) found ds
+
+hidden : [(Span, Name)] -> Set Name -> Set Name
+hidden binders names = foldl (\others (_, n) -> Set.delete n others) names binders
 
 -- The names that a block of declarations binds, in order.
 declBinders : [Decl] -> [(Span, Name)]

@@ -1,0 +1,495 @@
+-- The inference monad and what is under it: fresh variables, levels, substitution, unification, instantiation and
+-- generalisation, as in the Haskell compiler (Primordial.Typecheck.Monad).
+--
+-- Every unification variable has a level, how many lets it was made inside of. When a variable gets a type, the
+-- levels of the variables in that become at most its own. So at the end of a group of definitions, the variables that
+-- are deeper than what is around it are those that nothing outside can see, and the type is for all of them.
+--
+-- Rigid variables, which come from signatures, have levels too. Only a variable of the same level or a deeper one can
+-- stand for a type with one of them in it, so it can't escape from the definition that has the signature.
+module Unify
+  ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Given(..), Wanted(..), Env(..), emptyEnv
+  , Pending(..), Infer, runInfer, foundErrors, attempt, failWith, report, asks, local, evidence, place
+  , postpone, takePending, want, wantAgain, takeWanted
+  , freshId, freshMeta, inLevel, currentLevel, levelOf, lowerTo
+  , followed, zonk, replaceBound, instantiate, skolemize, generalize
+  , openRow, openFor, unify
+  ) where
+
+import Elaborate (Dict(..), Evidence, At, noEvidence)
+import Helpers (each, each_, when)
+import Kinds (Kind(..), KindSig(..))
+import Map (Map)
+import Set (Set)
+import Syntax (Span, Name(..), unName, Type, mainModule)
+import Types
+  ( Ty(..), TyPred(..), Scheme(..), tyRow, isTupleName, unwindApp, metasOf, renderTys )
+
+data TypeError = TypeError Span String deriving (Eq, Ord, Show)
+
+-- What the name of a type stands for.
+data TypeInfo
+  -- A data or primitive type, and whether it is covariant in each parameter (see openFor)
+  = DataType KindSig [Bool]
+  -- With its parameters and what it stands for, wherever it is used
+  | Synonym KindSig [Name] Type
+
+kindsOf : TypeInfo -> KindSig
+kindsOf info = case info of
+  DataType sig _ -> sig
+  Synonym sig _ _ -> sig
+
+-- A constructor: its type and number of arguments, in a record their names, and the type that it belongs to.
+data ConInfo = ConInfo { scheme : Scheme, arity : Int, fields : [Name], owner : Name }
+
+-- The kind of what a class is about, its superclasses, the types of the methods (the first variable is that of the
+-- class, and the first constraint that it is in the class), and those that have a default.
+data ClassInfo = ClassInfo { kind : Kind, supers : [Name], methods : [(Name, Scheme)], defaults : Set Name }
+
+-- instance Eq a => Eq [a]: what its dictionary is called, the variables that the constructor is applied to, and the
+-- context.
+data InstInfo = InstInfo { called : Name, vars : [Name], context : [TyPred] } deriving (Eq)
+
+-- A constraint on a rigid variable that a signature or the context of an instance promises.
+data Given = Given Name Ty Dict
+
+-- A constraint for which there has to be an instance, with its number (see DictRef).
+data Wanted = Wanted { number : Int, at : Span, needs : TyPred }
+
+-- What is in scope.
+data Env = Env
+  { values : Map Name Scheme
+  , types : Map Name TypeInfo
+  , cons : Map Name ConInfo
+    -- The module of the definition that is being checked
+  , home : String
+  , classes : Map Name ClassInfo
+    -- By class and type constructor
+  , instances : Map (Name, Name) InstInfo
+  , givens : [Given]
+    -- The definitions of the groups that are being inferred, which are used without passing dictionaries (UseGroup)
+  , group : Map Name Int
+  }
+
+emptyEnv : Env
+emptyEnv = Env Map.empty Map.empty Map.empty mainModule Map.empty Map.empty [] Map.empty
+
+-- Fields of a value whose type isn't known yet, so neither is which record it is: where, the type of the value, what
+-- those of the fields have to be, and the constructors in scope that have these fields.
+data Pending = Pending { at : Span, value : Ty, wanted : [(Name, Ty)], candidates : [Name] }
+
+data St = St
+  { nextId : Int
+  , level : Int
+  , substs : Map Int Ty
+  , metaLevels : Map Int Int
+  , rigidLevels : Map Int Int
+    -- The errors that inference went on after, the latest first
+  , errors : [TypeError]
+  , pending : [Pending]
+  , wants : [Wanted]
+  , notes : Evidence
+  }
+
+-- An error ends the inference of a group of definitions, which catches it with attempt, records it with report, and
+-- goes on. What is in the state is kept then.
+data Infer a = Infer (Env -> St -> Outcome a)
+data Outcome a = Good a St | Bad TypeError St
+
+run : Infer a -> Env -> St -> Outcome a
+run (Infer f) = f
+
+instance Functor Infer where
+  map f m = Infer (\env st -> case run m env st of
+    Good x st2 -> Good (f x) st2
+    Bad e st2 -> Bad e st2)
+
+instance Pointed Infer where
+  pure x = Infer (\_ st -> Good x st)
+
+instance Applicative Infer where
+  mf <*> m = mf >>= \f -> map f m
+
+instance Monad Infer where
+  m >>= f = Infer (\env st -> case run m env st of
+    Good x st2 -> run (f x) env st2
+    Bad e st2 -> Bad e st2)
+
+-- Also gives the errors that inference went on after, in order, and what was found out for later passes.
+runInfer : Infer a -> (Result TypeError a, [TypeError], Evidence)
+runInfer m = case run m emptyEnv (St 0 0 Map.empty Map.empty Map.empty [] [] [] noEvidence) of
+  Good x st -> (Ok x, reverse st.errors, st.notes)
+  Bad e st -> (Err e, reverse st.errors, st.notes)
+
+-- The environment and the state are evaluated, and so are the maps in them wherever they change. Otherwise what is
+-- done to them would pile up, until something looks at them and the stack is too small.
+
+asks : (Env -> a) -> Infer a
+asks f = Infer (\env st -> let x = f env in x `seq` Good x st)
+
+local : (Env -> Env) -> Infer a -> Infer a
+local f m = Infer (\env st -> let env2 = f env in env2 `seq` run m env2 st)
+
+gets : (St -> a) -> Infer a
+gets f = Infer (\_ st -> let x = f st in x `seq` Good x st)
+
+modify : (St -> St) -> Infer ()
+modify f = Infer (\_ st -> let st2 = f st in st2 `seq` Good () st2)
+
+failWith : TypeError -> Infer a
+failWith e = Infer (\_ st -> Bad e st)
+
+-- Makes a failure a value. The level is put back, because a failure leaves it as it was in the middle, and what has been
+-- postponed or wanted on the way is forgotten.
+attempt : Infer a -> Infer (Result TypeError a)
+attempt m = Infer (\env st -> let before = st.level in before `seq` (case run m env st of
+  Good x st2 -> Good (Ok x) st2
+  Bad e st2 -> let ps = st.pending in let ws = st.wants in
+    ps `seq` ws `seq` Good (Err e) (st2 { level = before, pending = ps, wants = ws })))
+
+report : TypeError -> Infer ()
+report e = modify (\st -> (\es -> st { errors = e :: es }) $! st.errors)
+
+foundErrors : Infer Bool
+foundErrors = gets (\st -> not (null st.errors))
+
+evidence : (Evidence -> Evidence) -> Infer ()
+evidence f = modify (\st -> (\ev -> st { notes = ev }) $! f st.notes)
+
+place : Span -> Infer At
+place s = asks (\env -> (env.home, s))
+
+-- Decide later which record it is.
+postpone : Pending -> Infer ()
+postpone p = modify (\st -> (\ps -> st { pending = p :: ps }) $! st.pending)
+
+-- What has been postponed, in the order in which that happened. Nothing is, after this.
+takePending : Infer [Pending]
+takePending = do
+  ps <- gets (\st -> st.pending)
+  modify (\st -> st { pending = [] })
+  pure (reverse ps)
+
+-- Something needs an instance. Which one is decided when the type is known.
+want : Span -> TyPred -> Infer Dict
+want s p = do
+  i <- freshId
+  wantAgain (Wanted i s p)
+  pure (DictRef i)
+
+wantAgain : Wanted -> Infer ()
+wantAgain w = modify (\st -> (\ws -> st { wants = w :: ws }) $! st.wants)
+
+takeWanted : Infer [Wanted]
+takeWanted = do
+  ws <- gets (\st -> st.wants)
+  modify (\st -> st { wants = [] })
+  pure (reverse ws)
+
+-- Fresh variables and levels
+
+freshId : Infer Int
+freshId = Infer (\_ st ->
+  let i = st.nextId in let next = i + 1 in next `seq` Good i (st { nextId = next }))
+
+-- A unification variable of the current level.
+freshMeta : Infer Ty
+freshMeta = do
+  i <- freshId
+  modify (\st -> (\m -> st { metaLevels = m }) $! Map.insert i st.level st.metaLevels)
+  pure (TyMeta i)
+
+freshRigid : Name -> Infer Ty
+freshRigid n = do
+  i <- freshId
+  modify (\st -> (\m -> st { rigidLevels = m }) $! Map.insert i st.level st.rigidLevels)
+  pure (TyRigid n i)
+
+-- One level deeper.
+inLevel : Infer a -> Infer a
+inLevel m = do
+  modify (\st -> (\l -> st { level = l }) $! st.level + 1)
+  r <- m
+  modify (\st -> (\l -> st { level = l }) $! st.level - 1)
+  pure r
+
+currentLevel : Infer Int
+currentLevel = gets (\st -> st.level)
+
+-- That of a variable, and otherwise the current one. Until that level is left, something can still be found out about
+-- the variable.
+levelOf : Ty -> Infer Int
+levelOf t = gets (\st -> case t of
+  TyMeta i -> Map.findWithDefault 0 i st.metaLevels
+  _ -> st.level)
+
+setLevel : Int -> Int -> Infer ()
+setLevel i l = modify (\st -> (\m -> st { metaLevels = m }) $! Map.insert i l st.metaLevels)
+
+-- Gives the variables of a type at most this level, so that they stay as they are until it is left.
+lowerTo : Int -> Ty -> Infer ()
+lowerTo l t = do
+  whole <- zonk t
+  each_ (lower l) (metasOf whole)
+
+lower : Int -> Int -> Infer ()
+lower l i = do
+  now <- levelOf (TyMeta i)
+  when (now > l) (setLevel i l)
+
+-- Substitution
+
+-- What a type stands for, only at the top.
+followed : Ty -> Infer Ty
+followed t = gets (\st -> follow st.substs t)
+
+follow : Map Int Ty -> Ty -> Ty
+follow known t = case t of
+  TyMeta i -> case Map.lookup i known of
+    Just t2 -> follow known t2
+    Nothing -> t
+  TyRow ls (Just r) -> tyRow ls (Just (follow known r))
+  _ -> t
+
+-- And everywhere in it.
+zonk : Ty -> Infer Ty
+zonk t = gets (\st -> followAll st.substs t)
+
+followAll : Map Int Ty -> Ty -> Ty
+followAll known t = case follow known t of
+  TyApp f x -> TyApp (followAll known f) (followAll known x)
+  t2 -> t2
+
+replaceBound : Map Name Ty -> Ty -> Ty
+replaceBound new t = case t of
+  TyBound n -> Map.findWithDefault t n new
+  TyApp f x -> TyApp (replaceBound new f) (replaceBound new x)
+  TyRow ls (Just r) -> tyRow ls (Just (replaceBound new r))
+  _ -> t
+
+replaceMetas : Map Int Ty -> Ty -> Ty
+replaceMetas new t = case t of
+  TyMeta i -> Map.findWithDefault t i new
+  TyApp f x -> TyApp (replaceMetas new f) (replaceMetas new x)
+  TyRow ls (Just r) -> tyRow ls (Just (replaceMetas new r))
+  _ -> t
+
+-- Schemes
+
+-- A copy of a scheme's constraints and type, with fresh variables, to use it in one place.
+instantiate : Scheme -> Infer ([TyPred], Ty)
+instantiate s = quantify (\_ -> freshMeta) s
+
+-- With rigid variables, which are only equal to themselves: what a definition with this signature has to be.
+skolemize : Scheme -> Infer ([TyPred], Ty)
+skolemize s = quantify freshRigid s
+
+quantify : (Name -> Infer Ty) -> Scheme -> Infer ([TyPred], Ty)
+quantify f (Forall vs ps t) = if null vs then pure (ps, t) else do
+  new <- map Map.fromList (each (\v -> map (\x -> (v, x)) (f v)) vs)
+  pure (map (\(TyPred c p) -> TyPred c (replaceBound new p)) ps, replaceBound new t)
+
+-- For all unification variables that are deeper than the current level, which has to be the one around the definition by
+-- now. The type is also given these constraints.
+generalize : [TyPred] -> Ty -> Infer Scheme
+generalize ps t = gets (\st ->
+  let
+    whole = followAll st.substs t
+    free = filter (\i -> Map.findWithDefault 0 i st.metaLevels > st.level) (metasOf whole)
+    named = named2 0 free
+    bind = replaceMetas (Map.fromList (map (\(i, n) -> (i, TyBound n)) named))
+  in Forall (map (\(_, n) -> n) named) (map (\(TyPred c p) -> TyPred c (bind (followAll st.substs p))) ps) (bind whole))
+  where
+    named2 _ [] = []
+    named2 k (i :: rest) = (i, Name (letter k)) :: named2 (k + 1) rest
+    letter k = charToString (chr (ord 'a' + k `mod` 26)) <> (if k >= 26 then showInt (k `div` 26) else "")
+
+-- Rows of effects
+--
+-- A computation that only has certain effects can be used where more are allowed. So where a value is passed on, a row
+-- without a rest gets a fresh one. That is only right where the type is covariant, so not in the parameters of functions,
+-- for example.
+--
+-- It is not done to what a case takes apart, nor to rows deep inside of a type unless something asks for that. Otherwise the
+-- parts of the value would share the fresh variables, and using one of them would add effects to the others.
+
+-- Opens the row of a computation, or of the one that a function returns: the first {A} in x -> Eff {A} (Stream {A} e a).
+openRow : Ty -> Infer Ty
+openRow t = zonk t >>= shallow
+
+shallow : Ty -> Infer Ty
+shallow t = case unwindApp t of
+  (_, []) -> pure t
+  (h, args) -> do
+    flags <- covariance h
+    new <- each (\(a, isCovariant) -> if isCovariant then inside h a else pure a) (withFlags args flags)
+    pure (foldl TyApp h new)
+  where
+    inside h a = case a of
+      TyRow _ _ -> openTail a
+      _ -> if isArrow h then shallow a else pure a
+
+withFlags : [a] -> [Bool] -> [(a, Bool)]
+withFlags [] _ = []
+withFlags (x :: xs) [] = (x, False) :: withFlags xs []
+withFlags (x :: xs) (f :: fs) = (x, f) :: withFlags xs fs
+
+-- Opens the rows of a type as far as the expected type has rows in the same places.
+openFor : Ty -> Ty -> Infer Ty
+openFor expected actual = do
+  e <- zonk expected
+  a <- zonk actual
+  go True e a
+  where
+    -- Whether this isn't inside the argument of a type.
+    go : Bool -> Ty -> Ty -> Infer Ty
+    go outer e a = case (e, a) of
+      (_, TyRow _ _) -> openTail a
+      (TyMeta _, _) | outer -> shallow a
+      -- m a, where nothing is known about m yet: that will be the computation, with its row.
+      (TyApp _ _, _) | outer && isUnknown e -> shallow a
+      (TyApp _ _, TyApp _ _) -> case (unwindApp e, unwindApp a) of
+        ((h, es), (h2, as)) | h == h2 && length es == length as -> do
+          flags <- covariance h
+          new <- each (\(e2, (a2, isCovariant)) -> if isCovariant then go (outer && isArrow h) e2 a2 else pure a2)
+            (zip es (withFlags as flags))
+          pure (foldl TyApp h new)
+        _ -> pure a
+      _ -> pure a
+    isUnknown e = case unwindApp e of
+      (TyMeta _, _) -> True
+      _ -> False
+
+openTail : Ty -> Infer Ty
+openTail t = case t of
+  TyRow ls Nothing -> map (\r -> tyRow ls (Just r)) freshMeta
+  _ -> pure t
+
+isArrow : Ty -> Bool
+isArrow t = case t of
+  TyCon (Name "->") -> True
+  _ -> False
+
+-- Whether a constructor is covariant, for each argument. Beyond the end of the list it isn't.
+covariance : Ty -> Infer [Bool]
+covariance t = case t of
+  TyCon (Name "->") -> pure [False, True]
+  TyCon n
+    | isTupleName n -> pure always
+    | otherwise -> asks (\env -> case Map.lookup n env.types of
+        Just (DataType _ flags) -> flags
+        _ -> [])
+  _ -> pure []
+  where
+    always = True :: always
+
+-- Unification
+
+-- Makes two types equal, or fails with an error at the span.
+unify : Span -> Ty -> Ty -> Infer ()
+unify s expected actual = go expected actual
+  where
+    go : Ty -> Ty -> Infer ()
+    go a b = do
+      a2 <- followed a
+      b2 <- followed b
+      case (a2, b2) of
+        (TyMeta i, TyMeta j) | i == j -> pure ()
+        (TyMeta i, t) -> bindOrGrow i t
+        (t, TyMeta i) -> bindOrGrow i t
+        (TyRow ls r, TyRow ms q) -> rows ls r ms q
+        (TyRow ls r, TyRigid _ _) -> rows ls r Set.empty (Just b2)
+        (TyRigid _ _, TyRow ms q) -> rows Set.empty (Just a2) ms q
+        (TyCon x, TyCon y) | x == y -> pure ()
+        (TyRigid _ i, TyRigid _ j) | i == j -> pure ()
+        (TyApp f x, TyApp g y) -> do
+          takesType f g
+          takesType g f
+          go f g
+          go x y
+        _ -> different "type mismatch"
+
+    -- A variable only stands for constructors that take types. So f a is Eff r x with a type for a, but f a b isn't, as a
+    -- would be a row.
+    takesType : Ty -> Ty -> Infer ()
+    takesType var con = do
+      (h, _) <- headOf 0 var
+      (h2, applied) <- headOf 0 con
+      case (h, h2) of
+        (TyCon _, _) -> pure ()
+        (_, TyCon n) -> do
+          info <- asks (\env -> Map.lookup n env.types)
+          case info of
+            Just (DataType sig _) -> case drop applied sig.params of
+              k :: _ | k /= KType -> different "type mismatch"
+              _ -> pure ()
+            _ -> pure ()
+        _ -> pure ()
+
+    headOf : Int -> Ty -> Infer (Ty, Int)
+    headOf k t = followed t >>= \t2 -> case t2 of
+      TyApp f _ -> headOf (k + 1) f
+      _ -> pure (t2, k)
+
+    -- Rows are equal if they have the same effects, so what only one of them has must be in the rest of the other.
+    rows : Set Name -> Maybe Ty -> Set Name -> Maybe Ty -> Infer ()
+    rows ls r ms q =
+      let
+        onlyL = Set.difference ls ms
+        onlyM = Set.difference ms ls
+      in case (Set.null onlyL, Set.null onlyM) of
+        (True, True) -> case (r, q) of
+          (Nothing, Nothing) -> pure ()
+          _ -> go (tyRow Set.empty r) (tyRow Set.empty q)
+        (True, False) -> grow onlyM r q
+        (False, True) -> grow onlyL q r
+        (False, False)
+          | r == q -> freshMeta >>= \more -> grow (Set.union onlyL onlyM) r (Just more)
+          | otherwise -> do
+              more <- freshMeta
+              grow onlyM r (Just more)
+              grow onlyL q (Just more)
+
+    grow : Set Name -> Maybe Ty -> Maybe Ty -> Infer ()
+    grow missing rest more = case rest of
+      Just (TyMeta i) -> bindOrGrow i (tyRow missing more)
+      _ -> different (case Set.toList missing of
+        [l] -> "the effect " <> unName l <> " is not allowed here"
+        several -> "the effects " <> intercalate ", " (map unName several) <> " are not allowed here")
+
+    -- r = {A | r} is true for every row with an A.
+    bindOrGrow : Int -> Ty -> Infer ()
+    bindOrGrow i t = case t of
+      TyRow ls (Just (TyMeta j)) | i == j -> freshMeta >>= \more -> bindMeta i (tyRow ls (Just more))
+      _ -> bindMeta i t
+
+    bindMeta : Int -> Ty -> Infer ()
+    bindMeta i t = do
+      whole <- zonk t
+      l <- levelOf (TyMeta i)
+      occurs i l whole
+      modify (\st -> (\m -> st { substs = m }) $! Map.insert i whole st.substs)
+
+    -- Whether a type can stand for a variable of this level. Its own variables get at most that level.
+    occurs : Int -> Int -> Ty -> Infer ()
+    occurs i l t = case t of
+      TyMeta j
+        | j == i -> different "occurs check: this would make an infinite type"
+        | otherwise -> lower l j
+      TyRigid n r -> do
+        deeper <- gets (\st -> Map.findWithDefault 0 r st.rigidLevels > l)
+        when deeper (different ("the type variable '" <> unName n
+          <> "' would escape its scope (it is rigid: it comes from a type signature)"))
+      TyApp f x -> do
+        occurs i l f
+        occurs i l x
+      TyRow _ (Just r) -> occurs i l r
+      _ -> pure ()
+
+    different : String -> Infer ()
+    different why = do
+      e <- zonk expected
+      a <- zonk actual
+      failWith (TypeError s (why <> (case renderTys [e, a] of
+        [x, y] -> "\n  expected: " <> x <> "\n  actual:   " <> y
+        _ -> "")))

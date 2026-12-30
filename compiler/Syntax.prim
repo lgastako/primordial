@@ -2,7 +2,7 @@
 -- constructor for constructor, so that the two can be compared (see ParserSpec.hs).
 module Syntax
   ( Span(..), joinSpan, noSpan, Name(..), unName, writtenName, isConName, isOperatorName
-  , mainModule, preludeModule, nameOfModule
+  , mainModule, preludeModule, compilerModules, nameOfModule, moduleOf
   , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
   , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
   , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
@@ -12,7 +12,7 @@ module Syntax
 import Lexer (Place(..))
 
 -- Where a node comes from; the end is the place after its last character.
-data Span = Span Place Place deriving (Eq, Show)
+data Span = Span Place Place deriving (Eq, Ord, Show)
 
 -- The smallest one that covers both, of which the first comes first.
 joinSpan : Span -> Span -> Span
@@ -56,6 +56,16 @@ isOperatorName n = case unpack (unName n) of
 mainModule, preludeModule : String
 mainModule = "Main"
 preludeModule = "Prelude"
+
+-- Those that come with the compiler. A program can't have a module with one of these names.
+compilerModules : [String]
+compilerModules = [preludeModule, "Handlers", "List", "Map", "Set"]
+
+-- The module that a top-level name is defined in.
+moduleOf : Name -> String
+moduleOf n = case n of
+  Global m _ -> m
+  _ -> mainModule
 
 nameOfModule : Module -> String
 nameOfModule (Module header _ _) = case header of

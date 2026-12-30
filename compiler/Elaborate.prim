@@ -1,0 +1,66 @@
+-- What the type checker finds out, for the passes after it, as in the Haskell compiler (Primordial.Typecheck.Elaborate).
+module Elaborate
+  ( Dict(..), Use(..), At, Record(..), Evidence, noEvidence
+  , addRecord, addUse, addParameters, addGroup, addFound
+  ) where
+
+import Map (Map)
+import Syntax (Span, Name)
+
+-- Where something is: the module of the definition, because positions in different modules can be the same,
+-- and the span.
+type At = (String, Span)
+
+-- A constructor and the names of its fields, in order.
+data Record = Record Name [Name] deriving (Eq, Show)
+
+-- Where the dictionary for a constraint comes from.
+data Dict
+  -- What was found for the constraint with this number
+  = DictRef Int
+  -- A parameter of the definition around it
+  | DictParam Name
+  -- An instance, given the dictionaries for its context
+  | DictInst Name [Dict]
+  -- A superclass, by what takes it out of the dictionary
+  | DictSuper Name Dict
+  deriving (Eq, Show)
+
+-- The dictionaries to pass where a definition is used.
+data Use
+  = UseDicts [Dict]
+  -- Within its own group of definitions: the parameters of that
+  | UseGroup Int
+  deriving (Eq, Show)
+
+data Evidence = Evidence
+  { -- Which record an access or update is about
+    records : Map At Record
+    -- Of names with constraints
+  , uses : Map At Use
+    -- The parameters for dictionaries of a definition or annotation, and of all the definitions in a group
+  , abstracts : Map At [Name]
+  , groups : Map Int [Name]
+    -- See DictRef
+  , found : Map Int Dict
+  }
+
+noEvidence : Evidence
+noEvidence = Evidence Map.empty Map.empty Map.empty Map.empty Map.empty
+
+-- The maps are evaluated, because this happens thousands of times before anything looks at them.
+
+addRecord : At -> Record -> Evidence -> Evidence
+addRecord at r ev = (\m -> ev { records = m }) $! Map.insert at r ev.records
+
+addUse : At -> Use -> Evidence -> Evidence
+addUse at u ev = (\m -> ev { uses = m }) $! Map.insert at u ev.uses
+
+addParameters : At -> [Name] -> Evidence -> Evidence
+addParameters at names ev = (\m -> ev { abstracts = m }) $! Map.insert at names ev.abstracts
+
+addGroup : Int -> [Name] -> Evidence -> Evidence
+addGroup i names ev = (\m -> ev { groups = m }) $! Map.insert i names ev.groups
+
+addFound : Int -> Dict -> Evidence -> Evidence
+addFound i d ev = (\m -> ev { found = m }) $! Map.insert i d ev.found
