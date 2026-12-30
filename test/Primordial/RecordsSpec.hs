@@ -18,7 +18,7 @@ import Test.Hspec ( Expectation
 
 import qualified Data.Text as T
 
-import Primordial.Compile ( checkProgram )
+import Primordial.Own ( checkProgram )
 import Primordial.Run     ( runMain )
 
 infix 1 `gives`, `rejected`

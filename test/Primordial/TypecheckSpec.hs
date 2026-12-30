@@ -6,7 +6,7 @@ module Primordial.TypecheckSpec
   , spec_typecheck
   ) where
 
-import Primordial.Prelude hiding ( TypeError )
+import Primordial.Prelude
 
 import Test.Hspec      ( Spec
                        , describe
@@ -20,24 +20,19 @@ import Test.QuickCheck ( Property
 import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
-import Primordial.Compile        ( checkProgram
-                                 , checkedDefinitions
-                                 )
-import Primordial.Syntax.AST     ( Name( Name ) )
-import Primordial.Syntax.Gen     ( genModule )
-import Primordial.Syntax.Helpers ( programOf )
-import Primordial.Syntax.Scope   ( ScopeError( ScopeError )
-                                 , builtinScope
-                                 , checkModule
-                                 )
-import Primordial.Typecheck      ( TypeError( TypeError )
-                                 , renderScheme
-                                 , renderTypeErrors
-                                 , typeCheck
-                                 )
+import Primordial.Own        ( Prelude'(..)
+                             , checkProgram
+                             , checkWith
+                             , errorsIn
+                             , errorsOf
+                             )
+import Primordial.Syntax.Gen ( genModule )
+import Primordial.Typecheck  ( renderTypeErrors
+                             , typeCheck
+                             )
 
--- | The inferred type of a top-level name, or the messages of the errors:
--- parse and scope errors are shown too, so they can't go unnoticed.
+-- | The inferred type of a top-level name, or the messages of the errors, those of the parser and
+-- the scope check as well, so they can't go unnoticed. There is no prelude, only what is built in.
 typeIn :: Text -> Text -> Either [Text] Text
 typeIn name src = do
   types <- typesOf src
@@ -47,13 +42,7 @@ typeIn name src = do
 
 -- | Every top-level name with its inferred type.
 typesOf :: Text -> Either [Text] [(Text, Text)]
-typesOf src = case programOf src of
-  Left err -> Left ["PARSE ERROR: " <> err]
-  Right m -> case checkModule builtinScope m of
-    errs@(_ : _) -> Left [ "SCOPE ERROR: " <> msg | ScopeError _ msg <- errs ]
-    []           -> case typeCheck m of
-      Left errs -> Left [ msg | TypeError _ msg <- errs ]
-      Right ts  -> Right [ (n, renderScheme s) | (Name n, s) <- Map.toList ts ]
+typesOf = first (errorsIn "t") . checkWith None "t"
 
 -- | Whether the type errors of a module include one starting with the text.
 failsWith :: Text -> Text -> Bool
@@ -266,8 +255,8 @@ spec_typecheck = do
     it "rejects what is not a row of effects" $ do
       failsWith "a row of effects can only be the argument" (rows "f : {A}\nf = f\n") `shouldBe` True
       failsWith "'List' can't be an effect" (rows "data List a = Nil\nf : Eff {List} ()\nf = f\n") `shouldBe` True
-      failsWith "SCOPE ERROR: type not in scope: 'C'" (rows "f : Eff {C} ()\nf = f\n") `shouldBe` True
-      failsWith "PARSE ERROR" (rows "f : Eff {a} ()\nf = f\n") `shouldBe` True
+      failsWith "type not in scope: 'C'" (rows "f : Eff {C} ()\nf = f\n") `shouldBe` True
+      failsWith "expected a name that begins with a capital letter" (rows "f : Eff {a} ()\nf = f\n") `shouldBe` True
 
   describe "kinds" $ do
     let accepts src = typeIn "main" (rows (src <> "main = 1\n")) `shouldBe` Right "Int"
@@ -316,7 +305,7 @@ spec_typecheck = do
   describe "type errors" $ do
     it "reports a mismatched argument at the argument" $
       case typeCheckMessages "f = 1 + 'c'\n" of
-        [m] -> m `shouldBe` "t.prim:1:9: error:\n  type mismatch\n    expected: Int\n    actual:   Char\n"
+        [m] -> m `shouldBe` "t.prim:1:9: error:\n  type mismatch\n    expected: Int\n    actual:   Char"
         ms  -> ms `shouldBe` []
     it "reports applying a non-function" $
       failsWith "type mismatch" "f = 1 2\n" `shouldBe` True
@@ -344,8 +333,8 @@ spec_typecheck = do
   describe "the example program" $ do
     it "type checks" $ do
       src <- readFile "examples/basics.prim"
-      let types = Map.fromList . checkedDefinitions <$> checkProgram "examples/basics.prim" src
-          typeOf' n = map renderScheme . Map.lookup n <$> types
+      let types = Map.fromList <$> checkProgram "examples/basics.prim" src
+          typeOf' n = Map.lookup n <$> types
       typeOf' "main" `shouldBe` Right (Just "Int")
       typeOf' "length" `shouldBe` Right (Just "forall a. List a -> Int")
       typeOf' "classify" `shouldBe` Right (Just "Int -> String")
@@ -353,11 +342,7 @@ spec_typecheck = do
 
 -- | The rendered errors of a module, as the command line shows them.
 typeCheckMessages :: Text -> [Text]
-typeCheckMessages src = case programOf src of
-  Left err -> [err]
-  Right m  -> case typeCheck m of
-    Left errs -> [ renderTypeErrors "t.prim" [e] | e <- errs ]
-    Right _   -> []
+typeCheckMessages = either (errorsOf "t.prim") (const []) . checkWith None "t.prim"
 
 -- | A module with an effect type, two effects and a way to use each.
 rows :: Text -> Text

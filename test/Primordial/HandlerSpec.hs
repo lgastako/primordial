@@ -17,7 +17,7 @@ import Test.Hspec ( Spec
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( compileProgram )
+import Primordial.Own ( compileProgram )
 import Primordial.Run     ( runProgram )
 
 bindings :: Text

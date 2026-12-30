@@ -19,11 +19,8 @@ import Test.Hspec ( Expectation
 import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
-import Primordial.Compile ( checkProgram
-                          , checkedDefinitions
-                          )
-import Primordial.Run     ( runMain )
-import Primordial.Typecheck.Types ( renderScheme )
+import Primordial.Own ( checkProgram )
+import Primordial.Run ( runMain )
 
 infix 1 `gives`, `rejected`
 
@@ -160,8 +157,8 @@ spec_classes = do
       [ "f x = (x : Functor f => f Int) == x" ] `rejected` "would escape its scope"
       [ "f : Functor m => m Int -> Bool", "f x = x == x" ] `rejected` "this needs an instance of 'Eq' for m Int"
     it "combines the effects of what it is used for" $ do
-      let types src = map (Map.fromList . checkedDefinitions) (checkProgram "t" (T.unlines (src <> [ "main = 1" ])))
-          typed src t = (types src <&> map renderScheme . Map.lookup "f") `shouldBe` Right (Just t)
+      let types src = map Map.fromList (checkProgram "t" (T.unlines (src <> [ "main = 1" ])))
+          typed src t = (types src <&> Map.lookup "f") `shouldBe` Right (Just t)
           each = [ "each : Monad m => [a] -> (a -> m b) -> m ()", "each [] _ = pure ()", "each (x :: xs) g = g x >>= \\_ -> each xs g" ]
       [ "f out h = consolePrint out \"\" >>= \\_ -> llmComplete h [] >>= \\_ -> pure 1" ] `typed` "forall a. Handle Console -> Handle Llm -> Eff {Console, Llm | a} Int"
       (each <> [ "f out h xs = each xs (consolePrint out) >>= \\_ -> each xs (\\_ -> llmComplete h [])" ])

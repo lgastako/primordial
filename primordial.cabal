@@ -124,6 +124,7 @@ test-suite primordial-test
       Primordial.ListSpec
       Primordial.MapSpec
       Primordial.ModulesSpec
+      Primordial.Own
       Primordial.RecordsSpec
       Primordial.ResolveSpec
       Primordial.Run

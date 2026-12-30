@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Compile a program and run it under Node, for tests of the generated code.
+-- | Compile a program with the compiler in the language itself and run it under Node.
 module Primordial.Run
   ( runMain
   , runMainInStack
@@ -26,17 +26,16 @@ import System.Process      ( readProcessWithExitCode )
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( Access(..)
-                          , compileModule
-                          , compileModuleWith
-                          , compileProgram
-                          , compileProgramWith
-                          )
-import Primordial.Syntax.Files ( Files )
+import Primordial.Own ( Prelude'(..)
+                      , compileModule
+                      , compileModuleWith
+                      , compileProgram
+                      , compileProgramWith
+                      )
 
 -- | Compile a program, write the module to a temporary file, and pass its
 -- path to the action; the file is removed afterwards.
-withWasm :: (Files -> Text -> Either Text ByteString)
+withWasm :: (FilePath -> Text -> Either Text ByteString)
          -> Text -> (FilePath -> IO a) -> IO (Either Text a)
 withWasm compile src act = case compile "test.prim" src of
   Left err    -> pure (Left err)
@@ -65,13 +64,13 @@ runMain = runMainWith compileModule []
 
 -- | The same for a program that can use what is private in the prelude.
 runMainInside :: Text -> IO (Either Text Text)
-runMainInside = runMainWith (compileModuleWith Everything) []
+runMainInside = runMainWith (compileModuleWith Open) []
 
 -- | The same, with a stack of this many megabytes.
 runMainInStack :: Int -> Text -> IO (Either Text Text)
 runMainInStack mb = runMainWith compileModule [show mb]
 
-runMainWith :: (Files -> Text -> Either Text ByteString) -> [[Char]] -> Text -> IO (Either Text Text)
+runMainWith :: (FilePath -> Text -> Either Text ByteString) -> [[Char]] -> Text -> IO (Either Text Text)
 runMainWith compile args src =
   join . first identity <$> withWasm compile src (\p -> runNode "host/show.mjs" (p : args))
 
@@ -83,13 +82,13 @@ runProgram = runProgramWith []
 -- | The same for a program that can use what is private in the prelude, so that it can
 -- ask the host for things that no real program can.
 runProgramInside :: Text -> Text -> IO (Either Text Text)
-runProgramInside = runCompiled (compileProgramWith Everything) []
+runProgramInside = runCompiled (compileProgramWith Open) []
 
 -- | 'runProgram' with more arguments for the host.
 runProgramWith :: [[Char]] -> Text -> Text -> IO (Either Text Text)
 runProgramWith = runCompiled compileProgram
 
-runCompiled :: (Files -> Text -> Either Text ByteString) -> [[Char]] -> Text -> Text -> IO (Either Text Text)
+runCompiled :: (FilePath -> Text -> Either Text ByteString) -> [[Char]] -> Text -> Text -> IO (Either Text Text)
 runCompiled compile args src bindings = do
   dir  <- (</> "primordial-tests") <$> getTemporaryDirectory
   createDirectoryIfMissing True dir

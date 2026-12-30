@@ -21,9 +21,7 @@ import Test.QuickCheck ( Property
 
 import qualified Data.Text as T
 
-import Primordial.Compile       ( checkProgramSince
-                                , parseOld
-                                )
+import Primordial.Own           ( checkProgramSince )
 import Primordial.Syntax.Gen    ( genModule )
 import Primordial.Typecheck     ( checkNewConstructors
                                 , oldVersion
@@ -31,9 +29,7 @@ import Primordial.Typecheck     ( checkNewConstructors
 
 -- | The errors of a program that was made from another, or "" if there are none.
 since :: [Text] -> [Text] -> Text
-since old new = either identity (const "") $ do
-  o <- parseOld "old" (T.unlines old)
-  void (checkProgramSince (Just o) "t" (T.unlines new))
+since old new = either identity (const "") (checkProgramSince (T.unlines old) "t" (T.unlines new))
 
 accepts :: [Text] -> [Text] -> Expectation
 accepts old new = since old new `shouldBe` ""
@@ -56,7 +52,7 @@ spec_new_constructors = describe "new constructors" $ do
   it "must be named where a catch-all would take them in" $ do
     since (before <> canLogin) (after <> canLogin) `shouldBe`
       "t:5:3: error:\n  'Trial' is new in the type Status, and this catch-all takes it in\n\
-      \  (write a case for 'Trial' before it, also if that does the same)\n"
+      \  (write a case for 'Trial' before it, also if that does the same)"
     accepts (before <> canLogin) (after <> [ "canLogin s = case s of", "  Active -> True", "  Trial _ -> False", "  _ -> False" ])
     -- and are no longer new in the version after that
     accepts (after <> canLogin) (after <> canLogin)

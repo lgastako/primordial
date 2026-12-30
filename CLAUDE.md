@@ -1218,7 +1218,9 @@ ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, w
 round trips), and the Haskell specs run whole programs under the headless host with
 the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To test the prelude's private parts, or
 send the host a request that no program can make, use `runMainInside` and `runProgramInside`: there
-nothing of the prelude is private (`Access` in `Primordial.Compile`; the executable doesn't offer it). The headless
+nothing of the prelude is private (`Open` in `test/Primordial/Own.hs`; the executable doesn't offer it).
+Tests of what programs do, and of their errors, use the compiler in the language itself, through `Primordial.Own`, which keeps one Node process
+(`host/test/compiler/answer.mjs`) for it. Only `SelfHosted/` and the tests of single passes use v0. The headless
 terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
 faster and doesn't depend on timing, but the text has to stay on the screen for some
 milliseconds), its `answers` are the keys for the approval screen (used up across approvals),

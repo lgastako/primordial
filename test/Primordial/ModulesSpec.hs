@@ -31,7 +31,8 @@ import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
-import Primordial.Compile ( checkProgram
+import Primordial.Own     ( checkFiles
+                          , checkProgram
                           , compileProgram
                           )
 import Primordial.Join    ( joinProgram )
@@ -77,8 +78,9 @@ joined files = case files of
         others = Map.fromList [ (p, T.unlines t) | (p, t) <- more ]
         locate :: Text -> Identity (Maybe (FilePath, Text))
         locate name = pure (("d/" <> cs name <> ".prim",) <$> Map.lookup (cs name <> ".prim") others)
-    (fs, text) <- runIdentity (joinProgram locate path (T.unlines src))
-    pure (text, void (checkProgram fs text))
+    (_, text) <- runIdentity (joinProgram locate path (T.unlines src))
+    let named = [ (n, found) | (p, _) <- more, Just n <- [T.stripSuffix ".prim" (cs p)], Just found <- [runIdentity (locate n)] ]
+    pure (text, void (checkFiles named path (T.unlines src)))
 
 says :: [(FilePath, [Text])] -> Text -> Expectation
 says files why = (joined files >>= snd) `shouldSatisfy` either (T.isInfixOf why) (const False)

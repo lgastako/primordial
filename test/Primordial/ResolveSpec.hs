@@ -19,9 +19,9 @@ import Test.Hspec ( Expectation
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( checkProgram
+import Primordial.Compile ( parseWithPrelude )
+import Primordial.Own     ( checkProgram
                           , compileProgram
-                          , parseWithPrelude
                           )
 import Primordial.Run     ( runMain )
 import Primordial.Syntax.Pretty ( renderModules )

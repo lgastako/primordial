@@ -27,7 +27,7 @@ import Test.Hspec         ( Spec
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( compileModule
+import Primordial.Own     ( compileModule
                           , compileProgram
                           )
 import Primordial.Run     ( runMain
