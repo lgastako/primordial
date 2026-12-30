@@ -1,0 +1,215 @@
+-- Makes trees of the parser's flat operator sequences, with the algorithm of the Haskell 2010 report
+-- (section 10.6), also for minus signs before an operand.
+--
+-- Fixity declarations scope like bindings: those at the top over the module, those of let and where over
+-- their block. Operators without one are infixl 9.
+module Fixity (Fixities, FixityError(..), defaultFixities, resolveFixities) where
+
+import Lexer (Place(..))
+import Map (Map)
+import Set
+import Syntax
+  ( Span(..), joinSpan, Name(..), unName, writtenName, Module(..), Decl(..), ConDecl(..), Assoc(..), OpFixity(..)
+  , Clause(..), Rhs(..), Body(..), Guard(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..)
+  , patSpan, exprSpan )
+
+-- By the names of the operators as they are written.
+type Fixities = Map Name OpFixity
+
+data FixityError = FixityError Span String deriving (Eq, Show)
+
+-- Those of the operators that are built in. The prelude declares those of its own.
+defaultFixities : Fixities
+defaultFixities = Map.fromList (concat
+  [ ops AssocRight 9 ["."]
+  , ops AssocLeft 7 ["*", "div", "mod"]
+  , ops AssocLeft 6 ["+", "-"]
+  , ops AssocRight 5 ["::", "++"]
+  , ops AssocNone 4 ["==", "/=", "<", "<=", ">", ">="]
+  , ops AssocRight 3 ["&&"]
+  , ops AssocRight 2 ["||"]
+  , ops AssocRight 0 ["$", "seq"] ])
+  where
+    ops assoc precedence names = map (\n -> (Name n, OpFixity assoc precedence)) names
+
+-- Given the fixities of the operators that the module imports.
+resolveFixities : Fixities -> Module -> Result FixityError Module
+resolveFixities imported (Module header imports ds) = do
+  env <- withDecls ds imported
+  map (Module header imports) (each (declaration env) ds)
+
+-- Add the fixity declarations of a block, which hide outer ones. An operator that the block defines
+-- without declaring its fixity has nothing to do with an outer one of that name, so it doesn't get
+-- its fixity either.
+withDecls : [Decl] -> Fixities -> Result FixityError Fixities
+withDecls ds env = map (\own -> Map.union own (Set.withoutKeys env defined)) (declare Map.empty declared)
+  where
+    declared = concatMap (\d -> case d of
+      DFixity s f ns -> map (\n -> (s, n, f)) ns
+      _ -> []) ds
+    defined = Set.fromList (concatMap (\d -> case d of
+      DFun _ n _ -> [n]
+      DData _ _ _ cons _ -> map (\(ConDecl _ c _ _) -> c) cons
+      DClass _ _ _ _ body -> concatMap signed body
+      _ -> []) ds)
+    signed d = case d of
+      DSig _ ms _ -> ms
+      _ -> []
+    declare found [] = Ok found
+    declare found ((s, n, f) :: rest)
+      | Map.member n found = Err (FixityError s ("multiple fixity declarations for '" <> unName n <> "'"))
+      | otherwise = declare (Map.insert n f found) rest
+
+-- For all in a list, up to the first error. A loop, because lists can be long.
+each : (a -> Result e b) -> [a] -> Result e [b]
+each f xs = go [] xs
+  where
+    go found [] = Ok (reverse found)
+    go found (x :: rest) = case f x of
+      Err e -> Err e
+      Ok y -> go (y :: found) rest
+
+declaration : Fixities -> Decl -> Result FixityError Decl
+declaration env d = case d of
+  DFun s n clauses -> map (DFun s n) (each (clause env) clauses)
+  DClass s ctx c v ds -> map (DClass s ctx c v) (each (declaration env) ds)
+  DInstance s m ctx c t ds -> map (DInstance s m ctx c t) (each (declaration env) ds)
+  DSig _ _ _ -> Ok d
+  DData _ _ _ _ _ -> Ok d
+  DType _ _ _ _ -> Ok d
+  DFixity _ _ _ -> Ok d
+
+clause : Fixities -> Clause -> Result FixityError Clause
+clause env (Clause s ps r) = map (Clause s) (each (pattern env) ps) <*> rhs env r
+
+rhs : Fixities -> Rhs -> Result FixityError Rhs
+rhs outer (Rhs s body ws) = do
+  env <- withDecls ws outer
+  body2 <- case body of
+    Unguarded e -> map Unguarded (expression env e)
+    Guarded gs -> map Guarded (each (\(Guard s2 c e) -> map (Guard s2) (expression env c) <*> expression env e) gs)
+  map (Rhs s body2) (each (declaration env) ws)
+
+expression : Fixities -> Expr -> Result FixityError Expr
+expression env = go
+  where
+    go e = case e of
+      EVar _ _ -> Ok e
+      ECon _ _ -> Ok e
+      ELit _ _ -> Ok e
+      EApp s f x -> map (EApp s) (go f) <*> go x
+      ERecord s c fs -> map (ERecord s c) (each (field go) fs)
+      EField s x n cons -> map (\x2 -> EField s x2 n cons) (go x)
+      EUpdate s x fs cons -> map (\x2 fs2 -> EUpdate s x2 fs2 cons) (go x) <*> each (field go) fs
+      ELam s ps b -> map (ELam s) (each (pattern env) ps) <*> go b
+      ELet s ds b -> do
+        inner <- withDecls ds env
+        map (ELet s) (each (declaration inner) ds) <*> expression inner b
+      EIf s c t f -> map (EIf s) (go c) <*> go t <*> go f
+      ECase s x alts -> map (ECase s) (go x) <*> each alternative alts
+      EDo s ss -> map (EDo s) (statements env [] ss)
+      ETuple s es -> map (ETuple s) (each go es)
+      EList s es -> map (EList s) (each go es)
+      EAnn s x t -> map (\x2 -> EAnn s x2 t) (go x)
+      ENeg s x -> map (ENeg s) (go x)
+      EOp s n l r -> map (EOp s n) (go l) <*> go r
+      EOpSeq _ items -> each (item go) items >>= arrange env EOp (Just ENeg) exprSpan
+    alternative (CaseAlt s p r) = map (CaseAlt s) (pattern env p) <*> rhs env r
+
+-- The let of a statement is for those after it.
+statements : Fixities -> [Stmt] -> [Stmt] -> Result FixityError [Stmt]
+statements _ found [] = Ok (reverse found)
+statements env found (stmt :: rest) = case stmt of
+  SExpr s e -> expression env e >>= \e2 -> statements env (SExpr s e2 :: found) rest
+  SBind s p e -> do
+    p2 <- pattern env p
+    e2 <- expression env e
+    statements env (SBind s p2 e2 :: found) rest
+  SLet s ds -> do
+    inner <- withDecls ds env
+    ds2 <- each (declaration inner) ds
+    statements inner (SLet s ds2 :: found) rest
+
+pattern : Fixities -> Pat -> Result FixityError Pat
+pattern env = go
+  where
+    go p = case p of
+      PVar _ _ -> Ok p
+      PWild _ -> Ok p
+      PLit _ _ -> Ok p
+      PAs s n q -> map (PAs s n) (go q)
+      PCon s n ps -> map (PCon s n) (each go ps)
+      PRecord s n fs -> map (PRecord s n) (each (field go) fs)
+      PTuple s ps -> map (PTuple s) (each go ps)
+      PList s ps -> map (PList s) (each go ps)
+      POpSeq _ items -> each (item go) items >>= arrange env (\s n l r -> PCon s n [l, r]) Nothing patSpan
+
+field : (a -> Result e b) -> Field a -> Result e (Field b)
+field f (Field s n x) = map (Field s n) (f x)
+
+item : (a -> Result e b) -> OpItem a -> Result e (OpItem b)
+item f i = case i of
+  OpOperand x -> map OpOperand (f x)
+  OpOperator s n -> Ok (OpOperator s n)
+  OpNegate s -> Ok (OpNegate s)
+
+-- What an operand is on the right of, with its fixity.
+data Left = Start | Negation | After Name OpFixity
+
+leftFixity : Left -> OpFixity
+leftFixity l = case l of
+  Start -> OpFixity AssocNone (-1)
+  Negation -> OpFixity AssocLeft 6
+  After _ f -> f
+
+describe : Left -> String
+describe l = case l of
+  Start -> "the start of the expression"
+  Negation -> "prefix '-'"
+  After n _ -> "'" <> writtenName n <> "'"
+
+-- One flat sequence, given how to make a tree of an operator with its operands, and of a negation if there can
+-- be one, and the span of a tree. Trees are evaluated as they are made: a long sequence would
+-- otherwise become a long chain of spans that depend on each other.
+arrange : Fixities -> (Span -> Name -> a -> a -> a) -> Maybe (Span -> a -> a) -> (a -> Span) -> [OpItem a] -> Result FixityError a
+arrange env operation negation spanOf items = case operand Start items of
+  Err e -> Err e
+  Ok (x, []) -> Ok x
+  Ok (_, i :: _) -> wrong (itemSpan i) "internal error: unconsumed operator"
+  where
+    wrong s message = Err (FixityError s message)
+
+    -- An operand and what belongs to it, because it binds tighter than what is on the left.
+    operand left is = case is of
+      OpOperand x :: rest -> operators left x rest
+      OpNegate s :: rest -> case (negation, leftFixity left) of
+        (Nothing, _) -> wrong s "prefix '-' is not allowed in patterns"
+        (Just negate, OpFixity _ p)
+          | p >= 6 -> wrong s ("prefix '-' cannot follow " <> describe left <> " without parentheses")
+          | otherwise -> case operand Negation rest of
+              Err e -> Err e
+              Ok (x, rest2) -> (operators left $! (negate $! joinSpan s (spanOf x)) x) rest2
+      i :: _ -> wrong (itemSpan i) "internal error: expected an operand"
+      [] -> wrong (Span (Place 0 0) (Place 0 0)) "internal error: empty operator sequence"
+
+    operators left x is = case is of
+      [] -> Ok (x, [])
+      OpOperator s n :: rest ->
+        let
+          fixity = Map.findWithDefault (OpFixity AssocLeft 9) n env
+          right = After n fixity
+        in case (leftFixity left, fixity) of
+          (OpFixity a1 p1, OpFixity a2 p2)
+            | p1 == p2 && (a1 /= a2 || a1 == AssocNone) -> wrong s ("cannot mix " <> describe left <> " and " <> describe right
+                <> " without parentheses: they have the same precedence (" <> showInt p2
+                <> ") but are not both left- or both right-associative")
+            | p1 > p2 || p1 == p2 && a1 == AssocLeft -> Ok (x, is)
+            | otherwise -> case operand right rest of
+                Err e -> Err e
+                Ok (y, rest2) -> (operators left $! (operation $! joinSpan (spanOf x) (spanOf y)) n x y) rest2
+      i :: _ -> wrong (itemSpan i) "internal error: expected an operator"
+
+    itemSpan i = case i of
+      OpOperand x -> spanOf x
+      OpOperator s _ -> s
+      OpNegate s -> s

@@ -1,11 +1,11 @@
 -- The syntax tree. It has the shape of the one in the Haskell compiler (Primordial.Syntax.AST),
 -- constructor for constructor, so that the two can be compared (see ParserSpec.hs).
 module Syntax
-  ( Span(..), joinSpan, Name(..), unName, isConName
+  ( Span(..), joinSpan, Name(..), unName, writtenName, isConName
   , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
   , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
   , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
-  , typeSpan, exprSpan
+  , typeSpan, patSpan, exprSpan
   ) where
 
 import Lexer (Place)
@@ -26,6 +26,13 @@ unName : Name -> String
 unName n = case n of
   Name t -> t
   Qualified _ t -> t
+  Global _ t -> t
+
+-- As it was written.
+writtenName : Name -> String
+writtenName n = case n of
+  Qualified q t -> q <> "." <> t
+  Name t -> t
   Global _ t -> t
 
 -- Constructors begin with a capital letter, and the operators among them with a colon.
@@ -163,6 +170,18 @@ typeSpan t = case t of
   TList s _ -> s
   TRow s _ _ -> s
   TQual s _ _ -> s
+
+patSpan : Pat -> Span
+patSpan p = case p of
+  PVar s _ -> s
+  PWild s -> s
+  PAs s _ _ -> s
+  PLit s _ -> s
+  PCon s _ _ -> s
+  PRecord s _ _ -> s
+  PTuple s _ -> s
+  PList s _ -> s
+  POpSeq s _ -> s
 
 exprSpan : Expr -> Span
 exprSpan e = case e of
