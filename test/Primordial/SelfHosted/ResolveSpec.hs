@@ -191,7 +191,7 @@ genBody isCareful others = do
       style = Style isCareful (if isCareful then names else []) [] []
   ds <- for [1 .. n] (genDecl style)
   basic' <- if isCareful then pure basic else elements [basic, []]
-  pure (is <> basic' <> onlyOne "type S " (concat ds))
+  pure (is <> basic' <> concat ds)
   where
     genImport = do
       m     <- frequency ([ (4, pure n) | n <- others ] <> [(2, pure "Prelude"), (1, elements ["Map", "Set", "Handlers", "A", "Missing"])])
@@ -201,14 +201,8 @@ genBody isCareful others = do
         [ (3, pure ""), (if m == "Prelude" then 1 else 4, pure (" (" <> T.intercalate ", " es <> ")"))
         , (if m == "Prelude" then 6 else 1, pure (" hiding (" <> T.intercalate ", " es <> ")")) ]
       pure ("import " <> m <> alias <> items)
-    -- Which of several synonyms with the same name counts when looking for circles is up to chance in the Haskell
-    -- compiler, so there is only one that can be in a circle.
-    onlyOne start ls = case break (start `T.isPrefixOf`) ls of
-      (before, l : after) -> before <> (l : filter (not . (start `T.isPrefixOf`)) after)
-      _                   -> ls
 
--- | Declarations that are wrong, whatever else there is. None is there twice, because of the circles of
--- synonyms (see 'genBody').
+-- | Declarations that are wrong, whatever else there is.
 genMistakes :: Gen [Text]
 genMistakes = (\k -> concat . take k) <$> choose (1, 3) <*> shuffle
   [ ["w1 = 1", "w2 = 2", "w1 = 3", "w1 = 4"], ["w3 : Int"], ["w4 : Int", "w4, w4 : Missing", "w4 = 1"], ["w5 a = 1", "w5 = 2", "w5 a b = 3"]

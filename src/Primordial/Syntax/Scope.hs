@@ -188,14 +188,15 @@ distinctVars s vs =
   where
     dups xs = [ x | (x, k) <- Map.toList (Map.fromListWith (+) [ (x, 1 :: Int) | x <- xs ]), k > 1 ]
 
--- | Type synonyms can't (directly or indirectly) refer to themselves.
+-- | Type synonyms can't (directly or indirectly) refer to themselves. If there are several
+-- with the same name, which is an error of its own, only the first counts.
 synonymCycles :: [Decl] -> [ScopeError]
 synonymCycles ds = concat [ cycleError grp | (grp, True) <- components nodes ]
   where
-    synonyms = Set.fromList [ n | DType _ n _ _ <- ds ]
+    synonyms = Map.fromListWith (\_ earlier -> earlier) [ (n, (s, t)) | DType s n _ t <- ds ]
     nodes    =
-      [ ((s, n), n, filter (`Set.member` synonyms) (typeCons t))
-      | DType s n _ t <- ds
+      [ ((s, n), n, filter (`Map.member` synonyms) (typeCons t))
+      | (n, (s, t)) <- Map.toList synonyms
       ]
     cycleError grp = case sortOn (spanStart . fst) grp of
       []              -> []

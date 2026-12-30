@@ -670,7 +670,7 @@ resolution (5090432) and the scope check (bc40e00). Nothing uses them yet but th
   - Errors are collected on the way (`Resolved`). Lists are resolved with `each`, which is a loop.
   - Exports and scopes are made with `exports` and `inScope`, which evaluate the maps in them. Otherwise they become long chains.
 - **`Scope.prim`** is a port of `Primordial.Syntax.Scope`, and **`Errors.prim`** has the errors of both. Lists are checked with `errorsOf`, which is a loop.
-  - If a synonym is defined twice and is in a circle, which of the two counts is up to chance in v0 (`Data.Graph`). Here it is the first. The generator in `ResolveSpec` avoids it.
+  - If a synonym is defined twice and is in a circle, the first definition counts, in both.
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 
