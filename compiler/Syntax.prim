@@ -1,14 +1,15 @@
 -- The syntax tree. It has the shape of the one in the Haskell compiler (Primordial.Syntax.AST),
 -- constructor for constructor, so that the two can be compared (see ParserSpec.hs).
 module Syntax
-  ( Span(..), joinSpan, Name(..), unName, writtenName, isConName
+  ( Span(..), joinSpan, noSpan, Name(..), unName, writtenName, isConName, isOperatorName
+  , mainModule, preludeModule, nameOfModule
   , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
   , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
   , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
   , typeSpan, patSpan, exprSpan
   ) where
 
-import Lexer (Place)
+import Lexer (Place(..))
 
 -- Where a node comes from; the end is the place after its last character.
 data Span = Span Place Place deriving (Eq, Show)
@@ -16,6 +17,10 @@ data Span = Span Place Place deriving (Eq, Show)
 -- The smallest one that covers both, of which the first comes first.
 joinSpan : Span -> Span -> Span
 joinSpan (Span a _) (Span _ b) = Span a b
+
+-- For what isn't in any source.
+noSpan : Span
+noSpan = Span (Place 0 0) (Place 0 0)
 
 -- Names as they are written, area or Shapes.area. Resolving names makes Global ones of those that
 -- stand for a top-level definition: the module that defines it, and its name there.
@@ -40,6 +45,22 @@ isConName : Name -> Bool
 isConName n = case unpack (unName n) of
   c :: _ -> c >= 'A' && c <= 'Z' || c == ':'
   [] -> False
+
+-- Operators are made of symbols. Other names can be used like them, with backticks.
+isOperatorName : Name -> Bool
+isOperatorName n = case unpack (unName n) of
+  c :: _ -> not (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_')
+  [] -> False
+
+-- The module of a program that doesn't say otherwise, and the prelude.
+mainModule, preludeModule : String
+mainModule = "Main"
+preludeModule = "Prelude"
+
+nameOfModule : Module -> String
+nameOfModule (Module header _ _) = case header of
+  Just (Header _ n _) -> n
+  Nothing -> mainModule
 
 data Module = Module (Maybe Header) [Import] [Decl] deriving (Eq, Show)
 

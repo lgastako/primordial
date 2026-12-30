@@ -1,0 +1,79 @@
+-- What refers to what, and the names that things bind.
+module Deps (components, declBinders, patBinders) where
+
+import Map (Map)
+import Set (Set)
+import Syntax (Span(..), Name(..), Decl(..), Pat(..), Field(..))
+
+-- The strongly connected components of a graph, each after those that it refers to, and whether it is a
+-- circle: has several nodes, or one that refers to itself. A node is a value, its key, and the keys that it
+-- refers to; no two have the same key, and keys without a node don't matter.
+--
+-- The order is that of Haskell's Data.Graph, so that the compilers agree. (Kosaraju's algorithm: go
+-- through the graph with all edges turned around, and then through the graph itself, beginning with
+-- what was finished last.) Both ways are loops with a stack of their own.
+components : Ord k => [(a, k, [k])] -> [([a], Bool)]
+components nodes = map component (trees graph (finished backwards (Map.keys graph)))
+  where
+    values = Map.fromList (map (\(x, k, _) -> (k, x)) nodes)
+    known ks = filter (\k -> Map.member k values) ks
+    graph = Map.fromList (map (\(_, k, ks) -> (k, known ks)) nodes)
+    backwards = foldl (\m (from, to) -> Map.insertWith (++) to [from] m) Map.empty
+      (concatMap (\(k, ks) -> map (\k2 -> (k, k2)) ks) (Map.toList graph))
+    component ks = (mapMaybe (\k -> Map.lookup k values) ks, case ks of
+      [k] -> elem k (edges graph k)
+      _ -> True)
+
+edges : Ord k => Map k [k] -> k -> [k]
+edges graph k = Map.findWithDefault [] k graph
+
+data Step k = Enter k | Leave k
+
+-- In front of a stack. This is not ++, because that would leave what is below unevaluated, each time on top
+-- of the last.
+push : [a] -> [a] -> [a]
+push xs stack = foldl (\below x -> x :: below) stack (reverse xs)
+
+-- All nodes that can be reached from these, the one that was finished last first.
+finished : Ord k => Map k [k] -> [k] -> [k]
+finished graph starts = go Set.empty [] (map Enter starts)
+  where
+    go _ done [] = done
+    go seen done (Leave k :: rest) = go seen (k :: done) rest
+    go seen done (Enter k :: rest)
+      | Set.member k seen = go seen done rest
+      | otherwise = go (Set.insert k seen) done (push (map Enter (edges graph k)) (Leave k :: rest))
+
+-- What can be reached from each of these but not from those before it.
+trees : Ord k => Map k [k] -> [k] -> [[k]]
+trees graph starts = go Set.empty [] starts
+  where
+    go _ found [] = reverse found
+    go seen found (k :: rest)
+      | Set.member k seen = go seen found rest
+      | otherwise = case tree seen [] [k] of
+          (seen2, ks) -> go seen2 (ks :: found) rest
+    tree seen ks [] = (seen, reverse ks)
+    tree seen ks (k :: rest)
+      | Set.member k seen = tree seen ks rest
+      | otherwise = tree (Set.insert k seen) (k :: ks) (push (edges graph k) rest)
+
+-- The names that a block of declarations binds, in order.
+declBinders : [Decl] -> [(Span, Name)]
+declBinders ds = mapMaybe (\d -> case d of
+  DFun s n _ -> Just (s, n)
+  _ -> Nothing) ds
+
+-- The variables of a pattern, from left to right.
+patBinders : Pat -> [(Span, Name)]
+patBinders p = case p of
+  PVar s n -> [(s, n)]
+  PWild _ -> []
+  PAs s n q -> (s, n) :: patBinders q
+  PLit _ _ -> []
+  PCon _ _ ps -> concatMap patBinders ps
+  PRecord _ _ fs -> concatMap (\(Field _ _ q) -> patBinders q) fs
+  PTuple _ ps -> concatMap patBinders ps
+  PList _ ps -> concatMap patBinders ps
+  -- There are none after fixities have been taken into account.
+  POpSeq _ _ -> []

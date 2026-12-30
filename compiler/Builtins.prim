@@ -1,0 +1,65 @@
+-- What every program can use although nothing defines it in the language, with its types. The names count
+-- as the prelude's (see Resolve). It is a copy of the table in the Haskell compiler (Primordial.Syntax.Builtins,
+-- which says more about it), and DepsSpec.hs compares the two.
+module Builtins (primitiveTypes, dataTypes, signatures, onlyForPrelude) where
+
+import Prelude hiding (all)
+import Syntax (noSpan, Name(..), unName, Decl(..), ConDecl(..), TypeParam(..), Type(..))
+
+-- Types without a definition.
+primitiveTypes : [Name]
+primitiveTypes = map Name ["Int", "Char", "String"]
+
+-- The list type can't be declared in the language: it and one of its constructors are called [].
+dataTypes : [Decl]
+dataTypes =
+  [ DData noSpan (Name "Bool") [] [ConDecl noSpan (Name "False") [] [], ConDecl noSpan (Name "True") [] []] []
+  , DData noSpan (Name "[]") [AnyParam (Name "a")]
+      [ConDecl noSpan (Name "[]") [] [], ConDecl noSpan (Name "::") [] [a, list a]] []
+  ]
+
+signatures : [(Name, Type)]
+signatures = concat
+  [ all (int --> int --> int) ["+", "-", "*", "div", "mod"]
+  , all (int --> int) ["negate"]
+  , all (a --> a --> bool) ["==", "/=", "<", "<=", ">", ">="]
+  , all (bool --> bool --> bool) ["&&", "||"]
+  , all (bool --> bool) ["not"]
+  , all bool ["otherwise"]
+  , all (list a --> list a --> list a) ["++"]
+  , all ((b --> c) --> (a --> b) --> a --> c) ["."]
+  , all ((a --> b) --> a --> b) ["$"]
+  , all (a --> b --> b) ["seq"]
+  , all (char --> int) ["ord"]
+  , all (int --> char) ["chr"]
+  , all (string --> int) ["primStrLen"]
+  , all (string --> int --> int) ["primStrAt"]
+  , all (list int --> string) ["primStrFromList"]
+  , all (string --> int --> int --> string) ["primStrSlice"]
+  , all (string --> string --> string) ["primStrAppend"]
+  , all (a --> a --> bool) ["primEq", "primNe", "primLt", "primLe", "primGt", "primGe"]
+  , all (int --> int --> int) ["bitAnd", "bitOr", "shiftL", "shiftR"]
+  ]
+  where
+    all t names = map (\n -> (Name n, t)) names
+
+-- Whether a value is only there to define the prelude with.
+onlyForPrelude : Name -> Bool
+onlyForPrelude n = isPrefixOf (unpack "prim") (unpack (unName n))
+
+infixr 0 -->
+
+(-->) : Type -> Type -> Type
+s --> t = TFun noSpan s t
+
+int, char, string, bool, a, b, c : Type
+int = TCon noSpan (Name "Int")
+char = TCon noSpan (Name "Char")
+string = TCon noSpan (Name "String")
+bool = TCon noSpan (Name "Bool")
+a = TVar noSpan (Name "a")
+b = TVar noSpan (Name "b")
+c = TVar noSpan (Name "c")
+
+list : Type -> Type
+list t = TList noSpan t
