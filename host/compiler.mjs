@@ -1,6 +1,7 @@
 // The compiler endpoint under Node: source text in, an artifact or the errors out. There are
 // two compilers, and the binding says which to use:
 //
+//   "with": "both"  this is the default: each checks the other, and v0 counts
 //   "with": "v0"    the primordial executable: the one that started this host, unless the
 //                   binding names another with "command": ["path", "arg", ...]
 //   "with": "own"   the one that is written in the language itself (compiling.mjs). The
@@ -10,20 +11,21 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { OwnCompiler, Rejected, TIMEOUT_MS, compileWith } from './compiling.mjs';
+import { OwnCompiler, Rejected, TIMEOUT_MS, buildWithBoth, compileWith } from './compiling.mjs';
 import { startCompiler } from './thread.mjs';
 
-const CHOICES = ['v0', 'own'];
+const CHOICES = ['both', 'v0', 'own'];
 
-export function createCompiler(binding) {
+export function createCompiler(binding, { log = () => {} } = {}) {
   const command = binding.command
     ?? (process.env.PRIMORDIAL_COMPILER ? [process.env.PRIMORDIAL_COMPILER] : null);
   if (!command) throw new Error('no compiler is available: set "command" in the binding');
-  const { with: choice = 'v0', timeoutMs: timeout = TIMEOUT_MS } = binding;
+  const { with: choice = 'both', timeoutMs: timeout = TIMEOUT_MS } = binding;
   if (!CHOICES.includes(choice)) {
     throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
   }
-  if (choice === 'v0') return { compile: compileWith(executable(command, timeout)) };
+  const v0 = executable(command, timeout);
+  if (choice === 'v0') return { compile: compileWith(v0) };
 
   const closed = new AbortController();
   let found = null;
@@ -36,14 +38,25 @@ export function createCompiler(binding) {
     return found;
   };
   const own = new OwnCompiler(startCompiler, parts, timeout);
+  const buildOwn = (source, base, signal) => own.build(source, base, signal);
   return {
     parts,
-    compile: compileWith((source, base, signal) => own.build(source, base, signal)),
+    compile: compileWith(choice === 'own' ? buildOwn : buildWithBoth(buildOwn, v0, reportTo(log))),
     prepare: () => own.prepare(),
     async close() {
       closed.abort();
       await own.close();
     },
+  };
+}
+
+// What to do when the compilers disagree: say so, and keep the program, because one of them has a mistake.
+export function reportTo(log) {
+  return async (what, source, base) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-disagreement-'));
+    await fs.writeFile(path.join(dir, 'program.prim'), source);
+    if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
+    log(`the two compilers disagree about a program: ${what}. v0 counts. This is a mistake in primordial; the program is kept in ${dir}`);
   };
 }
 

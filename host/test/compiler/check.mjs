@@ -4,7 +4,9 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createCompiler } from '../../compiler.mjs';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
 import { startCompiler } from '../../thread.mjs';
@@ -58,4 +60,36 @@ test('a program that is nested too deeply is a failure of the compiler, and the 
   await assert.rejects(small.build(nested(5000), null),
     (e) => !(e instanceof Rejected) && /the compiler failed: runtime error: stack overflow/.test(e.message));
   assert.ok((await small.build(nested(100), null)).length > 1000);
+});
+
+test('a wrong compiler is noticed, and what it makes is not used', async (t) => {
+  // It has a prelude with a definition too many.
+  const dir = mkdtempSync(join(tmpdir(), 'prim-wrong-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'wrong.sh'), '"$PRIMORDIAL" "$@" || exit 1\n[ "$1" != compiler ] || printf "\\ntooMany = 1\\n" >> "$3/Prelude.prim"\n');
+  const wrong = ['sh', join(dir, 'wrong.sh')];
+  const logged = [];
+  const both = createCompiler({ command: wrong }, { log: (line) => logged.push(line) });
+  t.after(() => both.close());
+  const alone = createCompiler({ command: wrong, with: 'own' });
+  t.after(() => alone.close());
+  const right = await outcome(v0, main);
+  assert.notEqual(await outcome(alone, main), right);
+  assert.equal(await outcome(both, main), right);
+  assert.equal(logged.length, 1);
+  const [, kept] = /^the two compilers disagree .* v0 made a module .* kept in (\S+)$/.exec(logged[0]);
+  assert.equal(readFileSync(join(kept, 'program.prim'), 'utf8'), main);
+  rmSync(kept, { recursive: true });
+  // They agree that this is wrong.
+  assert.equal(await outcome(both, `${main}x = y\n`), await outcome(v0, `${main}x = y\n`));
+  assert.equal(logged.length, 1);
+});
+
+test('the compilers agree about the chat bot', async (t) => {
+  const logged = [];
+  const both = createCompiler({ command }, { log: (line) => logged.push(line) });
+  t.after(() => both.close());
+  assert.equal(await outcome(both, chat.replace('Enter sends', 'Return sends'), chat),
+    await outcome(v0, chat.replace('Enter sends', 'Return sends'), chat));
+  assert.deepEqual(logged, []);
 });

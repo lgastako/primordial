@@ -26,7 +26,7 @@ const chatBindings = (replies, more = {}) => ({
   Terminal: { interface: 'tui' },
   Chat: { interface: 'llm', provider: 'fake', replies, ...more },
   Self: { interface: 'self', approve: 'Terminal' },
-  Compiler: { interface: 'compiler' },
+  Compiler: { interface: 'compiler', with: 'v0' },
 });
 
 // A directory with a program and bindings for it.

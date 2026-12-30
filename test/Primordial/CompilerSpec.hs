@@ -40,11 +40,11 @@ spec_compilerInHost = describe "the compiler in the language itself, in a thread
     void r `shouldBe` Right ()
 
 spec_compilerSwap :: Spec
-spec_compilerSwap = describe "a program that is compiled by the compiler in the language itself" $
-  it "replaces itself" $ do
+spec_compilerSwap = describe "a program that has the compiler in the language itself" $
+  for_ ["both", "own"] $ \which -> it (cs ("replaces itself, with " <> which)) $ do
     src <- decodeUtf8 <$> BS.readFile "examples/swap.prim"
     exe <- primordial
     r <- runProgram src $ T.unlines
       [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
-      , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\", \"command\": [" <> show exe <> "] } }" ]
+      , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"" <> which <> "\", \"command\": [" <> show exe <> "] } }" ]
     r `shouldBe` Right "counting by 1: 1 2 3\ncounting by 10: 13 23 33\ndone"

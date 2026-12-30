@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OwnCompiler, Rejected, compileWith } from '../compiling.mjs';
+import { OwnCompiler, Rejected, buildWithBoth, compileWith } from '../compiling.mjs';
 import { createCompiler } from '../compiler.mjs';
 import { pause } from '../pause.mjs';
 
@@ -125,6 +125,45 @@ test('says so if the program did not compile before the change either', async ()
   await assert.rejects(compile('broken', undefined, 'bad old'), /^Error: not run$/);
   assert.deepEqual(seen, [['new', 'old'], ['same', null], ['bad', 'good old'], ['good old', null],
     ['bad', 'bad old'], ['bad old', null], ['worse bad', 'bad old'], ['broken', 'bad old']]);
+});
+
+test('with both compilers, v0 counts, and a disagreement is reported', async () => {
+  const module = (...bytes) => async () => new Uint8Array(bytes);
+  const fails = (e) => async () => { throw e; };
+  const wrong = (message) => fails(new Rejected(message));
+  const broken = fails(new Error('the compiler failed: x'));
+  // [own, v0, what comes of it, what is reported]
+  const cases = [
+    [module(1, 2), module(1, 2), [1, 2], null],
+    [wrong('a'), wrong('b'), 'b', null],
+    [module(1, 3), module(1, 2), [1, 2], /itself made a module of 2 bytes, but v0 made a module of 2 bytes/],
+    [module(1), module(1, 2), [1, 2], /1 bytes, but v0 made a module of 2/],
+    [module(1, 2, 3), module(1, 2), [1, 2], /3 bytes/],
+    [module(1), wrong('b'), 'b', /made a module of 1 bytes, but v0 found errors \(b\)/],
+    [wrong('a'), module(1), [1], /itself found errors \(a\), but v0 made/],
+    [broken, module(1), [1], /itself failed \(the compiler failed: x\), but/],
+    [broken, wrong('b'), 'b', /itself failed/],
+    [module(1), fails(new Error('no v0')), 'no v0', null],
+  ];
+  for (const [own, v0, result, report] of cases) {
+    const reports = [];
+    const build = buildWithBoth(own, v0, async (...what) => {
+      reports.push(what);
+      throw new Error('the disk is full');
+    });
+    const found = await build('s', 'b').then((b) => [...b], (e) => e.message);
+    assert.deepEqual(found, result);
+    assert.equal(reports.length, report ? 1 : 0, String(report));
+    if (report) {
+      assert.match(reports[0][0], report);
+      assert.deepEqual(reports[0].slice(1), ['s', 'b']);
+    }
+  }
+  // Cancelling is no disagreement, whichever notices it first.
+  const abort = new AbortController();
+  abort.abort();
+  const build = buildWithBoth(fails(new Error('cancelled')), module(1), () => assert.fail('reported'));
+  await build('s', null, abort.signal);
 });
 
 test('a binding has to name a compiler that there is', async () => {

@@ -42,6 +42,41 @@ export function compileWith(build) {
   };
 }
 
+// A builder that has both compilers build everything, at the same time, and compares: both make the
+// same bytes, or both find errors. (The words of the errors can differ.) What v0 says counts
+// in any case, so a mistake in the other one can't get into a program. If they
+// don't agree, `disagree` is told what happened, and the source and its base.
+export function buildWithBoth(own, v0, disagree) {
+  return async (source, base, signal) => {
+    const [mine, counts] = await Promise.all([own, v0].map(async (build) => {
+      try {
+        return { bytes: await build(source, base, signal) };
+      } catch (error) {
+        return { error };
+      }
+    }));
+    // Without v0 there is nothing to compare with, and if it was cancelled nobody wants to know.
+    const compared = !signal?.aborted && (counts.bytes || counts.error instanceof Rejected);
+    if (compared && !agree(mine, counts)) {
+      try {
+        await disagree(`${said(mine, 'the one written in the language itself')}, but ${said(counts, 'v0')}`, source, base);
+      } catch { /* that it couldn't be reported is no reason to stop */ }
+    }
+    if (counts.error) throw counts.error;
+    return counts.bytes;
+  };
+}
+
+function agree(a, b) {
+  if (a.bytes && b.bytes) return a.bytes.length === b.bytes.length && a.bytes.every((x, i) => x === b.bytes[i]);
+  return a.error instanceof Rejected && b.error instanceof Rejected;
+}
+
+function said({ bytes, error }, who) {
+  if (bytes) return `${who} made a module of ${bytes.length} bytes`;
+  return error instanceof Rejected ? `${who} found errors (${error.message})` : `${who} failed (${error.message})`;
+}
+
 // The compiler that is written in the language itself, in a thread of its own (compile-thread.mjs),
 // which is started when it is first needed and then kept, because the prelude has to be
 // read only once. It is not used again after a failure: a trap can leave values behind that are only

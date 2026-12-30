@@ -273,7 +273,7 @@ spec_modules = do
           start   = primordial [ "run", dir </> "p.prim", "--bindings", dir </> "b.json" ]
           version n = [ "module Step (step) where", "step = " <> n ]
       (do createDirectory dir
-          write "b.json" [ "{ \"Out\": { \"interface\": \"console\" }, \"Compiler\": { \"interface\": \"compiler\" },"
+          write "b.json" [ "{ \"Out\": { \"interface\": \"console\" }, \"Compiler\": { \"interface\": \"compiler\", \"with\": \"v0\" },"
                          , "  \"Self\": { \"interface\": \"self\", \"approve\": false, \"versions\": \"kept\" } }" ]
           write "Step.prim" (version "1")
           write "p.prim" selfChanging
