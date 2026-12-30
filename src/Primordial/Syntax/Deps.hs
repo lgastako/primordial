@@ -127,6 +127,7 @@ freeVars = \case
   ELam _ ps b    -> freeVars b `Set.difference` bindersOf ps
   ELet _ ds b    -> (foldMap declFreeVars ds <> freeVars b) `Set.difference` declNames ds
   EIf _ c t e    -> freeVars c <> freeVars t <> freeVars e
+  ELamCase _ as  -> foldMap altFreeVars as
   ECase _ e as   -> freeVars e <> foldMap altFreeVars as
   EDo _ ss       -> stmtsFreeVars ss
   ETuple _ es    -> foldMap freeVars es

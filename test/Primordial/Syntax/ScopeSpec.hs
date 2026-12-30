@@ -49,7 +49,7 @@ spec_scope = do
     -- Without the prelude, its classes and a method of theirs are all that this program lacks.
     it "accepts the example program" $ do
       src <- readFile "examples/basics.prim"
-      messagesOf src `shouldBe` [ "class not in scope: 'Eq'", "class not in scope: 'Show'", "class not in scope: 'Functor'", "variable not in scope: 'map'" ]
+      messagesOf src `shouldBe` [ "class not in scope: 'Eq'", "class not in scope: 'Show'", "class not in scope: 'Functor'", "variable not in scope: 'map'", "variable not in scope: 'map'" ]
     it "allows top-level definitions to refer to each other in any order" $
       messagesOf "f = g\ng = f\n" `shouldBe` []
     it "allows let and where bindings to be recursive" $
@@ -96,6 +96,10 @@ spec_scope = do
       messagesOf "f = 1 `plus` 2\n" `shouldBe` ["variable not in scope: 'plus'"]
     it "reports a data constructor in an expression" $
       messagesOf "f = Mk 1\n" `shouldBe` ["data constructor not in scope: 'Mk'"]
+    it "looks into a lambda case" $ do
+      messagesOf "data T = A Int | B\nf = \\case\n  A x -> x\n  B -> 1\n" `shouldBe` []
+      messagesOf "data T = A Int Int | B\nf = \\case\n  A x _ -> x\n  Mk -> x\n  A y y -> z\n" `shouldBe`
+        [ "data constructor not in scope: 'Mk'", "variable not in scope: 'x'", "conflicting definitions of 'y' (first at 5:5)", "variable not in scope: 'z'" ]
     it "reports a data constructor in a pattern" $
       messagesOf "f (Mk x) = x\n" `shouldBe` ["data constructor not in scope: 'Mk'"]
     it "reports a constructor operator" $

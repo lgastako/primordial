@@ -90,6 +90,10 @@ spec_exhaustive = do
     it "reports a missing constructor, and what is missing" $
       messagesOf (maybeT <> "f m = case m of\n  Just _ -> 1\n")
         `shouldBe` ["non-exhaustive patterns in case expression: not matched: Nothing"]
+    it "reports a missing constructor in a lambda case" $ do
+      messagesOf (maybeT <> "f = \\case\n  Just _ -> 1\n")
+        `shouldBe` ["non-exhaustive patterns in case expression: not matched: Nothing"]
+      messagesOf (maybeT <> "f = \\case\n  Just _ -> 1\n  Nothing -> 2\n") `shouldBe` []
     it "reports a missing constructor in a function" $
       messagesOf (maybeT <> "f (Just _) = 1\n")
         `shouldBe` ["non-exhaustive patterns in 'f': not matched: Nothing"]

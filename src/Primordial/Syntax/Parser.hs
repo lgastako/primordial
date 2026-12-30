@@ -32,7 +32,7 @@
 -- > rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
 -- > exp     ::= opseq [':' sigtype]
 -- > opseq   ::= ['-'] lexp (op ['-'] lexp)*
--- > lexp    ::= '\' apat+ '->' exp | 'let' { decl } 'in' exp
+-- > lexp    ::= '\' apat+ '->' exp | '\' 'case' { alt } | 'let' { decl } 'in' exp
 -- >           | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
 -- >           | 'do' { stmt }
 -- >           | aexp+
@@ -442,10 +442,14 @@ lexp ann = MP.choice [lambda, letE, ifE, caseE, doE, fexp]
       pure (`SExpr` e)
     lambda = withSpan $ do
       reservedOp "\\"
-      ps <- some apat
-      reservedOp "->"
-      body <- exprWith ann
-      pure (\s -> ELam s ps body)
+      lambdaCase <|> do
+        ps <- some apat
+        reservedOp "->"
+        body <- exprWith ann
+        pure (\s -> ELam s ps body)
+    lambdaCase = do
+      keyword "case"
+      flip ELamCase <$> block caseAlt
     letE = withSpan $ do
       keyword "let"
       ds <- groupClauses <$> block localDecl

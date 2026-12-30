@@ -200,6 +200,7 @@ expr env e = case e of
   ENeg _ x -> map (\x2 -> CPrim PNeg [x2]) (expr env x)
   EOp _ n l r -> application env (if isConName n then ECon noSpan n else EVar noSpan n) [l, r]
   ERecord _ _ _ -> failWith "unresolved record"
+  ELamCase _ _ -> failWith "unresolved \\case"
   EField _ _ _ _ -> failWith "unresolved access to a field"
   EUpdate _ _ _ _ -> failWith "unresolved record update"
   EDo _ _ -> failWith "unresolved do block"

@@ -116,7 +116,8 @@ used found (Look names place :: rest)
       ELet _ ds b -> let inner = hidden (declBinders ds) names in
         used found (push (map (\d -> Look inner (InDecl d)) ds) (Look inner (InExpr b) :: rest))
       EIf _ c t f -> used found (Look names (InExpr c) :: Look names (InExpr t) :: Look names (InExpr f) :: rest)
-      ECase _ x alts -> used found (Look names (InExpr x) :: push (map (\(CaseAlt _ p r) -> Look (hidden (patBinders p) names) (InRhs r)) alts) rest)
+      ELamCase _ alts -> used found (alternatives alts)
+      ECase _ x alts -> used found (Look names (InExpr x) :: alternatives alts)
       EDo _ stmts -> used found (Look names (InDo stmts) :: rest)
       ETuple _ es -> used found (exprs es)
       EList _ es -> used found (exprs es)
@@ -127,6 +128,7 @@ used found (Look names place :: rest)
       EOpSeq _ _ -> used found rest
     variable n = if Set.member n names then Set.insert n found else found
     exprs es = push (map (\x -> Look names (InExpr x)) es) rest
+    alternatives alts = push (map (\(CaseAlt _ p r) -> Look (hidden (patBinders p) names) (InRhs r)) alts) rest
     fields fs others = push (map (\(Field _ _ x) -> Look names (InExpr x)) fs) others
 
 hidden : [(Span, Name)] -> Set Name -> Set Name

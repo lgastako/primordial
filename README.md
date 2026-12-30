@@ -5,6 +5,7 @@
 - (:) and (::) are swapped.  `:` means "of type" and `::` is the cons operator.
 - All case statements much be complete, it's an error, not a warning to mis a case.
 - `Result` instead of `Either`
+- `\case` is part of the language: `map (\case ...) xs` for a function that takes its argument apart.
 - A program that defines a name the prelude has too must hide the prelude's to use its own:
   `import Prelude hiding (map)`. The prelude's is still there as `Prelude.map`.
 - The fields of a record aren't functions: `p.x` reads one, `p { x = 5 }` changes it, and several records can have a

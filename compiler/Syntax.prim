@@ -163,6 +163,8 @@ data Expr
   | EField Span Expr Name [Name]
   | EUpdate Span Expr [Field Expr] [Name]
   | ELam Span [Pat] Expr
+  -- Name resolution makes a function with a case of it.
+  | ELamCase Span [CaseAlt]
   | ELet Span [Decl] Expr
   | EIf Span Expr Expr Expr
   | ECase Span Expr [CaseAlt]
@@ -253,6 +255,7 @@ exprSpan e = case e of
   EField s _ _ _ -> s
   EUpdate s _ _ _ -> s
   ELam s _ _ -> s
+  ELamCase s _ -> s
   ELet s _ _ -> s
   EIf s _ _ _ -> s
   ECase s _ _ -> s

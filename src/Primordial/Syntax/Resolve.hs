@@ -461,6 +461,9 @@ resolveNames others m@(Module header is ds) = first firstOfEach (Module header i
       ELet s ds' b -> let vars' = bindDecls ds' vars
                       in ELet s <$> traverse (local' vars') ds' <*> expr vars' b
       EIf s c t e  -> EIf s <$> go c <*> go t <*> go e
+      -- Nobody can write the name of the argument, so it hides nothing.
+      ELamCase s as -> let x = Name "the argument"
+                       in ELam s [PVar s x] . ECase s (EVar s x) <$> traverse alternative as
       ECase s e as -> ECase s <$> go e <*> traverse alternative as
       EDo s ss     -> EDo s <$> statements vars ss
       ETuple s es  -> ETuple s <$> traverse go es

@@ -653,6 +653,7 @@ infer = \case
     tf <- infer f
     applyTo (exprSpan f) tf x
   ERecord sp _ _ -> throwError (TypeError sp "internal error: unresolved record")
+  ELamCase sp _ -> throwError (TypeError sp "internal error: unresolved \\case")
   EField sp e f cons -> do
     te <- infer e
     ts <- fieldTypes sp te [f] cons

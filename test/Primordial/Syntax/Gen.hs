@@ -161,6 +161,7 @@ genExpr = sized go
           , (1, ELam noSpan <$> pats1 <*> sub)
           , (1, ELet noSpan <$> smaller (genDecls localDecl) <*> sub)
           , (1, EIf noSpan <$> sub <*> sub <*> sub)
+          , (1, ELamCase noSpan <$> upTo 3 (smaller genAlt))
           , (1, ECase noSpan <$> sub <*> upTo 3 (smaller genAlt))
           , (1, (\ss e -> EDo noSpan (ss <> [SExpr noSpan e])) <$> upTo 2 (genStmt sub) <*> sub)
           , (1, ETuple noSpan <$> tupleOf sub)

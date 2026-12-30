@@ -632,6 +632,7 @@ infer whole = case whole of
     tf <- infer f
     applyTo (exprSpan f) tf x
   ERecord s _ _ -> typeError s "internal error: unresolved record"
+  ELamCase s _ -> typeError s "internal error: unresolved \\case"
   EField s e f cons -> do
     te <- infer e
     ts <- fieldTypes s te [f] cons

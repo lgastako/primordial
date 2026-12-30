@@ -241,11 +241,9 @@ checkExpr env = go
         | otherwise          -> checkMatch env sp "lambda" (length ps) [ps] False <> go b
       ELet _ ds b   -> concatMap (checkDecl env) ds <> go b
       EIf _ c t e   -> go c <> go t <> go e
-      ECase sp e as ->
-        let live = [ [p] | CaseAlt _ p r <- as, total env r ]
-        in go e
-             <> checkMatch env sp "case expression" 1 live (length live /= length as)
-             <> concat [ checkRhs env r | CaseAlt _ _ r <- as ]
+      -- Name resolution has replaced these.
+      ELamCase sp as -> alternatives sp as
+      ECase sp e as -> go e <> alternatives sp as
       -- The type checker has replaced these; this is for modules that it hasn't seen.
       EDo _ ss      -> go (desugarDo (\s x k -> ETuple s [x, k]) ss)
       ETuple _ es   -> concatMap go es
@@ -254,5 +252,9 @@ checkExpr env = go
       ENeg _ e      -> go e
       EOp _ _ l r   -> go l <> go r
       EOpSeq _ _    -> []
+    alternatives sp as =
+      let live = [ [p] | CaseAlt _ p r <- as, total env r ]
+      in checkMatch env sp "case expression" 1 live (length live /= length as)
+           <> concat [ checkRhs env r | CaseAlt _ _ r <- as ]
     ofBind (ExhaustiveError sp msg) = ExhaustiveError sp $
       msg <> "\n  (give the result a name, and use 'case' to tell its forms apart)"

@@ -106,6 +106,7 @@ expression env = go
         inner <- withDecls ds env
         map (ELet s) (each (declaration inner) ds) <*> expression inner b
       EIf s c t f -> map (EIf s) (go c) <*> go t <*> go f
+      ELamCase s alts -> map (ELamCase s) (each alternative alts)
       ECase s x alts -> map (ECase s) (go x) <*> each alternative alts
       EDo s ss -> map (EDo s) (statements env [] ss)
       ETuple s es -> map (ETuple s) (each go es)

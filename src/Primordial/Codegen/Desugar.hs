@@ -229,6 +229,7 @@ expr env = \case
   ENeg _ e       -> (\x -> CPrim PNeg [x]) <$> expr env e
   EOp _ n l r    -> app env (opHead n) [l, r]
   ERecord{}      -> failWith "unresolved record"
+  ELamCase{}     -> failWith "unresolved \\case"
   EField{}       -> failWith "unresolved access to a field"
   EUpdate{}      -> failWith "unresolved record update"
   EDo{}          -> failWith "unresolved do block"

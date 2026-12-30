@@ -22,6 +22,7 @@ partsOf part = case part of
     ELam _ _ b -> [PartExpr b]
     ELet _ ds b -> map PartDecl ds ++ [PartExpr b]
     EIf _ c t f -> [PartExpr c, PartExpr t, PartExpr f]
+    ELamCase _ alts -> concatMap (\(CaseAlt _ _ r) -> inRhs r) alts
     ECase _ x alts -> PartExpr x :: concatMap (\(CaseAlt _ _ r) -> inRhs r) alts
     EDo _ stmts -> concatMap inStmt stmts
     ETuple _ es -> map PartExpr es

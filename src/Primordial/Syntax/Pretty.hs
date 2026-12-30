@@ -162,6 +162,7 @@ prettyExprAt lvl = \case
   EUpdate _ e fs _ -> operand e <+> prettyFields (map (fieldDoc prettyExpr) fs)
   ELam _ ps b  -> wrapIf (lvl > 0) $
     "\\" <> hsep (map (prettyPatAt 2) ps) <+> "->" <+> prettyExpr b
+  ELamCase _ as -> wrapIf (lvl > 0) . align $ "\\case" <> alternatives as
   ELet _ ds b  -> wrapIf (lvl > 0) . align $ vsep
     [ "let" <+> align (vsep (map prettyDecl ds))
     , "in" <+> prettyExpr b
@@ -169,7 +170,7 @@ prettyExprAt lvl = \case
   EIf _ c t e  -> wrapIf (lvl > 0) $
     "if" <+> prettyExpr c <+> "then" <+> prettyExpr t <+> "else" <+> prettyExpr e
   ECase _ e as -> wrapIf (lvl > 0) . align $
-    "case" <+> prettyExpr e <+> "of" <> nest 2 (mconcat (map ((hardline <>) . prettyAlt) as))
+    "case" <+> prettyExpr e <+> "of" <> alternatives as
   EDo _ ss     -> wrapIf (lvl > 0) . align $
     "do" <> nest 2 (mconcat (map ((hardline <>) . prettyStmt) ss))
   ETuple _ es  -> parens (hsep (punctuate comma (map prettyExpr es)))
@@ -189,6 +190,7 @@ prettyExprAt lvl = \case
       -- Its 'in' would be a statement of its own.
       SExpr _ e@ELet{} -> prettyExprAt 1 e
       SExpr _ e   -> prettyExpr e
+    alternatives as = nest 2 (mconcat (map ((hardline <>) . prettyAlt) as))
     prettyAlt (CaseAlt _ p r) = prettyPat p <> prettyRhs "->" r
     opItem = \case
       OpOperand e    -> prettyExprAt 1 e

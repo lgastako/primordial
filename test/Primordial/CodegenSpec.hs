@@ -53,6 +53,27 @@ spec_codegen = describe "generated code, run under Node" $ do
         , "twice f x = f (f x)"
         , "main : Int"
         , "main = let k = 10 in twice (add k) 1" ] `evalsTo` "21"
+    it "takes an argument apart with a lambda case" $
+      T.unlines
+        [ "sums : [Maybe Int] -> Int -> Int"
+        , "sums = \\case"
+        , "  [] -> \\n -> n"
+        , "  Just x :: rest | x > 10 -> sums rest"
+        , "                 | otherwise -> \\case"
+        , "    0 -> x + sums rest 0"
+        , "    n -> sums rest (n + x)"
+        , "  Nothing :: rest -> sums rest"
+        , "main : (Int, Int, Maybe Int)"
+        , "main = (sums [Just 1, Nothing, Just 20, Just 3] 0, sums [Just 1] 5, Just 4 >>= \\case"
+        , "  4 -> Just 2"
+        , "  _ -> Nothing)" ] `evalsTo` "[0,4,6,[1,2]]"
+    it "hides nothing with the argument of a lambda case" $
+      T.unlines
+        [ "main : (Int, Int)"
+        , "main = let f x = \\case"
+        , "             1 -> x"
+        , "             n -> x * 10 + n"
+        , "       in (f 7 1, f 7 2)" ] `evalsTo` "[0,7,72]"
     it "handles mutually recursive local functions" $
       T.unlines
         [ "main : Int"

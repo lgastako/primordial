@@ -227,6 +227,15 @@ spec_parser = do
     it "parses one-line let and case" $
       exprAs "let x = 1 in case x of A -> 2" `shouldBe`
         Right "let x = 1\nin case x of\n     A -> 2"
+    it "takes the alternatives of a lambda case like those of a case" $ do
+      exprAs "\\case A -> 2" `shouldBe` Right "\\case\n  A -> 2"
+      moduleAs "f = g (\\case\n  A x | x -> 1\n      | y -> 2\n  _ -> 3) z\n" `shouldBe`
+        Right "f = g (\\case\n         A x\n           | x -> 1\n           | y -> 2\n         _ -> 3) z\n"
+      exprAs "m >>= \\case\n  A -> \\case\n    B -> 1\n  C -> 2" `shouldBe`
+        Right "(m >>= (\\case\n          A -> \\case\n                 B -> 1\n          C -> 2))"
+    it "has no lambda case with arguments of its own, an 'of', or less indented alternatives" $
+      for_ ["f = \\x case\n  A -> 1\n", "f = \\case of\n  A -> 1\n", "f = \\case x of\n  A -> 1\n", "f = \\case\nA -> 1\n"] $ \src ->
+        moduleAs src `shouldSatisfy` isLeft'
     it "continues an item on more-indented lines" $
       moduleAs "f = g\n  x\n    y\n\ng = 1\n" `shouldBe` Right "f = g x y\n\ng = 1\n"
     it "ends a block when a line is indented less than its items" $

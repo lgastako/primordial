@@ -477,6 +477,8 @@ expression here vars = go
       ELet s ds b -> let inner = bind (declBinders ds) vars
         in map (ELet s) (each (local here inner) ds) <*> expression here inner b
       EIf s c t f -> map (EIf s) (go c) <*> go t <*> go f
+      -- Nobody can write the name of the argument, so it hides nothing.
+      ELamCase s alts -> let x = Name "the argument" in map (\as -> ELam s [PVar s x] (ECase s (EVar s x) as)) (each alternative alts)
       ECase s x alts -> map (ECase s) (go x) <*> each alternative alts
       EDo s ss -> map (EDo s) (statements here noErrors vars [] ss)
       ETuple s es -> map (ETuple s) (each go es)

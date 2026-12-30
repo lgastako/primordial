@@ -223,6 +223,8 @@ data Expr
   | EUpdate Span Expr [Field Expr] [Name]
     -- ^ @m { text = "hi" }@, likewise with the constructors that have all the fields
   | ELam Span [Pat] Expr
+  | ELamCase Span [CaseAlt]
+    -- ^ @\\case { ... }@; name resolution makes a function with a 'ECase' of it
   | ELet Span [Decl] Expr
   | EIf Span Expr Expr Expr
   | ECase Span Expr [CaseAlt]
@@ -346,6 +348,7 @@ exprSpan = \case
   EField s _ _ _ -> s
   EUpdate s _ _ _ -> s
   ELam s _ _   -> s
+  ELamCase s _ -> s
   ELet s _ _   -> s
   EIf s _ _ _  -> s
   ECase s _ _  -> s
@@ -418,7 +421,8 @@ exprParts d f = \case
   ELam s ps b      -> ELam s ps <$> f b
   ELet s ds b      -> ELet s <$> traverse d ds <*> f b
   EIf s c t e      -> EIf s <$> f c <*> f t <*> f e
-  ECase s e as     -> ECase s <$> f e <*> traverse (\(CaseAlt s' p r) -> CaseAlt s' p <$> rhsParts d f r) as
+  ELamCase s as    -> ELamCase s <$> traverse alt as
+  ECase s e as     -> ECase s <$> f e <*> traverse alt as
   EDo s ss         -> EDo s <$> traverse (stmtParts d f) ss
   ETuple s es      -> ETuple s <$> traverse f es
   EList s es       -> EList s <$> traverse f es
@@ -426,6 +430,8 @@ exprParts d f = \case
   ENeg s e         -> ENeg s <$> f e
   EOp s n l r      -> EOp s n <$> f l <*> f r
   EOpSeq s is      -> EOpSeq s <$> traverse (traverse f) is
+  where
+    alt (CaseAlt s p r) = CaseAlt s p <$> rhsParts d f r
 
 stmtParts :: Applicative f => (Decl -> f Decl) -> (Expr -> f Expr) -> Stmt -> f Stmt
 stmtParts d f = \case

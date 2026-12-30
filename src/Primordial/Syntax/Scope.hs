@@ -266,6 +266,7 @@ checkExpr scope = go
         let scope' = bindValues (map snd (declBinders ds)) scope
         in checkDecls scope' ds <> checkExpr scope' b
       EIf _ c t e    -> go c <> go t <> go e
+      ELamCase _ as  -> concatMap alternative as
       ECase _ e as   -> go e <> concatMap alternative as
       EDo _ ss       -> statements scope ss
       ETuple _ es    -> concatMap go es

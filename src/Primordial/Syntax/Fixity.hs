@@ -115,6 +115,7 @@ resolveExpr env = go
         env' <- withDecls ds env
         ELet s <$> traverse (resolveDecl env') ds <*> resolveExpr env' body
       EIf s c t e     -> EIf s <$> go c <*> go t <*> go e
+      ELamCase s alts -> ELamCase s <$> traverse resolveAlt alts
       ECase s e alts  -> ECase s <$> go e <*> traverse resolveAlt alts
       EDo s ss        -> EDo s <$> statements env ss
       ETuple s es     -> ETuple s <$> traverse go es

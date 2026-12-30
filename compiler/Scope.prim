@@ -212,7 +212,8 @@ expression scope = go
       ELam _ ps b -> patterns scope ps <> expression (withPatterns ps scope) b
       ELet _ ds b -> let inner = withValues (declBinders ds) scope in declarations inner ds <> expression inner b
       EIf _ c t f -> go c <> go t <> go f
-      ECase _ x alts -> go x <> errorsOf (\(CaseAlt _ p r) -> patterns scope [p] <> rhs (withPatterns [p] scope) r) alts
+      ELamCase _ alts -> errorsOf alternative alts
+      ECase _ x alts -> go x <> errorsOf alternative alts
       EDo _ ss -> statements noErrors scope ss
       ETuple _ es -> errorsOf go es
       EList _ es -> errorsOf go es
@@ -223,6 +224,7 @@ expression scope = go
       EOp s n l r -> (if isConName n then constructor scope s n else variable s n) <> go l <> go r
       -- There are none after fixities have been taken into account.
       EOpSeq _ _ -> noErrors
+    alternative (CaseAlt _ p r) = patterns scope [p] <> rhs (withPatterns [p] scope) r
     variable s n = oneIf (missing n (Set.member n scope.values)) s
       ((if isOperatorName n then "operator" else "variable") <> " not in scope: '" <> unName n <> "'")
 

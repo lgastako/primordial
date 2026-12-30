@@ -56,6 +56,13 @@ fromList xs = case xs of
   [] -> Nil
   y :: ys -> Cons y (fromList ys)
 
+-- A function that takes its argument apart straight away.
+signs : List Int -> List String
+signs = map (\case
+  0 -> "none"
+  n | n < 0 -> "minus"
+    | otherwise -> "plus")
+
 classify : Int -> String
 classify n
   | n < 0 = "negative"

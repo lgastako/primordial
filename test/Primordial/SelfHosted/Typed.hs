@@ -280,6 +280,10 @@ corners =
   , ["g = (same).one", "h = \\p -> (p.two, (fromOpt p None) { one = 'c' })"], ["g (Point { one = x }) = x", "h (Pair x _) = x"], ["g x = x x", "h = h 1", "k y = [y, [y]]"]
   , ["g : (a -> Int) -> Int", "g f = f 1"], ["g : a -> b -> a", "g x y = y"], ["g x = (\\y -> (y : a)) x"], ["g : Io r a -> Io {Con} a", "g m = m", "h : Io {Con | r} a -> Io {Db | r} a", "h m = m"]
   , ["g m = chain (say 1) (\\_ -> chain m (\\_ -> query \"\"))", "h : Io {Con} ()", "h = g (say 2)"], ["g f = chain (f 1) (\\x -> chain (f x) (\\y -> f (x + y)))"]
+  , ["g = \\case", "  Some y | y == 1 -> 1", "  None -> 2", "h = \\case", "  Point { one = x } -> x", "k y = \\case", "  1 -> y", "  x -> x + 1", "l = \\case", "  1 -> \\case", "    'c' -> 1", "    _ -> 2", "  _ -> \\_ -> 3"]
+  , ["g x = \\case", "  'c' -> x", "  _ -> x + 1", "h x y z = \\case", "  Some _ -> (x, y, z)", "  None -> (x + 1, not y, [z, 1])"]
+  , ["g = \\case", "  1 -> 2", "  'c' -> 3", "h x = \\case", "  Pair y _ -> x y", "l = 1 (\\case", "  _ -> 1)"]
+  , ["g m = chain m (\\case", "  1 -> say 1", "  _ -> query \"\")", "h : Io {Con, Db} ()", "h = chain (query \"\") (\\case", "  [] -> say 1", "  _ -> Ret ())"]
   , ["even n = if n == 0 then True else odd (n - 1)", "odd n = if n == 0 then False else even (n - 1)", "g = (even 1, odd 'c')"]
   , ["g : Int -> a", "g n = h n", "h n = g (n + 1)", "k = h"], ["g x y | x = 1", "      | y = \"\"", "      | otherwise = 2"]
   -- What depends on what
@@ -491,8 +495,13 @@ expr n known t
         let (args, r) = splitAt' k t
         (ps, vars) <- patterns args
         e <- expr (n - 1) (vars <> known) r
-        pure ("(\\" <> T.unwords ps <> " -> " <> e <> ")")
+        frequency
+          [ (2, pure ("(\\" <> T.unwords ps <> " -> " <> e <> ")"))
+          , (1, lambdaCase) ]
       _ -> simple
+    lambdaCase = case t of
+      u :-> r -> (\as -> "(\\case \1" <> as <> "\3)") <$> alternatives u r
+      _       -> simple
     letIn = do
       u  <- genTy [] 1
       x  <- elements ["v", "l"]
@@ -503,9 +512,11 @@ expr n known t
     conditional = (\c a b -> "(if " <> c <> " then " <> a <> " else " <> b <> ")") <$> sub bool <*> sub t <*> sub t
     caseOf = do
       u  <- genTy [] 2
-      k  <- choose (1, 2)
-      as <- vectorOf k (patterns [u] >>= \(ps, vars) -> (\a -> T.concat ps <> " -> " <> a) <$> expr (n - 1) (vars <> known) t)
-      (\x -> "(case " <> x <> " of \1" <> T.intercalate "\2" as <> "\3)") <$> sub u
+      as <- alternatives u t
+      (\x -> "(case " <> x <> " of \1" <> as <> "\3)") <$> sub u
+    alternatives u r = do
+      k <- choose (1, 2)
+      T.intercalate "\2" <$> vectorOf k (patterns [u] >>= \(ps, vars) -> (\a -> T.concat ps <> " -> " <> a) <$> expr (n - 1) (vars <> known) r)
     projection = elements [True, False] >>= \isFirst -> do
       u <- genTy [] 1
       let pair  = Con "Pair" (if isFirst then [t, u] else [u, t])
@@ -551,7 +562,7 @@ newConstructors =
   ( [ (before <> f, after <> f)
     | f <- canLogin : map T.unlines
         [ ["f : S -> Int -> Int", "f Active 1 = 1", "f other _ = 2"], ["f a b = case (a, b) of", "  (Active, Active) -> 1", "  (Gone, _) -> 2", "  _ -> 3"]
-        , ["f m = case m of", "  None -> 0", "  Some Active -> 1", "  Some _ -> 2"], ["f xs = case xs of", "  Active :: _ -> 1", "  _ -> 2"], ["f xs = case xs of", "  [_, Active] -> 1", "  [Gone] -> 3", "  _ -> 2"]
+        , ["f m = case m of", "  None -> 0", "  Some Active -> 1", "  Some _ -> 2"], ["f xs = case xs of", "  Active :: _ -> 1", "  _ -> 2"], ["f = \\case", "  Active -> 1", "  _ -> 2"], ["f xs = case xs of", "  [_, Active] -> 1", "  [Gone] -> 3", "  _ -> 2"]
         , ["f p = case p of", "  (1, Active) -> 1", "  (1, _) -> 2", "  _ -> 3"], ["f p = case p of", "  (1, Active) -> 1", "  (2, Gone) -> 1", "  (_, Gone) -> 2", "  _ -> 3"]
         , ["f x = g x", "  where", "    g Active = 1", "    g _ = 2"], ["f m = [\\s -> case s of", "    Active | True -> 1", "    x@y -> 2]"], ["class C a where", "  c : a -> S -> Int", "  c _ Gone = 1", "  c _ _ = 2"]
         , ["class C a where", "  c : a -> Int", "instance C S where", "  c Active = 1", "  c _ = 2", "instance C Int where", "  c _ = 2", "instance C [a] where", "  c _ = case Active of", "    Gone -> 1", "    _ -> 2"]

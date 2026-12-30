@@ -859,11 +859,18 @@ prefixed annotation = do
   case next of
     Just (Symbol "\\") -> spanning (do
       skip
-      p <- atomicPattern
-      ps <- many beginsPattern atomicPattern
-      symbol "->"
-      e <- exprWith annotation
-      pure (\s -> ELam s (p :: ps) e))
+      after <- peek
+      case after of
+        Just (Keyword "case") -> do
+          skip
+          as <- block beginsPattern alternative
+          pure (\s -> ELamCase s as)
+        _ -> do
+          p <- atomicPattern
+          ps <- many beginsPattern atomicPattern
+          symbol "->"
+          e <- exprWith annotation
+          pure (\s -> ELam s (p :: ps) e))
     Just (Keyword "let") -> spanning (do
       skip
       ds <- decls
