@@ -635,7 +635,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 ## The compiler in the language itself (`compiler/`)
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
-resolution (5090432), the scope check (bc40e00) and the type checker (f1591b9). What is missing is code generation. Nothing uses them yet but their tests.
+resolution (5090432), the scope check (bc40e00), the type checker (f1591b9) and code generation (1a1e6aa). It is a complete compiler, which compiles itself
+to the module that v0 makes of it. Nothing uses it yet but its tests: that needs a way to get bytes to the host.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -681,13 +682,24 @@ resolution (5090432), the scope check (bc40e00) and the type checker (f1591b9). 
   something walks it.
 - **`Exhaustive.prim`** and **`NewConstructors.prim`** go through the program with an explicit list of what is left (`Parts.prim`), because a long `do` is a
   deep nesting by then. `Exhaustive` only takes elaborated modules.
-- **`Check.prim`** is `checkProgramWith` of v0: from a text to a checked program, or the errors of the first pass that finds any (`Wrong`). They aren't
-  rendered yet, and the types of `main` and `resume` aren't checked; both belong to what comes next.
+- **`Check.prim`** is `checkProgramWith` of v0: from a text to a checked program, or the errors of the first pass that finds any (`Wrong`).
   - A small program takes some 0.12 s in Node, almost all of it for the prelude, the chat bot 0.27 s and the compiler itself (240 KB) 2.7 s.
   - `SelfHosted/TypecheckSpec` compares types, errors and elaborated modules: of whole programs with the prelude, and of many more with a small prelude of their own (`classes` in `Typed`).
     The numbers in the names of dictionary parameters can differ from v0's, so it numbers them again.
   - `test/Primordial/SelfHosted/Typed.hs` makes expressions for given types, and then exchanges a name or a literal for another. What random programs
     hardly ever have in them is in its `corners`: add to those when a deliberate mistake in the port isn't noticed.
+- **`Steps.prim`** is the monad for what comes after that: a state, and functions that say what comes next instead of returning, so nesting only
+  needs memory. The one in `Unify` overflows 1 MB at some 2,000 functions inside each other. Results and states are evaluated.
+- **`Core.prim`** and **`Desugar.prim`** are ports of the modules of the same names in `Primordial.Codegen`.
+- **`Strictness.prim`** also writes into Core what the next pass needs (`mark`): the free variables of each part, and what is certain to be evaluated. v0
+  finds that out again at each nested function, which takes quadratic time in a long `do`.
+- **`Generate.prim`** is v0's `Codegen.Wasm`, without the runtime library, which is in **`Runtime.prim`**. So the library, the types and `hostBoundary` are there
+  twice. `Encode.prim` has no tree of instructions: each is made as its bytes, in a rope.
+- **`Files.prim`** and **`Compile.prim`**: `compileProgram : Base -> Files -> Maybe Old -> String -> Result String Bytes`, with errors as v0 renders them, except
+  for the messages of the parser. For the types of `main` and `resume`, `hasType` infers only a small definition that uses them, not the whole program again.
+- The modules have to be the same as v0's, **byte for byte**. `SelfHosted/CodegenSpec` compares them, and before them Core and the signatures of all functions, to
+  show in which pass a difference comes up. `SelfHosted/CompileSpec` compares errors, and has the compiler compile itself.
+  - Generating code takes some 0.13 s in Node for a small program, almost all of it for the prelude, 0.2 s for the chat bot and 1 s for the compiler itself (a module of 667 KB).
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 

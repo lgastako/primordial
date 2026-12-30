@@ -1,0 +1,88 @@
+-- The whole compiler: from the text of a program to a module, or the errors as text, as Primordial.Compile in the Haskell compiler.
+module Compile (prepare, compileModule, compileProgram, renderProblem, renderWrong) where
+
+import Bytes (Bytes)
+import Check (Checked(..), Wrong(..), check)
+import Desugar (desugar, globalName)
+import Errors (ScopeError(..))
+import Exhaustive (ExhaustiveError(..))
+import Files (Files, oneFile, rootFile, showPlace, renderError)
+import Fixity (FixityError(..))
+import Generate (generate)
+import Load
+import Map
+import NewConstructors (Old)
+import Parser (ParseError(..))
+import Syntax (Span(..), Name(..), Type(..), noSpan, preludeModule)
+import Typecheck (hasType)
+import Types (renderScheme)
+import Unify (TypeError(..))
+
+-- What comes with the compiler, given the source of the prelude, and the names and sources of the libraries, those first that others import.
+prepare : String -> [(String, String)] -> Result String Load.Base
+prepare source sources = mapErr (renderProblem (oneFile "")) (Load.prepare source sources)
+
+-- A module of definitions, whatever the type of its main. Also given are the files that the text is made of, and the version of the program that
+-- this one was made from, if there is one.
+compileModule : Load.Base -> Files -> Maybe Old -> String -> Result String Bytes
+compileModule base files old text = mapErr (renderWrong files) (check base old text) >>= generated
+
+-- A program for the host to run. Its main, and its resume if it has one, must have the types that the host relies on.
+compileProgram : Load.Base -> Files -> Maybe Old -> String -> Result String Bytes
+compileProgram base files old text = do
+  c <- mapErr (renderWrong files) (check base old text)
+  case typeOf c "main" of
+    Nothing -> Err (rootFile files <> ": a program needs a definition of 'main : Resolver -> Eff r ()'")
+    Just _ -> Ok ()
+  entry c "main" "Resolver -> Eff r ()" (resolver --> effect)
+  entry c "resume" "Resolver -> Wire -> Eff r ()" (resolver --> ofPrelude "Wire" --> effect)
+  generated c
+  where
+    typeOf c name = Map.lookup (Global c.program name) c.types
+    entry c name written t = case typeOf c name of
+      Just found | not (hasType c.source found t) -> Err (rootFile files <> ": '" <> name <> "' must have the type " <> written
+        <> ", but it is " <> renderScheme found)
+      _ -> Ok ()
+    resolver = ofPrelude "Resolver"
+    effect = TApp noSpan (TApp noSpan (ofPrelude "Eff") (TVar noSpan (Name "r"))) (TTuple noSpan [])
+    ofPrelude name = TCon noSpan (Global preludeModule name)
+
+infixr 0 -->
+
+(-->) : Type -> Type -> Type
+a --> b = TFun noSpan a b
+
+generated : Checked -> Result String Bytes
+generated c = desugar c.elaborated >>= \definitions ->
+  generate (map (\name -> (name, globalName (Global c.program name))) ["main", "resume"]) definitions
+
+-- Errors
+
+-- What comes with the compiler has files of its own.
+filesOf : Files -> Maybe String -> Files
+filesOf files m = case m of
+  Nothing -> files
+  Just name -> oneFile (name <> ".prim")
+
+renderWrong : Files -> Wrong -> String
+renderWrong files wrong = case wrong of
+  NotLoaded problem -> renderProblem files problem
+  NotInScope es -> scopeErrors files es
+  NotTyped m es -> concatStrings (map (\(TypeError s message) -> renderError (filesOf files m) s (indented message)) es)
+  NotExhaustive m es -> exhaustiveErrors (filesOf files m) es
+  NotNamed es -> exhaustiveErrors files es
+  where
+    exhaustiveErrors fs es = concatStrings (map (\(ExhaustiveError s message) -> renderError fs s message) es)
+    -- All lines of a message, not only the first.
+    indented message = intercalate "\n  " (map pack (splitOn '\n' (unpack message)))
+
+renderProblem : Files -> Load.Problem -> String
+renderProblem files problem = case problem of
+  Load.NotParsed m (ParseError place message) -> renderError (filesOf files m) (Span place place) message
+  Load.NotArranged m (FixityError s message) -> renderError (filesOf files m) s message
+  Load.NotRight name es -> scopeErrors (filesOf files (Just name)) es
+
+scopeErrors : Files -> [ScopeError] -> String
+scopeErrors files es = concatStrings (map (\e -> case e of
+  ScopeError s message -> renderError files s message
+  Repeated s message first -> renderError files s (message <> " (first at " <> showPlace files first <> ")")) es)

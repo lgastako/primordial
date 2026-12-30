@@ -1,6 +1,6 @@
 -- The types of all definitions of a program, or what is wrong with them, as in the Haskell compiler
 -- (Primordial.Typecheck). The names have to be resolved and the scope checked.
-module Typecheck (typeCheck, typeCheckModule) where
+module Typecheck (typeCheck, typeCheckModule, hasType) where
 
 import Classes (withClasses, withInstances, checkDefaults, checkInstance)
 import Deriving (tidySpan)
@@ -9,7 +9,8 @@ import Helpers (each, each_, distinct)
 import Infer (builtinEnv, extendDecls, inferBlock, extendValues, recording, settle)
 import List (sortOn)
 import Map (Map)
-import Syntax (Span(..), Name, Module(..))
+import Syntax
+  ( Span(..), noSpan, Name(..), Module(..), Decl(..), Clause(..), Rhs(..), Body(..), Type(..), Pat(..), Expr(..) )
 import Types (Scheme(..))
 import Unify (TypeError(..), Env(..), ClassInfo(..), Infer, runInfer, asks, local, zonk)
 
@@ -29,10 +30,7 @@ typeCheckModule m = case runInfer (inferModule m) of
 
 inferModule : Module -> Infer (Map Name Scheme)
 inferModule (Module _ _ ds) = do
-  env0 <- builtinEnv
-  env1 <- extendDecls env0 ds
-  env2 <- local (\_ -> env1) (withClasses ds)
-  (env3, instances) <- local (\_ -> env2) (withInstances ds)
+  (env3, instances) <- declared ds
   local (\_ -> env3) (do
     types <- inferBlock ds
     local (extendValues types) (do
@@ -45,3 +43,35 @@ inferModule (Module _ _ ds) = do
   where
     methodTypes : Env -> Map Name Scheme
     methodTypes env = Map.fromList (concatMap (\info -> info.methods) (Map.elems env.classes))
+
+-- What is in scope because of the declarations of a module, and its instances.
+declared ds = do
+  env0 <- builtinEnv
+  env1 <- extendDecls env0 ds
+  env2 <- local (\_ -> env1) (withClasses ds)
+  local (\_ -> env2) (withInstances ds)
+
+-- Whether a definition of a checked module, whose type is given, can be used at another type, for some choice of the variables in that.
+-- This infers a definition that does so:
+--
+--   probe = let accept : t -> ()
+--               accept _ = ()
+--           in accept value
+hasType : Module -> Scheme -> Type -> Bool
+hasType (Module _ _ ds) scheme t = case runInfer probed of
+  (Ok _, [], _) -> True
+  _ -> False
+  where
+    value = Global "(probe)" "value"
+    accept = Name "accept"
+    unguarded e = Rhs noSpan (Unguarded e) []
+    probe = DFun noSpan (Global "(probe)" "probe") [Clause noSpan [] (unguarded (ELet noSpan
+      [ DSig noSpan [accept] (TFun noSpan t (TTuple noSpan []))
+      , DFun noSpan accept [Clause noSpan [PWild noSpan] (unguarded (ETuple noSpan []))] ]
+      (EApp noSpan (EVar noSpan accept) (EVar noSpan value))))]
+    probed = do
+      (env, _) <- declared ds
+      local (\_ -> extendValues (Map.singleton value scheme) env) (do
+        _ <- inferBlock [probe]
+        _ <- recording (settle False)
+        pure ())

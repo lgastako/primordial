@@ -1,0 +1,35 @@
+-- Which file each line of a program comes from, for error messages, as in the Haskell compiler (Primordial.Syntax.Files).
+--
+-- A program of several files is compiled as one text. Positions are those in that text, and only showing one turns it into one in a file.
+module Files (Files, oneFile, filesFrom, rootFile, showPlace, renderError) where
+
+import Lexer (Place(..))
+import Map (Map)
+import Syntax (Span(..))
+
+-- The file that the text begins with, and the others by the lines that they begin on.
+data Files = Files String (Map Int String)
+
+oneFile : String -> Files
+oneFile file = Files file Map.empty
+
+filesFrom : String -> [(Int, String)] -> Files
+filesFrom file others = Files file (Map.fromList others)
+
+rootFile : Files -> String
+rootFile (Files file _) = file
+
+-- The file of a line, and its number there.
+locate : Files -> Int -> (String, Int)
+locate (Files file others) line = case Map.lookupLE line others of
+  Just (start, other) -> (other, line - start + 1)
+  Nothing -> (file, line)
+
+showPlace : Files -> Place -> String
+showPlace files (Place line column) = case locate files line of
+  (_, l) -> showInt l <> ":" <> showInt column
+
+-- One error, as other compilers show them.
+renderError : Files -> Span -> String -> String
+renderError files (Span start@(Place line _) _) message = case locate files line of
+  (file, _) -> file <> ":" <> showPlace files start <> ": error:\n  " <> message <> "\n"
