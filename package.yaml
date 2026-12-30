@@ -71,6 +71,7 @@ tests:
     dependencies:
     - primordial
     - QuickCheck
+    - base64-bytestring
     - hspec
     - tasty
     - tasty-discover

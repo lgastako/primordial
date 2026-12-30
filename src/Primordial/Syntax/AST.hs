@@ -140,7 +140,7 @@ handlersModule = "Handlers"
 
 -- | The modules that come with the compiler. A program can't have one of these names.
 compilerModules :: [Text]
-compilerModules = [ preludeModule, handlersModule, "List", "Map", "Set" ]
+compilerModules = [ preludeModule, "Bytes", handlersModule, "List", "Map", "Set" ]
 
 -- | Constructors start with an upper-case letter; constructor operators start
 -- with @:@ (like the list constructor @::@).

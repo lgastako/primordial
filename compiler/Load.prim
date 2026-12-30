@@ -48,7 +48,7 @@ library exported everything before (name, source) = Library name flat loaded :: 
     loaded = do
       m <- flat
       others <- each (\(Library n _ l) -> map (\p -> (n, p.exports)) l) (filter (\(Library n _ _) -> elem n (imports m)) before)
-      (found, _) <- provide name (Resolve.imported (if name == "Handlers" then everything else exported) (Map.fromList others)) m
+      (found, _) <- provide name (Resolve.imported (if elem name ["Bytes", "Handlers"] then everything else exported) (Map.fromList others)) m
       pure found
 
 imports : Module -> [String]

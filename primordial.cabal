@@ -109,6 +109,7 @@ test-suite primordial-test
   main-is: Driver.hs
   other-modules:
       Primordial.BrowserSpec
+      Primordial.BytesSpec
       Primordial.ChatChangeSpec
       Primordial.ClassesSpec
       Primordial.Codegen.StrictnessSpec
@@ -152,6 +153,7 @@ test-suite primordial-test
   build-depends:
       QuickCheck
     , base >=4.7 && <5
+    , base64-bytestring
     , bytestring
     , containers
     , directory

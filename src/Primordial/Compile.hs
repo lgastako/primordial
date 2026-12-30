@@ -100,7 +100,8 @@ preludeSource = provided $(embedFile "prelude/Prelude.prim")
 -- They can import those before them. ('compilerModules' has the same names.)
 libraries :: [(Text, Access, Text)]
 libraries =
-  [ (handlersModule, Everything, provided $(embedFile "prelude/Handlers.prim"))
+  [ ("Bytes", Everything, provided $(embedFile "prelude/Bytes.prim"))
+  , (handlersModule, Everything, provided $(embedFile "prelude/Handlers.prim"))
   , ("List", Exported, provided $(embedFile "prelude/List.prim"))
   , ("Map", Exported, provided $(embedFile "prelude/Map.prim"))
   , ("Set", Exported, provided $(embedFile "prelude/Set.prim"))

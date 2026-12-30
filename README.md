@@ -75,7 +75,7 @@ don't trust.
 
 `Map` and `Set` come with the compiler as well: `import Map (Map)` gives the type `Map k v`, and
 `Map.insert`, `Map.lookup` and so on, for keys of any type with an instance of `Ord`.
-`List` has `sort` and `sortOn`.
+`List` has `sort` and `sortOn`, and `Bytes` is for data that isn't text.
 
 A module `Shapes` is the file `Shapes.prim` next to the program. Because `Shapes.area` is a name,
 composing a constructor with a function needs spaces: `Just . f`.

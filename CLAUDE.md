@@ -560,12 +560,12 @@ files, and `examples/chat.prim` is the chat bot.
     `showLine`.
   - Headers have to start at the left margin, with the rest of the header indented. The approval screen
     and `merge` in the chat bot find modules by that, without parsing.
-- **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Handlers`, `List` (`sort`, `sortOn`), `Map` and `Set`.
+- **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Bytes`, `Handlers`, `List` (`sort`, `sortOn`), `Map` and `Set`.
   They are embedded and never part of the program's text. A library is only compiled with programs that
   need it. A module of a program can't have one of these names, and a file with the name is an error where the
   module is imported, because it would silently not be used. So a new library can break programs that have a module
   of that name.
-  - A library is an ordinary module that sees only what the prelude exports. `Handlers` alone can use what is private there.
+  - A library is an ordinary module that sees only what the prelude exports. `Handlers` and `Bytes` alone can use what is private there.
   - To add one, list it in `compilerModules` (`AST`) and in `libraries` (`Compile`), after those that it imports, and
     mention it in the chat bot's `guide`.
 - **The program is the first module of the text**, whatever it is called. Its `main` and `resume` count.
@@ -826,6 +826,11 @@ that `map` is the prelude's and that sets and maps meet in `Set` (`keysOf`, `toM
 - **Values are evaluated when they are put in**, so counting doesn't build chains, but no value can depend on the map it is in.
 - Only `bin` may make a node, because it evaluates everything in it. `==` and `show` go by the contents, not the shape.
 - `MapSpec` compares random operations with `Data.Map` and checks the balance. A new function belongs in its `Step`.
+
+### Bytes (`prelude/Bytes.prim`)
+
+Data that isn't text. Strings are always UTF-8, and nothing may make one that isn't, so `Bytes` is abstract, although it is an array of bytes
+inside, as a string is. Programs can't send any to the host yet, except as text (`toBase64`).
 
 ## Code generation (`Primordial.Codegen.*`, `Primordial.Wasm.Encode`)
 

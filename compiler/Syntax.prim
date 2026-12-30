@@ -59,7 +59,7 @@ preludeModule = "Prelude"
 
 -- Those that come with the compiler. A program can't have a module with one of these names.
 compilerModules : [String]
-compilerModules = [preludeModule, "Handlers", "List", "Map", "Set"]
+compilerModules = [preludeModule, "Bytes", "Handlers", "List", "Map", "Set"]
 
 -- The module that a top-level name is defined in.
 moduleOf : Name -> String
