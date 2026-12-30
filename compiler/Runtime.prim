@@ -1,0 +1,304 @@
+-- The functions that every module has, written in WebAssembly, and the numbers of its types, functions and globals, as in the Haskell
+-- compiler (Primordial.Codegen.Wasm).
+module Runtime
+  ( arrayType, conType, intType, bytesType, functionCodeType, functionType, thunkCodeType, thunkType, getterType, initType
+  , applyFunction, compareFunction, fromListFunction, appendFunction, sliceFunction, divideFunction, moduloFunction, forceFunction, peekFunction
+  , errorGlobal, hostBoundary, library, libraryTypes, libraryTexts, libraryExports
+  , textFrom, boxInt, unboxInt, functionVars, thunkVars, wrap, extendU
+  , i32eqz, i32ne, i32ltS, i32leS, i32gtS, i32geS, i32and
+  , i64ne, i64add, i64sub, i64mul, i64and, i64or, i64shl, i64shrS
+  ) where
+
+import Prelude hiding (call)
+import Bytes
+import Encode
+  ( i32, i64, eqRef, ref, refNull, TypeDef(..), StorageType(..), FunctionBody, functionBody, Export(..), Code, codes
+  , unreachable, block, loop, ifThen, ifThenElse, br, brIf, return, call, returnCall, callRef, returnCallRef, localGet
+  , localSet, localTee, globalGet, globalSet, i32Const, i64Const, op, refNullEq, refNullOf, refIsNull, refTest, refCast
+  , structNew, structGet, structSet, arrayNewDefault, arrayNewData, arrayGet, arrayGetU, arraySet, arrayLen, arrayCopy )
+
+-- Types. The values of programs, and the code of functions and thunks:
+
+arrayType, conType, intType, bytesType, functionCodeType, functionType, thunkCodeType, thunkType : Int
+arrayType = 0
+conType = 1
+intType = 2
+bytesType = 3
+functionCodeType = 4
+functionType = 5
+thunkCodeType = 6
+thunkType = 7
+
+-- The functions here: getterType gives a value, and initType nothing.
+valuesToValue, valuesToI32, valueToValue, threeToValue, i64sToI64, valueToI32, indexToValue, i32sToValue, setValue, valueToI64, i64ToValue, i32ToValue
+  , indexToI32, setI32, getterType, thunkToValue, initType : Int
+valuesToValue = 8
+valuesToI32 = 9
+valueToValue = 10
+threeToValue = 11
+i64sToI64 = 12
+valueToI32 = 13
+indexToValue = 14
+i32sToValue = 15
+setValue = 16
+valueToI64 = 17
+i64ToValue = 18
+i32ToValue = 19
+indexToI32 = 20
+setI32 = 21
+getterType = 22
+thunkToValue = 23
+initType = 24
+
+libraryTypes : [TypeDef]
+libraryTypes =
+  [ ArrayType (Value eqRef True)
+  , StructType [Value i32 False, Value (ref arrayType) False]
+  , StructType [Value i64 False]
+  , ArrayType (Packed True)
+  , FunctionType [ref arrayType, eqRef] [eqRef]
+  , StructType [Value (ref functionCodeType) False, Value (ref arrayType) False]
+  , FunctionType [ref arrayType] [eqRef]
+  , StructType [Value (refNull thunkCodeType) True, Value eqRef True]
+  , FunctionType [eqRef, eqRef] [eqRef]
+  , FunctionType [eqRef, eqRef] [i32]
+  , FunctionType [eqRef] [eqRef]
+  , FunctionType [eqRef, eqRef, eqRef] [eqRef]
+  , FunctionType [i64, i64] [i64]
+  , FunctionType [eqRef] [i32]
+  , FunctionType [eqRef, i32] [eqRef]
+  , FunctionType [i32, i32] [eqRef]
+  , FunctionType [eqRef, i32, eqRef] []
+  , FunctionType [eqRef] [i64]
+  , FunctionType [i64] [eqRef]
+  , FunctionType [i32] [eqRef]
+  , FunctionType [eqRef, i32] [i32]
+  , FunctionType [eqRef, i32, i32] []
+  , FunctionType [] [eqRef]
+  , FunctionType [ref thunkType] [eqRef]
+  , FunctionType [] [] ]
+
+-- Functions
+
+applyFunction, compareFunction, fromListFunction, appendFunction, sliceFunction, divideFunction, moduloFunction, forceFunction, runFunction
+  , hostApplyFunction, peekFunction : Int
+applyFunction = 0
+compareFunction = 1
+fromListFunction = 2
+appendFunction = 3
+sliceFunction = 4
+divideFunction = 5
+moduloFunction = 6
+forceFunction = 20
+runFunction = 21
+hostApplyFunction = 22
+peekFunction = 23
+
+libraryExports : [Export]
+libraryExports =
+  [ Export "apply" hostApplyFunction, Export "con_tag" 7, Export "con_field" 8, Export "con_len" 9, Export "con_new" 10, Export "con_set" 11
+  , Export "int_val" 12, Export "int_new" 13, Export "str_len" 14, Export "str_at" 15, Export "str_new" 16, Export "str_set" 17
+  , Export "kind" 18, Export "last_error" 19 ]
+
+-- The global with the message of the last error
+errorGlobal : Int
+errorGlobal = 0
+
+-- The number of the boundary with the host, which has to be that of the Haskell compiler: see hostBoundary there.
+hostBoundary : Int
+hostBoundary = 1
+
+-- The first two texts of every module.
+libraryTexts : [String]
+libraryTexts = ["a value depends on itself", "functions can't be compared"]
+
+-- Instructions
+
+i32eqz, i32eq, i32ne, i32ltS, i32ltU, i32gtS, i32gtU, i32leS, i32geS, i32add, i32sub, i32and : Code
+i32eqz = op 0x45
+i32eq = op 0x46
+i32ne = op 0x47
+i32ltS = op 0x48
+i32ltU = op 0x49
+i32gtS = op 0x4A
+i32gtU = op 0x4B
+i32leS = op 0x4C
+i32geS = op 0x4E
+i32add = op 0x6A
+i32sub = op 0x6B
+i32and = op 0x71
+
+i64ne, i64ltS, i64gtS, i64add, i64sub, i64mul, i64divS, i64remS, i64and, i64or, i64xor, i64shl, i64shrS : Code
+i64ne = op 0x52
+i64ltS = op 0x53
+i64gtS = op 0x55
+i64add = op 0x7C
+i64sub = op 0x7D
+i64mul = op 0x7E
+i64divS = op 0x7F
+i64remS = op 0x81
+i64and = op 0x83
+i64or = op 0x84
+i64xor = op 0x85
+i64shl = op 0x86
+i64shrS = op 0x87
+
+-- From i64 to i32 and back
+wrap, extendU : Code
+wrap = op 0xA7
+extendU = op 0xAD
+
+boxInt, unboxInt : Code
+boxInt = structNew intType
+unboxInt = refCast intType <> structGet intType 0
+
+-- The variables of a function or of a thunk that hasn't run
+functionVars, thunkVars : Code
+functionVars = refCast functionType <> structGet functionType 1
+thunkVars = refCast thunkType <> structGet thunkType 1 <> refCast arrayType
+
+-- The value of a text, given its number and how many bytes it has.
+textFrom : Int -> Int -> Code
+textFrom n size = i32Const 0 <> i32Const size <> arrayNewData bytesType n
+
+-- The library
+
+-- Whether the first is more than the second, minus whether it is less.
+sign : Code -> Code -> Code -> Code -> Code
+sign more less a b = codes [a, b, more, a, b, less, i32sub]
+
+-- Goes on until something in it leaves the block that is around it.
+repeatedly : [Code] -> Code
+repeatedly cs = block (loop (codes cs <> br 0))
+
+add1 : Int -> Code
+add1 l = localGet l <> i32Const 1 <> i32add
+
+-- Types and functions, whose numbers are their places.
+library : [(Int, FunctionBody)]
+library =
+  [ -- 0: apply a function to an argument
+    function valuesToValue [refNull functionType]
+      [ localGet 0, refCast functionType, localTee 2, structGet functionType 1, localGet 1
+      , localGet 2, structGet functionType 0, returnCallRef functionCodeType ]
+    -- 1: compare two values of the same type
+  , function valuesToI32
+      [ i32, i32, i32, i32, i64, i64, refNull conType, refNull conType, refNull arrayType, refNull arrayType, refNull bytesType, refNull bytesType ]
+      [ localGet 0, call forceFunction, localSet 0, localGet 1, call forceFunction, localSet 1
+      , localGet 0, refTest intType
+      , ifThen (codes [localGet 0, unboxInt, localSet 6, localGet 1, unboxInt, localSet 7, sign i64gtS i64ltS (localGet 6) (localGet 7), return])
+      , localGet 0, refTest bytesType
+      , ifThen (codes
+          [ localGet 0, refCast bytesType, localSet 12, localGet 1, refCast bytesType, localSet 13
+          , localGet 12, arrayLen, localGet 13, arrayLen, i32ltS
+          , ifThenElse i32 (localGet 12 <> arrayLen) (localGet 13 <> arrayLen)
+          , localSet 3, i32Const 0, localSet 2
+          , repeatedly
+              [ localGet 2, localGet 3, i32geS, brIf 1
+              , localGet 12, localGet 2, arrayGetU bytesType, localSet 4
+              , localGet 13, localGet 2, arrayGetU bytesType, localSet 5
+              , localGet 4, localGet 5, i32ne
+              , ifThen (sign i32gtU i32ltU (localGet 4) (localGet 5) <> return)
+              , add1 2, localSet 2 ]
+          , sign i32gtS i32ltS (localGet 12 <> arrayLen) (localGet 13 <> arrayLen), return ])
+      , localGet 0, refTest functionType
+      , ifThen (messageOf 1 <> globalSet errorGlobal <> unreachable)
+      , localGet 0, refCast conType, localSet 8, localGet 1, refCast conType, localSet 9
+      , localGet 8, structGet conType 0, localGet 9, structGet conType 0, i32ne
+      , ifThen (sign i32gtS i32ltS (localGet 8 <> structGet conType 0) (localGet 9 <> structGet conType 0) <> return)
+      , localGet 8, structGet conType 1, localSet 10, localGet 9, structGet conType 1, localSet 11
+      , localGet 10, arrayLen, localSet 3, i32Const 0, localSet 2
+      , repeatedly
+          [ localGet 2, localGet 3, i32geS, brIf 1
+            -- The last field is a tail call, so long lists are fine.
+          , add1 2, localGet 3, i32eq
+          , ifThen (fieldsAt2 <> returnCall compareFunction)
+          , fieldsAt2, call compareFunction, localSet 4
+          , localGet 4, ifThen (localGet 4 <> return)
+          , add1 2, localSet 2 ]
+      , i32Const 0 ]
+    -- 2: a string from a list of bytes, whose length is found first
+  , function valueToValue [i32, i32, eqRef, refNull bytesType]
+      [ i32Const 0, localSet 1, localGet 0, localSet 3
+      , repeatedly [localGet 3, call forceFunction, localTee 3, refCast conType, structGet conType 0, i32eqz, brIf 1, add1 1, localSet 1, fieldOf3 1, localSet 3]
+      , localGet 1, arrayNewDefault bytesType, localSet 4, i32Const 0, localSet 2, localGet 0, localSet 3
+      , repeatedly
+          [ localGet 3, call forceFunction, localTee 3, refCast conType, structGet conType 0, i32eqz, brIf 1
+          , localGet 4, localGet 2, fieldOf3 0, call forceFunction, unboxInt, wrap, arraySet bytesType
+          , add1 2, localSet 2, fieldOf3 1, localSet 3 ]
+      , localGet 4 ]
+    -- 3: append strings
+  , function valuesToValue [refNull bytesType, refNull bytesType, refNull bytesType, i32, i32]
+      [ localGet 0, refCast bytesType, localSet 2, localGet 1, refCast bytesType, localSet 3
+      , localGet 2, arrayLen, localSet 5, localGet 3, arrayLen, localSet 6
+      , localGet 5, localGet 6, i32add, arrayNewDefault bytesType, localSet 4
+      , localGet 4, i32Const 0, localGet 2, i32Const 0, localGet 5, arrayCopy bytesType bytesType
+      , localGet 4, localGet 5, localGet 3, i32Const 0, localGet 6, arrayCopy bytesType bytesType
+      , localGet 4 ]
+    -- 4: a part of a string, from some place on and with some length
+  , function threeToValue [i32, i32, refNull bytesType]
+      [ localGet 1, unboxInt, wrap, localSet 3, localGet 2, unboxInt, wrap, localSet 4
+      , localGet 4, arrayNewDefault bytesType, localSet 5
+      , localGet 5, i32Const 0, localGet 0, refCast bytesType, localGet 3, localGet 4, arrayCopy bytesType bytesType
+      , localGet 5 ]
+    -- 5 and 6: divide, and the rest, rounding down
+  , function i64sToI64 [i64, i64]
+      [ localGet 0, localGet 1, i64divS, localSet 2, localGet 0, localGet 1, i64remS, localSet 3
+      , localGet 2, otherSign 3, extendU, i64sub ]
+  , function i64sToI64 [i64]
+      [localGet 0, localGet 1, i64remS, localSet 2, localGet 2, otherSign 2, ifThenElse i64 (localGet 1) (i64Const 0), i64add]
+    -- 7 to 19 are for the host: con_tag, con_field, con_len, con_new, con_set
+  , function valueToI32 [] [forced, refCast conType, structGet conType 0]
+  , function indexToValue [] [forced, refCast conType, structGet conType 1, localGet 1, arrayGet arrayType, returnCall forceFunction]
+  , function valueToI32 [] [forced, refCast conType, structGet conType 1, arrayLen]
+  , function i32sToValue [] [localGet 0, localGet 1, arrayNewDefault arrayType, structNew conType]
+  , function setValue [] [localGet 0, refCast conType, structGet conType 1, localGet 1, localGet 2, arraySet arrayType]
+    -- int_val, int_new
+  , function valueToI64 [] [forced, unboxInt]
+  , function i64ToValue [] [localGet 0, boxInt]
+    -- str_len, str_at, str_new, str_set
+  , function valueToI32 [] [forced, refCast bytesType, arrayLen]
+  , function indexToI32 [] [forced, refCast bytesType, localGet 1, arrayGetU bytesType]
+  , function i32ToValue [] [localGet 0, arrayNewDefault bytesType]
+  , function setI32 [] [localGet 0, refCast bytesType, localGet 1, localGet 2, arraySet bytesType]
+    -- kind: 0 for an integer, 1 for a string, 2 for a constructor and 3 for a function
+  , function valueToI32 []
+      [ localGet 0, call forceFunction, localTee 0, refTest intType
+      , ifThenElse i32 (i32Const 0) (localGet 0 <> refTest bytesType
+          <> ifThenElse i32 (i32Const 1) (localGet 0 <> refTest conType <> ifThenElse i32 (i32Const 2) (i32Const 3))) ]
+    -- last_error
+  , function getterType [] [globalGet errorGlobal]
+    -- 20: force, the value of something that may be a thunk
+  , function valueToValue []
+      [localGet 0, refTest thunkType, ifThen (localGet 0 <> refCast thunkType <> returnCall runFunction), localGet 0]
+    -- 21: run a thunk. While its code runs the payload is null. That shows that a value depends on itself, if it is needed again, and what
+    -- the variables refer to can be collected.
+  , function thunkToValue [refNull thunkCodeType, eqRef]
+      [ localGet 0, structGet thunkType 0, localTee 1, refIsNull
+      , ifThen (localGet 0 <> structGet thunkType 1 <> return)
+      , localGet 0, structGet thunkType 1, localTee 2, refIsNull
+      , ifThen (messageOf 0 <> globalSet errorGlobal <> unreachable)
+      , localGet 0, refNullEq, structSet thunkType 1
+      , localGet 2, refCast arrayType, refNullEq, localSet 2, localGet 1, callRef thunkCodeType, localSet 2
+      , localGet 0, localGet 2, structSet thunkType 1
+      , localGet 0, refNullOf thunkCodeType, structSet thunkType 0
+      , localGet 2 ]
+    -- 22: apply for the host, which may pass a function that isn't evaluated
+  , function valuesToValue [] [forced, localGet 1, returnCall applyFunction]
+    -- 23: peek, the value of a thunk that has been evaluated. Anything else is given back as it is.
+  , function valueToValue []
+      [ localGet 0, refTest thunkType
+      , ifThen (codes
+          [ localGet 0, refCast thunkType, structGet thunkType 0, refIsNull
+          , ifThen (localGet 0 <> refCast thunkType <> structGet thunkType 1 <> return) ])
+      , localGet 0 ]
+  ]
+  where
+    function t locals cs = (t, functionBody locals (codes cs))
+    forced = localGet 0 <> call forceFunction
+    messageOf n = textFrom n (fromMaybe 0 (map (\s -> Bytes.size (Bytes.fromString s)) (last (take (n + 1) libraryTexts))))
+    -- The fields of both that local 2 says, when comparing
+    fieldsAt2 = codes [localGet 10, localGet 2, arrayGet arrayType, localGet 11, localGet 2, arrayGet arrayType]
+    fieldOf3 i = codes [localGet 3, refCast conType, structGet conType 1, i32Const i, arrayGet arrayType]
+    -- Whether the rest, which is in a local, isn't 0 and has another sign than what it was divided by
+    otherSign l = codes [localGet l, i64Const 0, i64ne, localGet l, localGet 1, i64xor, i64Const 0, i64ltS, i32and]

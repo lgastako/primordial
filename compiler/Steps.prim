@@ -1,0 +1,41 @@
+-- Computations with a state that say what comes next, instead of returning to it. So nesting them doesn't use the stack, only
+-- memory: after elaboration a do block with a thousand statements is a thousand functions inside each other.
+--
+-- The state is s, and r is what comes out at the end of it all.
+module Steps (Steps, runSteps, getState, putState, change, stop) where
+
+data Steps s r a = Steps ((a -> s -> r) -> s -> r)
+
+run (Steps f) = f
+
+-- What to do with the result and the state at the end, and the state at the beginning.
+runSteps : Steps s r a -> (a -> s -> r) -> s -> r
+runSteps m end s = run m end s
+
+instance Functor (Steps s r) where
+  map f m = m >>= \x -> pure (f x)
+
+-- Results are evaluated, to the outermost constructor. Otherwise what is made from the results of others would be a long chain of
+-- things to do.
+instance Pointed (Steps s r) where
+  pure x = Steps (\next s -> x `seq` next x s)
+
+instance Applicative (Steps s r) where
+  mf <*> mx = mf >>= \f -> mx >>= \x -> pure (f x)
+
+instance Monad (Steps s r) where
+  m >>= f = Steps (\next s -> run m (\x s2 -> run (f x) next s2) s)
+
+getState : Steps s r s
+getState = Steps (\next s -> next s s)
+
+-- The state is always evaluated.
+putState : s -> Steps s r ()
+putState s = Steps (\next _ -> s `seq` next () s)
+
+change : (s -> s) -> Steps s r ()
+change f = Steps (\next s -> (\s2 -> next () s2) $! f s)
+
+-- Nothing comes after this.
+stop : r -> Steps s r a
+stop r = Steps (\_ _ -> r)

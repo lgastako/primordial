@@ -27,6 +27,7 @@ module Primordial.Compile
   , compileProgram
   , compileProgramSince
   , compileProgramWith
+  , desugared
   , parseOld
   , parseWithPrelude
   , resolveProgram
@@ -40,7 +41,8 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict    as Map
 import qualified Data.Set           as Set
 
-import Primordial.Codegen.Desugar ( desugarModule
+import Primordial.Codegen.Desugar ( Program
+                                  , desugarModule
                                   , globalText
                                   )
 import Primordial.Codegen.Wasm    ( lowerProgram )
@@ -374,7 +376,11 @@ hasType c name ty = isRight $ do
 -- | Generate code, exporting the host's entry points.
 generate :: Checked -> Either Text ByteString
 generate c = do
-  prog <- desugarModule special (checkedModule c)
+  prog <- desugared (checkedModule c)
   lowerProgram [ (n, globalText (Global (checkedMain c) n)) | n <- [ "main", "resume" ] ] prog
+
+-- | A checked module in the language that code is generated from.
+desugared :: Module -> Either Text Program
+desugared = desugarModule special
   where
     special = Set.fromList (map (Global preludeModule) [ "&&", "||", "otherwise" ])

@@ -1,0 +1,205 @@
+-- Which variables an expression is certain to evaluate, as in the Haskell compiler (Primordial.Codegen.Strictness).
+--
+-- Work that is certain to be needed can be done straight away, which is cheaper than keeping it for later, and doesn't build chains of it.
+-- The demand of an expression is the set of local variables that are evaluated whenever it is. One that never returns demands
+-- everything: evaluating something else first can only change which error is reported.
+--
+-- A function with a name has a signature, which says which parameters it demands. They are the greatest fixed point over the whole
+-- program, so functions that call themselves keep what every way through them demands.
+--
+-- The functions here say what comes next instead of returning (see Steps), because Core can be deeply nested.
+module Strictness (Signatures, signatures, Marked(..), Shape(..), mark) where
+
+import Core (Prim, CPat(..), Core(..), refutable, forcesPat, boundBy)
+import Map (Map)
+import Set (Set)
+
+data Demand = Diverges | Demands (Set Int)
+
+noDemand : Demand
+noDemand = Demands Set.empty
+
+demands : Int -> Demand -> Bool
+demands v d = case d of
+  Diverges -> True
+  Demands s -> Set.member v s
+
+-- Both are evaluated.
+both : Demand -> Demand -> Demand
+both (Demands a) (Demands b) = Demands $! Set.union a b
+both Diverges _ = Diverges
+both _ Diverges = Diverges
+
+-- One or the other is evaluated.
+oneOf : Demand -> Demand -> Demand
+oneOf Diverges b = b
+oneOf a Diverges = a
+oneOf (Demands a) (Demands b) = Demands $! Set.intersection a b
+
+without : [Int] -> Demand -> Demand
+without vs d = case d of
+  Diverges -> Diverges
+  Demands s -> Demands $! foldl (\others v -> Set.delete v others) s vs
+
+-- For the functions with names, global and local ones, whether they demand each parameter.
+data Signatures = Signatures (Map String [Bool]) (Map Int [Bool]) deriving (Eq, Show)
+
+-- Whether a call with this many arguments demands each of them. If there are too few, it demands none.
+argDemands : Signatures -> Core -> Int -> [Bool]
+argDemands (Signatures globals locals) f n = case f of
+  CGlobal g -> found (Map.lookup g globals)
+  CLocal v -> found (Map.lookup v locals)
+  _ -> none
+  where
+    none = replicate n False
+    found m = case m of
+      Just sig | length sig <= n -> take n (sig ++ none)
+      _ -> none
+
+-- What runs when a match fails demands the names that the pattern gives to the value, if it demands the value.
+failingIn : Int -> CPat -> Demand -> Demand
+failingIn v p onFail = if demands v onFail then both (Demands (Set.fromList (aliases p))) onFail else onFail
+
+-- The demand of a match, given that of what comes after it, for which failingIn has been taken into account.
+matched : Int -> CPat -> Demand -> Demand -> Demand
+matched v p onFail after = if forcesPat p || any (\i -> demands i after) (aliases p) then both (Demands (Set.singleton v)) d else d
+  where
+    inner = without (boundBy p) after
+    d = if refutable p then oneOf inner onFail else inner
+
+-- The variables that are the matched value itself.
+aliases : CPat -> [Int]
+aliases p = case p of
+  CPBind i -> [i]
+  CPAs i q -> i :: aliases q
+  _ -> []
+
+-- The demand of an expression, given that of what runs if it fails, and what to do with it.
+demand : Signatures -> Core -> Demand -> (Demand -> r) -> r
+demand sigs c onFail next = case c of
+  CLocal v -> next (Demands (Set.singleton v))
+  CApp f as -> closed f (\d -> operands d (chosen (argDemands sigs f (length as)) as))
+  CLet v r b -> demand sigs b onFail (\d -> if demands v d then closed r (\e -> next $! without [v] (both e d)) else next $! without [v] d)
+  CLetRec bs b -> demand sigs b onFail (\d -> next $! without (map (\(v, _) -> v) bs) d)
+  CPrim _ as -> operands noDemand as
+  CIf a t e -> closed a (\da -> demand sigs t onFail (\dt -> demand sigs e onFail (\de -> next $! both da (oneOf dt de))))
+  CMatch v p b -> (demand sigs b $! failingIn v p onFail) (\d -> next $! matched v p onFail d)
+  CGuard a b -> closed a (\da -> demand sigs b onFail (\d -> next $! both da (oneOf d onFail)))
+  CAlt a b -> demand sigs b onFail (\d -> demand sigs a d next)
+  CFail -> next onFail
+  CError _ -> next Diverges
+  _ -> next noDemand
+  where
+    -- What is inside of these can't fail outwards.
+    closed x then2 = demand sigs x noDemand then2
+    operands d as = case as of
+      [] -> next d
+      a :: rest -> closed a (\e -> (\d2 -> operands d2 rest) $! both d e)
+    chosen (True :: more) (a :: as) = a :: chosen more as
+    chosen (_ :: more) (_ :: as) = chosen more as
+    chosen _ _ = []
+
+-- The parameters and body of a function
+data Function = Function [Int] Core
+
+signatures : [(String, Core)] -> Signatures
+signatures definitions = settle (Signatures (map assumed globals) (map assumed locals))
+  where
+    globals = Map.fromList (mapMaybe (\(n, c) -> map (\f -> (n, f)) (function c)) definitions)
+    locals = localFunctions Map.empty (map (\(_, c) -> c) definitions)
+    assumed (Function ps _) = map (\_ -> True) ps
+    settle sigs = let better = Signatures (map (found sigs) globals) (map (found sigs) locals) in
+      if better == sigs then sigs else settle better
+    found sigs (Function ps b) = demand sigs b noDemand (\d -> map (\p -> demands p d) ps)
+
+function : Core -> Maybe Function
+function c = case c of
+  CLam ps b -> Just (Function ps b)
+  _ -> Nothing
+
+-- The functions that are bound by a let somewhere in these.
+localFunctions : Map Int Function -> [Core] -> Map Int Function
+localFunctions found [] = found
+localFunctions found (c :: rest) = case c of
+  CApp f as -> localFunctions found (f :: push as rest)
+  CLam _ b -> localFunctions found (b :: rest)
+  CLet v r b -> localFunctions (named found (v, r)) (r :: b :: rest)
+  CLetRec bs b -> localFunctions (foldl named found bs) (push (map (\(_, r) -> r) bs) (b :: rest))
+  CCon _ as -> localFunctions found (push as rest)
+  CPrim _ as -> localFunctions found (push as rest)
+  CIf a t e -> localFunctions found (a :: t :: e :: rest)
+  CMatch _ _ b -> localFunctions found (b :: rest)
+  CGuard a b -> localFunctions found (a :: b :: rest)
+  CAlt a b -> localFunctions found (a :: b :: rest)
+  _ -> localFunctions found rest
+  where
+    named others (v, r) = case function r of
+      Just f -> Map.insert v f others
+      Nothing -> others
+    push as others = foldl (\below a -> a :: below) others as
+
+-- Core with what generating code has to know about each part of it: which local variables it refers to without binding them, and in some
+-- places whether something is certain to be evaluated. Finding that out for all parts at once saves going through what is inside of
+-- each of them again.
+data Marked = Marked (Set Int) Shape
+
+data Shape
+  = MLocal Int
+  | MGlobal String
+  | MInt Int
+  | MStr String
+  -- Whether the function demands the argument
+  | MApp Marked [(Bool, Marked)]
+  | MLam [Int] Marked
+  -- Whether the last one demands the variable
+  | MLet Int Bool Marked Marked
+  | MLetRec [(Int, Marked)] Marked
+  | MCon Int [Marked]
+  | MPrim Prim [Marked]
+  | MIf Marked Marked Marked
+  | MMatch Int CPat Marked
+  | MGuard Marked Marked
+  | MAlt Marked Marked
+  | MFail
+  | MError String
+
+mark : Signatures -> Core -> Marked
+mark sigs c = marking sigs c noDemand (\_ m -> m)
+
+-- Also gives the demand, as the function of that name does, but goes through everything.
+marking : Signatures -> Core -> Demand -> (Demand -> Marked -> r) -> r
+marking sigs c onFail next = case c of
+  CLocal v -> node (Set.singleton v) (MLocal v) (Demands (Set.singleton v))
+  CGlobal n -> node Set.empty (MGlobal n) noDemand
+  CInt n -> node Set.empty (MInt n) noDemand
+  CStr s -> node Set.empty (MStr s) noDemand
+  CApp f as -> closed f (\d f2 -> let strict = argDemands sigs f (length as) in
+    all (zip strict as) (free f2) d (\s d2 ms -> node s (MApp f2 (zip strict ms)) d2))
+  CLam ps b -> closed b (\_ b2 -> node (outside ps (free b2)) (MLam ps b2) noDemand)
+  CLet v r b -> marking sigs b onFail (\d b2 -> closed r (\e r2 -> let now = demands v d in
+    (node (Set.union (free r2) (Set.delete v (free b2))) (MLet v now r2 b2) $! without [v] (if now then both e d else d))))
+  CLetRec bs b -> marking sigs b onFail (\d b2 -> let vs = map (\(v, _) -> v) bs in
+    all (map (\(_, r) -> (False, r)) bs) (free b2) noDemand (\s _ rs ->
+      node (outside vs s) (MLetRec (zip vs rs) b2) $! without vs d))
+  CCon tag as -> all (map (\a -> (False, a)) as) Set.empty noDemand (\s d ms -> node s (MCon tag ms) d)
+  CPrim p as -> all (map (\a -> (True, a)) as) Set.empty noDemand (\s d ms -> node s (MPrim p ms) d)
+  CIf a t e -> closed a (\da a2 -> marking sigs t onFail (\dt t2 -> marking sigs e onFail (\de e2 ->
+    node (Set.union (free a2) (Set.union (free t2) (free e2))) (MIf a2 t2 e2) $! both da (oneOf dt de))))
+  CMatch v p b -> (marking sigs b $! failingIn v p onFail) (\d b2 ->
+    node (Set.insert v (outside (boundBy p) (free b2))) (MMatch v p b2) $! matched v p onFail d)
+  CGuard a b -> closed a (\da a2 -> marking sigs b onFail (\d b2 ->
+    node (Set.union (free a2) (free b2)) (MGuard a2 b2) $! both da (oneOf d onFail)))
+  CAlt a b -> marking sigs b onFail (\d b2 -> marking sigs a d (\da a2 -> node (Set.union (free a2) (free b2)) (MAlt a2 b2) da))
+  CFail -> node Set.empty MFail onFail
+  CError message -> node Set.empty (MError message) Diverges
+  where
+    node s shape d = s `seq` next d (Marked s shape)
+    closed x then2 = marking sigs x noDemand then2
+    free (Marked s _) = s
+    outside vs s = foldl (\others v -> Set.delete v others) s vs
+    -- All of these, with the demand of those that are marked so.
+    all as s0 d0 then2 = go as s0 d0 []
+      where
+        go [] s d found = then2 s d (reverse found)
+        go ((strict, a) :: rest) s d found = closed a (\e m ->
+          ((go rest $! Set.union s (free m)) $! (if strict then both d e else d)) (m :: found))

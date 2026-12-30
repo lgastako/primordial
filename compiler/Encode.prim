@@ -1,0 +1,214 @@
+-- WebAssembly modules as bytes, with the instructions for garbage collection, as Primordial.Wasm.Encode does in the Haskell compiler.
+--
+-- There is no tree of instructions here: each one is made as the bytes that it is, because a block needs no length in front of it.
+module Encode
+  ( ValueType, i32, i64, eqRef, ref, refNull, TypeDef(..), StorageType(..), FunctionBody, functionBody, Export(..), WasmModule(..), encodeModule
+  , Code, none, codes
+  , unreachable, block, valueBlock, loop, ifThen, ifThenElse, br, brIf, return, call, returnCall, callRef, returnCallRef, discard
+  , localGet, localSet, localTee, globalGet, globalSet, i32Const, i64Const, op
+  , refNullEq, refNullOf, refIsNull, refFunc, refTest, refCast
+  , structNew, structGet, structSet, arrayNewDefault, arrayNewFixed, arrayNewData, arrayGet, arrayGetU, arraySet, arrayLen, arrayCopy
+  ) where
+
+import Bytes (Bytes)
+
+-- Numbers of any length, seven bits at a time, the lowest first. The first is for those that can't be negative.
+
+unsigned : Int -> [Int]
+unsigned n = if n < 128 then [n] else bitOr (bitAnd n 127) 128 :: unsigned (shiftR n 7)
+
+signed : Int -> [Int]
+signed n = if n >= -64 && n < 64 then [bitAnd n 127] else bitOr (bitAnd n 127) 128 :: signed (shiftR n 7)
+
+-- Types
+
+-- As the bytes that it is
+data ValueType = ValueType [Int] deriving (Eq)
+
+i32, i64, eqRef : ValueType
+i32 = ValueType [0x7F]
+i64 = ValueType [0x7E]
+-- (ref null eq): what every value of a program is
+eqRef = ValueType [0x6D]
+
+-- References to a type of the module, by its number.
+ref, refNull : Int -> ValueType
+ref t = ValueType (0x64 :: signed t)
+refNull t = ValueType (0x63 :: signed t)
+
+-- What is in a struct or an array: a value or a byte, and whether it can change
+data StorageType = Value ValueType Bool | Packed Bool
+
+data TypeDef = FunctionType [ValueType] [ValueType] | StructType [StorageType] | ArrayType StorageType
+
+typeBytes : TypeDef -> [Int]
+typeBytes t = case t of
+  FunctionType ps rs -> 0x60 :: many value ps ++ many value rs
+  StructType fs -> 0x5F :: many storage fs
+  ArrayType f -> 0x5E :: storage f
+  where
+    many f xs = unsigned (length xs) ++ concatMap f xs
+    value (ValueType bs) = bs
+    storage f = case f of
+      Value (ValueType bs) mutable -> bs ++ [flag mutable]
+      Packed mutable -> [0x78, flag mutable]
+    flag b = if b then 1 else 0
+
+-- Instructions
+
+-- Bytes, which can be put together without going through them.
+data Code = Code [Int] | Then Code Code
+
+instance Semigroup Code where
+  (<>) = Then
+
+none : Code
+none = Code []
+
+codes : [Code] -> Code
+codes cs = foldr Then none cs
+
+-- The bytes of some code, in front of others, the last one first.
+backwards : [Int] -> [Code] -> [Int]
+backwards done [] = done
+backwards done (c :: rest) = case c of
+  Code bs -> backwards (foldl (\before b -> b :: before) done bs) rest
+  Then a b -> backwards done (a :: b :: rest)
+
+plain : Int -> Code
+plain b = Code [b]
+
+-- With the number of something.
+at : Int -> Int -> Code
+at b n = Code (b :: unsigned n)
+
+end : Code
+end = plain 0x0B
+
+unreachable, return, discard, refIsNull : Code
+unreachable = plain 0x00
+return = plain 0x0F
+discard = plain 0x1A
+refIsNull = plain 0xD1
+
+-- Blocks: without a result, and with one.
+block, loop, ifThen : Code -> Code
+block c = Code [0x02, 0x40] <> c <> end
+loop c = Code [0x03, 0x40] <> c <> end
+ifThen c = Code [0x04, 0x40] <> c <> end
+
+valueBlock : ValueType -> Code -> Code
+valueBlock (ValueType t) c = Code (0x02 :: t) <> c <> end
+
+ifThenElse : ValueType -> Code -> Code -> Code
+ifThenElse (ValueType t) a b = Code (0x04 :: t) <> a <> plain 0x05 <> b <> end
+
+br, brIf, call, returnCall, callRef, returnCallRef, localGet, localSet, localTee, globalGet, globalSet, i32Const, i64Const, refFunc : Int -> Code
+br n = at 0x0C n
+brIf n = at 0x0D n
+call n = at 0x10 n
+returnCall n = at 0x12 n
+callRef t = at 0x14 t
+returnCallRef t = at 0x15 t
+localGet n = at 0x20 n
+localSet n = at 0x21 n
+localTee n = at 0x22 n
+globalGet n = at 0x23 n
+globalSet n = at 0x24 n
+i32Const n = Code (0x41 :: signed n)
+i64Const n = Code (0x42 :: signed n)
+refFunc n = at 0xD2 n
+
+-- A comparison or arithmetic, by its number.
+op : Int -> Code
+op = plain
+
+refNullEq : Code
+refNullEq = Code [0xD0, 0x6D]
+
+refNullOf, refTest, refCast : Int -> Code
+refNullOf t = Code (0xD0 :: signed t)
+-- These two don't accept null.
+refTest t = Code (0xFB :: 0x14 :: signed t)
+refCast t = Code (0xFB :: 0x16 :: signed t)
+
+structNew, arrayNewDefault, arrayGet, arrayGetU, arraySet : Int -> Code
+structNew t = gc 0x00 [t]
+arrayNewDefault t = gc 0x07 [t]
+arrayGet t = gc 0x0B [t]
+arrayGetU t = gc 0x0D [t]
+arraySet t = gc 0x0E [t]
+
+-- With the number of a field, of values, of a text, and of the type of the other array.
+structGet, structSet, arrayNewFixed, arrayNewData, arrayCopy : Int -> Int -> Code
+structGet t f = gc 0x02 [t, f]
+structSet t f = gc 0x05 [t, f]
+arrayNewFixed t n = gc 0x08 [t, n]
+arrayNewData t d = gc 0x09 [t, d]
+arrayCopy t u = gc 0x11 [t, u]
+
+arrayLen : Code
+arrayLen = gc 0x0F []
+
+gc : Int -> [Int] -> Code
+gc b ns = Code (0xFB :: b :: concatMap unsigned ns)
+
+-- Modules
+
+-- A function without its type
+data FunctionBody = FunctionBody Bytes
+
+-- The types of the locals after the parameters, and the code. Locals of one type that follow each other are written as one entry.
+functionBody : [ValueType] -> Code -> FunctionBody
+functionBody ls c = FunctionBody (sized (Bytes.fromList (locals ++ reverse (0x0B :: backwards [] [c]))))
+  where
+    locals = unsigned (length runs) ++ concatMap (\(n, ValueType bs) -> unsigned n ++ bs) runs
+    runs = foldr (\t others -> case others of
+      (n, u) :: rest | t == u -> (n + 1, u) :: rest
+      _ -> (1, t) :: others) [] ls
+
+-- The name and number of a function
+data Export = Export String Int
+
+-- A module without imports. The globals can all change, and are null at first.
+data WasmModule = WasmModule
+  { types : [TypeDef]
+    -- The number of the type of each, and the function itself
+  , functions : [(Int, FunctionBody)]
+  , globals : Int
+  , exports : [Export]
+    -- What texts are made from
+  , texts : [String]
+    -- Sections for others to read: names and what is in them
+  , custom : [(String, String)]
+  }
+
+sized : Bytes -> Bytes
+sized b = Bytes.append (Bytes.fromList (unsigned (Bytes.size b))) b
+
+text : String -> Bytes
+text s = sized (Bytes.fromString s)
+
+section : Int -> [Bytes] -> Bytes
+section n parts = Bytes.append (Bytes.fromList [n]) (sized (Bytes.concat parts))
+
+-- A section with a number of things.
+several : Int -> [Bytes] -> Bytes
+several n things = section n (Bytes.fromList (unsigned (length things)) :: things)
+
+encodeModule : WasmModule -> Bytes
+encodeModule m = Bytes.concat (
+  [Bytes.fromList [0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0]] ++
+  map (\(n, s) -> section 0 [text n, Bytes.fromString s]) m.custom ++
+  [ several 1 (map (\t -> Bytes.fromList (typeBytes t)) m.types)
+  , section 3 [Bytes.fromList (unsigned count ++ concatMap (\(t, _) -> unsigned t) m.functions)]
+  , section 6 [Bytes.fromList (unsigned m.globals ++ concat (replicate m.globals [0x6D, 1, 0xD0, 0x6D, 0x0B]))]
+  , several 7 (map (\(Export n i) -> Bytes.append (text n) (Bytes.fromList (0 :: unsigned i))) m.exports)
+    -- A list of all functions, because refFunc may only name those that are in one.
+  , section 9 [Bytes.fromList ([1, 0x03, 0x00] ++ unsigned count ++ concatMap unsigned (from 0))]
+  , section 12 [Bytes.fromList (unsigned (length m.texts))]
+  , several 10 (map (\(_, FunctionBody b) -> b) m.functions)
+  , several 11 (map (\s -> Bytes.append (Bytes.fromList [1]) (text s)) m.texts) ])
+  where
+    count = length m.functions
+    from i = if i == count then [] else i :: from (i + 1)

@@ -1,0 +1,262 @@
+-- From checked and elaborated definitions to Core, as in the Haskell compiler (Primordial.Codegen.Desugar): this finds out what
+-- names stand for, compiles patterns, and removes what is only a shorter way to write something. Variables are numbered in the same
+-- order as there.
+--
+-- Errors here are mistakes in the compiler, because the program has passed all checks.
+module Desugar (desugar, globalName) where
+
+import Builtins (dataTypes)
+import Core (Prim(..), CPat(..), Core(..), alt)
+import Deps (components, usedOf)
+import Helpers (each)
+import Map (Map)
+import Set (Set)
+import Steps (Steps, runSteps, getState, putState, stop)
+import Syntax
+  ( Name(..), unName, writtenName, isConName, noSpan, preludeModule, Module(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
+  , Guard(..), Pat(..), Expr(..), CaseAlt(..), Literal(..) )
+
+-- What a top-level definition is called in Core.
+globalName : Name -> String
+globalName n = case n of
+  Global m t -> m <> "." <> t
+  _ -> writtenName n
+
+-- The state is the number of the next variable.
+type Make r a = Steps Int (Result String r) a
+
+-- Tag, number of fields, and whether the type has other constructors
+data ConInfo = ConInfo Int Int Bool
+
+data Env = Env
+  { locals : Map Name Int
+  , globals : Set Name
+  , cons : Map Name ConInfo
+  }
+
+fresh : Make r Int
+fresh = getState >>= \n -> putState (n + 1) >>= \_ -> pure n
+
+failWith : String -> Make r a
+failWith message = stop (Err message)
+
+-- A primitive and the number of its operands. A character is represented by its number, so ord and chr are nothing.
+data Primitive = Primitive Prim Int | Same
+
+primitives : Map Name Primitive
+primitives = Map.fromList (map (\(n, p) -> (Global preludeModule n, p)) (
+  [("negate", Primitive PNeg 1), ("primStrLen", Primitive PStrLen 1), ("primStrFromList", Primitive PStrFromList 1)
+  , ("primStrSlice", Primitive PStrSlice 3), ("ord", Same), ("chr", Same)] ++
+  map (\(n, p) -> (n, Primitive p 2))
+    [ ("+", PAdd), ("-", PSub), ("*", PMul), ("div", PDiv), ("mod", PMod)
+    , ("==", PEq), ("/=", PNe), ("<", PLt), ("<=", PLe), (">", PGt), (">=", PGe)
+    , ("primEq", PEq), ("primNe", PNe), ("primLt", PLt), ("primLe", PLe), ("primGt", PGt), ("primGe", PGe)
+    , ("bitAnd", PBitAnd), ("bitOr", PBitOr), ("shiftL", PShl), ("shiftR", PShr)
+    , ("primStrAt", PStrAt), ("primStrAppend", PStrAppend), ("seq", PSeq) ]))
+
+-- The top-level definitions, with their names.
+desugar : Module -> Result String [(String, Core)]
+desugar (Module _ _ ds) = runSteps (each (\(n, clauses) -> map (\c -> (globalName n, c)) (function env n clauses)) funs) (\found _ -> Ok found) 0
+  where
+    funs = functions ds
+    env = Env Map.empty (foldl (\names (n, _) -> Set.insert n names) Set.empty funs) (conTable (dataTypes ++ ds))
+
+functions : [Decl] -> [(Name, [Clause])]
+functions ds = mapMaybe (\d -> case d of
+  DFun _ n clauses -> Just (n, clauses)
+  _ -> Nothing) ds
+
+conTable : [Decl] -> Map Name ConInfo
+conTable ds = foldl (\table d -> case d of
+  DData _ _ _ cs _ -> numbered (length cs > 1) table 0 cs
+  _ -> table) Map.empty ds
+  where
+    numbered _ table _ [] = table
+    numbered several table tag (ConDecl _ n _ ts :: rest) =
+      numbered several (Map.insert n (ConInfo tag (length ts) several) table) (tag + 1) rest
+
+-- Definitions
+
+-- A function, or a value if there are no patterns, from its equations.
+function : Env -> Name -> [Clause] -> Make r Core
+function env name clauses = case clauses of
+  Clause _ [] rhs :: _ -> map (\body -> alt body failure) (right env rhs)
+  Clause _ ps0 _ :: _ -> do
+    params <- each (\_ -> fresh) ps0
+    arms <- each (\(Clause _ ps rhs) -> patterns env ps >>= \(pats, env2) -> map (matching params pats) (right env2 rhs)) clauses
+    pure (CLam params (foldr alt failure arms))
+  [] -> failWith ("no equations for " <> unName name)
+  where
+    failure = CError ("non-exhaustive patterns in " <> unName name)
+
+-- Match all of these, and then go on with the last one.
+matching : [Int] -> [CPat] -> Core -> Core
+matching vs ps body = foldr (\(v, p) rest -> CMatch v p rest) body (zip vs ps)
+
+-- The new environment is evaluated, or a long do block would leave a long chain of them.
+extend : [(Name, Int)] -> Env -> Make r Env
+extend bs env = pure ((\ls -> env { locals = ls }) $! foldl (\ls (n, i) -> Map.insert n i ls) env.locals bs)
+
+-- The right side of an equation or alternative. It fails if no guard holds.
+right : Env -> Rhs -> Make r Core
+right env (Rhs _ body ds) = declarations env ds (\env2 -> case body of
+  Unguarded e -> expr env2 e
+  Guarded gs -> guarded env2 [] gs)
+
+guarded : Env -> [(Core, Core)] -> [Guard] -> Make r Core
+guarded env before gs = case gs of
+  [] -> pure (after CFail)
+  Guard _ c e :: rest
+    | always env c -> map after (expr env e)
+    | otherwise -> do
+        c2 <- expr env c
+        e2 <- expr env e
+        guarded env ((c2, e2) :: before) rest
+  where
+    after end = foldl (\others (c, e) -> alt (CGuard c e) others) end before
+
+-- The prelude's otherwise.
+always : Env -> Expr -> Bool
+always env e = case e of
+  EVar _ n -> n == Global preludeModule "otherwise" && Set.member n env.globals
+  _ -> False
+
+-- A block of definitions around what the function makes.
+declarations : Env -> [Decl] -> (Env -> Make r Core) -> Make r Core
+declarations env ds inside = case functions ds of
+  [] -> inside env
+  funs -> do
+    ids <- each (\(n, _) -> map (\i -> (n, i)) fresh) funs
+    env2 <- extend ids env
+    let
+      numbers = Map.fromList ids
+      names = foldl (\found (n, _) -> Set.insert n found) Set.empty ids
+      nodes = mapMaybe (\d -> case d of
+        DFun _ n _ -> Just (d, n, Set.toList (usedOf names d))
+        _ -> Nothing) ds
+    groups <- each (\(group, circle) -> map (\bs -> (circle, bs))
+      (each (\(n, clauses) -> map (\c -> (Map.findWithDefault 0 n numbers, c)) (function env2 n clauses)) (functions group))) (components nodes)
+    body <- inside env2
+    pure (foldl (\b (circle, bs) -> if circle then CLetRec bs b else foldr (\(i, c) b2 -> CLet i c b2) b bs) body (reverse groups))
+
+-- Patterns
+
+-- Also the environment with the variables that these bind.
+patterns : Env -> [Pat] -> Make r ([CPat], Env)
+patterns env ps = do
+  found <- each (pattern env) ps
+  env2 <- extend (concatMap (\(_, bs) -> bs) found) env
+  pure (map (\(p, _) -> p) found, env2)
+
+pattern : Env -> Pat -> Make r (CPat, [(Name, Int)])
+pattern env p = case p of
+  PVar _ n -> map (\i -> (CPBind i, [(n, i)])) fresh
+  PWild _ -> pure (CPAny, [])
+  PAs _ n q -> fresh >>= \i -> map (\(q2, bs) -> (CPAs i q2, (n, i) :: bs)) (pattern env q)
+  PLit _ l -> pure (case l of
+    LInt k -> CPInt k
+    LChar c -> CPInt (ord c)
+    LString t -> CPStr t, [])
+  PCon _ n ps -> case Map.lookup n env.cons of
+    Nothing -> failWith ("unknown constructor " <> unName n)
+    Just (ConInfo tag _ several) -> parts (CPCon tag several) ps
+  PTuple _ ps -> parts (CPCon 0 False) ps
+  PList _ ps -> parts (foldr (\q rest -> CPCon 1 True [q, rest]) (CPCon 0 True [])) ps
+  PRecord _ _ _ -> failWith "unresolved record pattern"
+  POpSeq _ _ -> failWith "unresolved pattern operator sequence"
+  where
+    parts make ps = map (\found -> (make (map (\(q, _) -> q) found), concatMap (\(_, bs) -> bs) found)) (each (pattern env) ps)
+
+-- Expressions
+
+expr : Env -> Expr -> Make r Core
+expr env e = case e of
+  EVar _ _ -> application env e []
+  ECon _ _ -> application env e []
+  ELit _ l -> pure (case l of
+    LInt k -> CInt k
+    LChar c -> CInt (ord c)
+    LString t -> CStr t)
+  EApp _ f x -> spine f [x]
+  ELam _ ps b -> do
+    params <- each (\_ -> fresh) ps
+    (pats, env2) <- patterns env ps
+    body <- expr env2 b
+    pure (CLam params (alt (matching params pats body) (CError "non-exhaustive patterns in lambda")))
+  ELet _ ds b -> declarations env ds (\env2 -> expr env2 b)
+  EIf _ c t f -> do
+    c2 <- expr env c
+    t2 <- expr env t
+    f2 <- expr env f
+    pure (CIf c2 t2 f2)
+  ECase _ x alts -> do
+    x2 <- expr env x
+    v <- fresh
+    arms <- each (\(CaseAlt _ p rhs) -> patterns env [p] >>= \(pats, env2) -> map (matching [v] pats) (right env2 rhs)) alts
+    pure (CLet v x2 (foldr alt (CError "non-exhaustive patterns in case") arms))
+  ETuple _ es -> map (CCon 0) (each (expr env) es)
+  EList _ es -> map (foldr (\x rest -> CCon 1 [x, rest]) (CCon 0 [])) (each (expr env) es)
+  EAnn _ x _ -> expr env x
+  ENeg _ x -> map (\x2 -> CPrim PNeg [x2]) (expr env x)
+  EOp _ n l r -> application env (if isConName n then ECon noSpan n else EVar noSpan n) [l, r]
+  ERecord _ _ _ -> failWith "unresolved record"
+  EField _ _ _ _ -> failWith "unresolved access to a field"
+  EUpdate _ _ _ _ -> failWith "unresolved record update"
+  EDo _ _ -> failWith "unresolved do block"
+  EOpSeq _ _ -> failWith "unresolved operator sequence"
+  where
+    spine (EApp _ f x) args = spine f (x :: args)
+    spine f args = application env f args
+
+application : Env -> Expr -> [Expr] -> Make r Core
+application env f args = case f of
+  ECon _ n -> case Map.lookup n env.cons of
+    Nothing -> failWith ("unknown constructor " <> unName n)
+    Just (ConInfo tag arity _) -> each (expr env) args >>= saturated arity (CCon tag)
+  EVar _ n -> case Map.lookup n env.locals of
+    Just i -> map (applied (CLocal i)) (each (expr env) args)
+    Nothing
+      | Set.member n env.globals -> global n
+      | otherwise -> case Map.lookup n primitives of
+          Just (Primitive p arity) -> each (expr env) args >>= saturated arity (CPrim p)
+          Just Same -> each (expr env) args >>= \as -> case as of
+            [] -> map (\i -> CLam [i] (CLocal i)) fresh
+            a :: rest -> pure (applied a rest)
+          Nothing -> failWith ("unbound variable " <> unName n)
+  _ -> do
+    f2 <- expr env f
+    map (applied f2) (each (expr env) args)
+  where
+    global n = do
+      as <- each (expr env) args
+      -- The prelude's && and || with both operands are conditionals.
+      pure (case as of
+        [l, r]
+          | n == Global preludeModule "&&" -> CIf l r (CCon 0 [])
+          | n == Global preludeModule "||" -> CIf l (CCon 1 []) r
+        _ -> applied (CGlobal (globalName n)) as)
+
+applied : Core -> [Core] -> Core
+applied f args = case (args, f) of
+  ([], _) -> f
+  (_, CApp g before) -> CApp g (before ++ args)
+  _ -> CApp f args
+
+-- A constructor or primitive with as many arguments as it needs. If there are fewer, that is a function of the others, and if there
+-- are more, the result is applied to the rest.
+saturated : Int -> ([Core] -> Core) -> [Core] -> Make r Core
+saturated arity make args
+  | length args >= arity = pure (applied (make (take arity args)) (drop arity args))
+  | otherwise = do
+      shared <- each (\a -> if atomic a then pure (Nothing, a) else map (\i -> (Just (i, a), CLocal i)) fresh) args
+      params <- each (\_ -> fresh) (replicate (arity - length args) ())
+      pure (foldr (\(i, a) rest -> CLet i a rest) (CLam params (make (map (\(_, a) -> a) shared ++ map CLocal params)))
+        (mapMaybe (\(b, _) -> b) shared))
+
+atomic : Core -> Bool
+atomic c = case c of
+  CLocal _ -> True
+  CGlobal _ -> True
+  CInt _ -> True
+  CStr _ -> True
+  _ -> False

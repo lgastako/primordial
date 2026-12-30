@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric     #-}
 {-# LANGUAGE LambdaCase        #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -34,7 +35,7 @@ data Prim
   | PBitAnd | PBitOr | PShl | PShr
   | PSeq                     -- ^ evaluate the first, return the second
   | PStrLen | PStrAt | PStrFromList | PStrSlice | PStrAppend
-  deriving (Eq, Show)
+  deriving (Eq, Generic, Show)
 
 data CPat
   = CPAny
@@ -43,7 +44,7 @@ data CPat
   | CPInt !Int64
   | CPStr !ByteString
   | CPCon !Int !Bool [CPat]  -- ^ tag, whether the tag needs testing, fields
-  deriving (Eq, Show)
+  deriving (Eq, Generic, Show)
 
 data Core
   = CLocal !Int
@@ -62,7 +63,7 @@ data Core
   | CAlt Core Core
   | CFail
   | CError !Text
-  deriving (Eq, Show)
+  deriving (Eq, Generic, Show)
 
 -- | The variables a pattern binds.
 patBinds :: CPat -> Set Int

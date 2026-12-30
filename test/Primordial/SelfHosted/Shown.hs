@@ -18,6 +18,10 @@ import qualified Data.Set        as Set
 import qualified Data.Text       as T
 import qualified Numeric         as N
 
+import Primordial.Codegen.Core    ( CPat(..)
+                                  , Core(..)
+                                  , Prim(..)
+                                  )
 import Primordial.Syntax.AST
 import Primordial.Typecheck.Types ( Scheme(..)
                                   , Ty(..)
@@ -75,6 +79,19 @@ instance Shown Bool
 instance Shown a => Shown (Field a)
 instance Shown a => Shown (OpItem a)
 instance Shown a => Shown (Maybe a)
+
+instance Shown Prim
+instance Shown CPat
+instance Shown Core
+
+instance Shown Int64 where
+  shown      = show
+  shownArg n = if n < 0 then "(" <> shown n <> ")" else shown n
+
+-- | Strings are their bytes in Core.
+instance Shown ByteString where
+  shown    = shown . (cs :: ByteString -> Text)
+  shownArg = shown
 
 instance Shown Scheme where
   shown (Forall vs ps t) = T.unwords ["Forall", shownArg vs, shownArg ps, shownArg t]

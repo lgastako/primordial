@@ -1,0 +1,98 @@
+-- The language that code is generated from: a small, untyped, lazy lambda calculus with constructors, primitive operations and
+-- pattern matching. It has the shape of the one in the Haskell compiler (Primordial.Codegen.Core), constructor for constructor,
+-- so that the two can be compared.
+--
+-- Arguments, fields of constructors and what a let binds are evaluated when they are needed, and at most once. Primitive operations
+-- evaluate all their operands, and matching evaluates as much of a value as the pattern looks at.
+--
+-- CMatch, CGuard and CFail, where they fail, go on with the second operand of the nearest CAlt around them that they are in the
+-- first operand of.
+module Core (Prim(..), CPat(..), Core(..), alt, refutable, forcesPat, boundBy) where
+
+data Prim
+  = PAdd | PSub | PMul | PDiv | PMod | PNeg
+  | PEq | PNe | PLt | PLe | PGt | PGe
+  | PBitAnd | PBitOr | PShl | PShr
+  -- Evaluate the first, and give the second
+  | PSeq
+  | PStrLen | PStrAt | PStrFromList | PStrSlice | PStrAppend
+  deriving (Eq, Show)
+
+data CPat
+  = CPAny
+  | CPBind Int
+  -- Bind the value, and match it
+  | CPAs Int CPat
+  | CPInt Int
+  | CPStr String
+  -- The tag of a constructor, whether that needs testing, and the fields
+  | CPCon Int Bool [CPat]
+  deriving (Eq, Show)
+
+-- Local variables have numbers, and no two in a program have the same.
+data Core
+  = CLocal Int
+  | CGlobal String
+  | CInt Int
+  | CStr String
+  | CApp Core [Core]
+  | CLam [Int] Core
+  | CLet Int Core Core
+  | CLetRec [(Int, Core)] Core
+  | CCon Int [Core]
+  | CPrim Prim [Core]
+  | CIf Core Core Core
+  | CMatch Int CPat Core
+  | CGuard Core Core
+  | CAlt Core Core
+  | CFail
+  | CError String
+  deriving (Eq, Show)
+
+-- The functions here are loops, because a list in a program is a deep nesting of constructors, and a long do block one of functions.
+
+-- Try the first, and the second if it fails. If the first can't fail, that is just the first.
+alt : Core -> Core -> Core
+alt a b = if canFail a then CAlt a b else a
+
+canFail : Core -> Bool
+canFail c = case c of
+  CFail -> True
+  CGuard _ _ -> True
+  CMatch _ p e -> if refutable p then True else canFail e
+  CLet _ _ e -> canFail e
+  CLetRec _ e -> canFail e
+  CAlt _ e -> canFail e
+  _ -> False
+
+-- Whether matching can fail.
+refutable : CPat -> Bool
+refutable p = go [p]
+  where
+    go [] = False
+    go (q :: rest) = case q of
+      CPAny -> go rest
+      CPBind _ -> go rest
+      CPAs _ r -> go (r :: rest)
+      CPInt _ -> True
+      CPStr _ -> True
+      CPCon _ several qs -> if several then True else go (qs ++ rest)
+
+-- Whether matching evaluates the value.
+forcesPat : CPat -> Bool
+forcesPat p = case p of
+  CPAny -> False
+  CPBind _ -> False
+  CPAs _ q -> forcesPat q
+  _ -> True
+
+-- The variables that a pattern binds.
+boundBy : CPat -> [Int]
+boundBy p = go [] [p]
+  where
+    go found [] = found
+    go found (q :: rest) = case q of
+      CPBind i -> go (i :: found) rest
+      CPAs i r -> go (i :: found) (r :: rest)
+      CPCon _ _ qs -> go found (qs ++ rest)
+      _ -> go found rest

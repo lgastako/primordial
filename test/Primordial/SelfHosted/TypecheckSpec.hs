@@ -16,21 +16,16 @@ module Primordial.SelfHosted.TypecheckSpec
 
 import Primordial.Prelude hiding ( TypeError )
 
-import Test.Hspec ( Expectation
-                  , Spec
+import Test.Hspec ( Spec
                   , describe
                   , it
                   , shouldBe
                   , shouldSatisfy
                   )
 import Test.QuickCheck ( Property
-                       , conjoin
-                       , counterexample
                        , elements
                        , forAll
                        , ioProperty
-                       , property
-                       , tabulate
                        , vectorOf
                        , withMaxSuccess
                        )
@@ -42,28 +37,29 @@ import qualified Data.Text as T
 import Primordial.Compile          ( Access( Exported )
                                    , Provided(..)
                                    , Resolved(..)
-                                   , parseOld
                                    , resolveProgram
                                    )
+import Primordial.SelfHosted.Compared ( agree
+                                      , agreeing
+                                      , inParts
+                                      , judged
+                                      , resolvedAlone
+                                      , typeChecker
+                                      , versions
+                                      )
 import Primordial.SelfHosted.Run   ( applied
                                    , examplesIn
-                                   , frontEnd
                                    , ourRoots
                                    , preparedBase
                                    , usingAll
                                    )
-import Primordial.SelfHosted.Shown ( Shown(..)
-                                   , difference
-                                   )
+import Primordial.SelfHosted.Shown ( Shown(..) )
 import Primordial.SelfHosted.Typed ( classBasis
                                    , cornerPrograms
                                    , genTyped
                                    , newConstructors
                                    , spoiled
                                    , withOlder
-                                   )
-import Primordial.Syntax           ( fixProgram
-                                   , parseFlat
                                    )
 import Primordial.Syntax.AST       ( Decl( DData, DFun )
                                    , Module(..)
@@ -72,24 +68,13 @@ import Primordial.Syntax.AST       ( Decl( DData, DFun )
                                    , compilerModules
                                    , preludeModule
                                    )
-import Primordial.Syntax.Resolve   ( InScope( inFixities )
-                                   , builtinExports
-                                   , openly
-                                   , resolveNames
-                                   , scopeOf
-                                   )
-import Primordial.Syntax.Scope     ( checkModule )
 import Primordial.Typecheck        ( ExhaustiveError( ExhaustiveError )
-                                   , Old
                                    , TypeError( TypeError )
                                    , checkExhaustive
                                    , checkNewConstructors
                                    , typeCheckModule
                                    )
 import Primordial.Typecheck.Elaborate ( moduleOf )
-
-typeChecker :: [Text]
-typeChecker = frontEnd <> ["Helpers", "Types", "Kinds", "Elaborate", "Deriving", "Unify", "Infer", "Classes", "Typecheck", "Parts", "Exhaustive", "NewConstructors", "Check"]
 
 -- * Programs with all that they use
 
@@ -98,7 +83,7 @@ typeChecker = frontEnd <> ["Helpers", "Types", "Kinds", "Elaborate", "Deriving",
 whole :: [Text] -> IO (Either Text [Text])
 whole programs = do
   base  <- preparedBase
-  flip inParts programs $ applied typeChecker
+  map (map (map renumbered)) . flip inParts programs $ applied typeChecker
     [ "import Check (Checked(..), Wrong(..))", "import Exhaustive (ExhaustiveError(..))", "import Load", "import Map (Map)", "import NewConstructors", "import Parser"
     , "import Syntax (Name(..), Module(..), Decl(..), compilerModules)", "import Unify (TypeError(..))"
     , "base = " <> base
@@ -128,22 +113,12 @@ whole programs = do
     , "  _ -> True" ]
     "outcome"
 
--- | Does this for several parts of the sources at the same time.
-inParts :: ([Text] -> IO (Either Text [Text])) -> [Text] -> IO (Either Text [Text])
-inParts run sources = do
-  found <- traverse wait =<< traverse (async . run) (filter (not . null) parts)
-  -- Taking the first of each part, then the second, and so on, is the order of the sources.
-  pure (map renumbered . concat . L.transpose <$> sequenceA found)
-  where
-    count = 4 :: Int
-    parts = [ [ x | (k, x) <- zip [0 ..] sources, k `mod` count == i ] | i <- [0 .. count - 1] ]
-
 -- * Modules without a prelude
 
 -- | What the language makes of modules that can only use what is built in: the types and the elaborated module, or the errors. The
 -- module isn't shown if the source begins with @-- types@.
 builtinOnly :: [Text] -> IO (Either Text [Text])
-builtinOnly = inParts $ applied typeChecker
+builtinOnly = map (map (map renumbered)) . inParts (applied typeChecker
   [ "import Fixity", "import Parser", "import Resolve", "import Scope", "import Typecheck", "import Unify (TypeError(..))"
   , "import Map (Map)", "import Syntax (Name(..), Module)", "import Types (Scheme)"
   , "import Exhaustive (ExhaustiveError(..), checkExhaustive)", "import NewConstructors"
@@ -170,17 +145,7 @@ builtinOnly = inParts $ applied typeChecker
   , "since old m = case Parser.parseModules old of"
   , "  Ok ms -> NewConstructors.checkNewConstructors (NewConstructors.oldVersion ms) m"
   , "  Err _ -> []" ]
-  "outcome"
-
-resolvedAlone :: Text -> Either Text Module
-resolvedAlone source = do
-  flat  <- first (const "no parse") (parseFlat "t" (fst (versions source)))
-  fixed <- first (const "no parse") (fixProgram (inFixities scope) flat)
-  case resolveNames scope fixed of
-    (errs, m) | null errs, null (checkModule (scopeOf scope) m) -> Right m
-    _                                                          -> Left "not in scope"
-  where
-    scope = openly builtinExports
+  "outcome")
 
 expectedAlone :: Text -> Text
 expectedAlone source = either identity outcome (resolvedAlone source)
@@ -192,12 +157,6 @@ expectedAlone source = either identity outcome (resolvedAlone source)
             new     = partial (foldMap (`checkNewConstructors` m) (snd (versions source)))
         in (if not (null missing) then "partial " else if not (null new) then "unnamed " else "right ")
              <> renumbered (if "-- types" `T.isPrefixOf` source then shown types else shown (types, m')) <> shown missing <> shown new
-
--- | A source can have an older version of itself after it.
-versions :: Text -> (Text, Maybe Old)
-versions source = case T.splitOn "\1" source of
-  s : old : _ -> (s, rightToMaybe (parseOld "old" old))
-  _           -> (source, Nothing)
 
 wrong :: [TypeError] -> Text
 wrong es = "wrong " <> shown [ (s, message) | TypeError s message <- es ]
@@ -226,17 +185,6 @@ prop_selfHostedMistakes = withMaxSuccess 1 . ioProperty $ ourRoots <&> \programs
 -- | Whether a program got as far as the type checker.
 isChecked :: Text -> Bool
 isChecked w = T.takeWhile (/= ' ') w `elem` ["right", "wrong", "partial", "unnamed"]
-
--- | Whether all results are what they should be, with the kinds of results and errors.
-agreeing :: IO (Either Text [Text]) -> [Text] -> [Text] -> Property
-agreeing run programs wanted = ioProperty $ run <&> \case
-  Left e   -> counterexample (cs e) (property False)
-  Right fs -> tabulate "outcomes" (map (T.unpack . T.takeWhile (/= ' ')) wanted) . tabulate "errors" (concatMap messages wanted) . conjoin $
-    counterexample "wrong number of results" (length fs == length programs) :
-    [ counterexample (cs (s <> "\n" <> difference f w)) (f == w) | (s, f, w) <- L.zip3 programs fs wanted ]
-  where
-    -- The first words of each, without the names.
-    messages w = ordNub [ T.unpack (T.unwords (take 7 (filter (T.all (/= '\'')) (T.words (T.takeWhile (`notElem` ("\"\\" :: [Char])) m))))) | m <- drop 1 (T.splitOn "), \"" w), not ("right" `T.isPrefixOf` w) ]
 
 expectedWhole :: Text -> Text
 expectedWhole source = case resolveProgram Exported "t" src of
@@ -352,16 +300,3 @@ renumbered t = case T.splitOn "\"dictionary " t of
       ("", _)      -> (seen, "\"dictionary " <> part)
       (n, rest) -> let i = Map.findWithDefault (Map.size seen) n seen
                       in (Map.insert n i seen, "\"dictionary " <> show i <> rest)
-
--- | Sources with what the Haskell compiler makes of them.
-judged :: (Text -> Text) -> [Text] -> [(Text, Text)]
-judged expected sources = [ (s, expected s) | s <- sources ]
-
-agree :: ([Text] -> IO (Either Text [Text])) -> [(Text, Text)] -> Expectation
-agree run programs = do
-  found <- run (map fst programs)
-  map disagreements found `shouldBe` Right []
-  where
-    disagreements fs =
-      [ "wrong number of results" | length fs /= length programs ] <>
-      [ s <> "\n" <> difference f w | ((s, w), f) <- zip programs fs, f /= w ]

@@ -1,0 +1,435 @@
+-- From Core to a WebAssembly module, as in the Haskell compiler (Primordial.Codegen.Wasm).
+--
+-- All values are (ref null eq):
+--
+-- - integers and characters: a struct with an i64
+-- - strings: an array of bytes, in UTF-8
+-- - constructors, tuples and booleans: a struct with a tag and an array of fields
+-- - functions: a struct with a reference to the code and an array of the variables that it uses. All functions have one parameter;
+--   those with several are functions of functions. Calls in tail position are tail calls.
+-- - thunks, for what isn't evaluated yet: a struct with a reference to the code and a payload, both of which change. First the payload is
+--   the variables that the code uses, while the code runs it is null, and then the code is null and the payload is the value.
+--
+-- Calling a function or running the code of a thunk gives an evaluated value, never a thunk. Variables, fields and arguments can hold
+-- thunks, and go through force where the value is needed. evaluate makes code that evaluates, and delay code that may not.
+--
+-- The module has no imports. It exports init (to be run first), functions that get the globals that were asked for, apply, and
+-- functions with which the host makes and looks at values. Those evaluate, so the host never sees a thunk, but any of them can run code of
+-- the program.
+module Generate (generate) where
+
+import Prelude hiding (call)
+import Bytes (Bytes)
+import Core (Prim(..), CPat(..), Core(..))
+import Encode
+  ( eqRef, FunctionBody, functionBody, Export(..), WasmModule(..), encodeModule, Code, none, codes, unreachable, block
+  , valueBlock, ifThenElse, br, brIf, call, returnCall, discard, localGet, localSet, localTee, globalGet, globalSet, i32Const
+  , i64Const, refFunc, refTest, refCast, structNew, structGet, arrayNewDefault, arrayNewFixed, arrayGet, arrayGetU, arraySet
+  , arrayLen )
+import Helpers (each, distinct)
+import Map (Map)
+import Runtime
+  ( arrayType, conType, intType, bytesType, functionCodeType, functionType, thunkCodeType, thunkType, getterType, initType
+  , applyFunction, compareFunction, fromListFunction, appendFunction, sliceFunction, divideFunction, moduloFunction
+  , forceFunction, peekFunction, errorGlobal, hostBoundary, library, libraryTypes, libraryTexts, libraryExports, textFrom
+  , boxInt, unboxInt, functionVars, thunkVars, wrap, extendU, i32eqz, i32ne, i32ltS, i32leS, i32gtS, i32geS, i32and, i64ne
+  , i64add, i64sub, i64mul, i64and, i64or, i64shl, i64shrS )
+import Set (Set)
+import Steps (Steps, runSteps, getState, change, stop)
+import Strictness (Marked(..), Shape(..), signatures, mark)
+
+-- What doesn't change: the numbers of the globals, and which of them are functions.
+data Env = Env { globals : Map String Int, lambdas : Set String }
+
+data State = State
+  { -- The functions that are finished, by number, and the number of the next one
+    finished : Map Int (Int, FunctionBody)
+  , nextFunction : Int
+    -- What texts are made from, the last one first, and how many there are
+  , texts : [String]
+  , textCount : Int
+  , function : Function
+  }
+
+-- The function that is being made. All of its locals hold values.
+data Function = Function
+  { nextLocal : Int
+    -- The local for each variable
+  , localFor : Map Int Int
+    -- How many blocks are around this place
+  , depth : Int
+    -- Where to go when a match fails, the innermost first
+  , failures : [Failure]
+    -- Locals that are known not to hold a thunk
+  , evaluated : Set Int
+  }
+
+-- How many blocks are around the block that failing ends, and which locals have been evaluated on every way there so far,
+-- if there is one.
+data Failure = Failure Int (Maybe (Set Int))
+
+type Make r a = Steps State (Result String r) a
+
+newFunction : Int -> Map Int Int -> Function
+newFunction parameters locals = Function parameters locals 0 [] Set.empty
+
+wrong : String -> Make r a
+wrong message = stop (Err ("internal error: " <> message))
+
+inFunction : (Function -> a) -> Make r a
+inFunction f = getState >>= \s -> pure (f s.function)
+
+changeFunction : (Function -> Function) -> Make r ()
+changeFunction f = change (\s -> (\new -> s { function = new }) $! f s.function)
+
+-- A new local for a variable
+bindLocal : Int -> Make r Int
+bindLocal v = do
+  w <- freshLocal
+  alias v w
+  pure w
+
+freshLocal : Make r Int
+freshLocal = do
+  w <- inFunction (\f -> f.nextLocal)
+  changeFunction (\f -> f { nextLocal = w + 1 })
+  pure w
+
+-- Locals only change by being evaluated, so a variable can share that of another one.
+alias : Int -> Int -> Make r ()
+alias v w = changeFunction (\f -> (\ls -> f { localFor = ls }) $! Map.insert v w f.localFor)
+
+localOf : Int -> Make r Int
+localOf v = inFunction (\f -> Map.lookup v f.localFor) >>= \found -> case found of
+  Just w -> pure w
+  Nothing -> wrong ("unbound variable " <> showInt v)
+
+globalOf : Env -> String -> Make r Int
+globalOf env n = case Map.lookup n env.globals of
+  Just g -> pure g
+  Nothing -> wrong ("unknown global " <> n)
+
+isEvaluated : Int -> Make r Bool
+isEvaluated w = inFunction (\f -> Set.member w f.evaluated)
+
+markEvaluated : Int -> Make r ()
+markEvaluated w = changeFunction (\f -> (\ws -> f { evaluated = ws }) $! Set.insert w f.evaluated)
+
+-- Inside of some more blocks.
+nested : Int -> Make r a -> Make r a
+nested n make = do
+  changeFunction (\f -> (\d -> f { depth = d }) $! f.depth + n)
+  x <- make
+  changeFunction (\f -> (\d -> f { depth = d }) $! f.depth - n)
+  pure x
+
+-- For code that may not run: what it evaluates isn't known to be evaluated after it.
+scoped : Make r a -> Make r a
+scoped make = do
+  before <- inFunction (\f -> f.evaluated)
+  x <- make
+  changeFunction (\f -> f { evaluated = before })
+  pure x
+
+-- The number of the block to leave when a match fails. What is evaluated by now still is if it does.
+failing : Make r Int
+failing = inFunction (\f -> (f.failures, f.depth, f.evaluated)) >>= \(all, here, now) -> case all of
+  [] -> wrong "a match fails outside of an alternative"
+  Failure level before :: rest -> do
+    let ws = case before of
+          Nothing -> now
+          Just others -> Set.intersection now others
+    changeFunction (\f -> ws `seq` f { failures = Failure level (Just ws) :: rest })
+    pure (here - level)
+
+textOf : String -> Make r Code
+textOf s = do
+  n <- getState >>= \state -> pure state.textCount
+  change (\state -> (\k -> state { texts = s :: state.texts, textCount = k }) $! n + 1)
+  pure (textFrom n (Bytes.size (Bytes.fromString s)))
+
+-- Expressions
+
+-- Code that evaluates and leaves the value on the stack, or returns it, if this is the last thing that the function does.
+evaluate : Env -> Bool -> Marked -> Make r Code
+evaluate env isLast (Marked free shape) = case shape of
+  MLocal v -> do
+    w <- localOf v
+    done <- isEvaluated w
+    if done then pure (localGet w)
+      else if isLast then pure (localGet w <> returnCall forceFunction)
+      else map (\c -> c <> localGet w) (forceLocal w)
+  MGlobal n -> map (\g -> globalGet g <> (if Set.member n env.lambdas then none
+    else if isLast then returnCall forceFunction else call forceFunction)) (globalOf env n)
+  MInt n -> pure (i64Const n <> structNew intType)
+  MStr s -> textOf s
+  MApp f as -> do
+    f2 <- evaluate env False f
+    as2 <- each (\(strict, a) -> if strict then evaluate env False a else delay env a) as
+    pure (f2 <> applying as2)
+  MLam ps b -> lambda env free ps b
+  MLet v _ (Marked _ (MLocal u)) b -> localOf u >>= alias v >>= \_ -> evaluate env isLast b
+  MLet v strict r b -> do
+    now <- if strict then pure True else isValue env r
+    r2 <- if now then evaluate env False r else delay env r
+    w <- bindLocal v
+    _ <- if now then markEvaluated w else pure ()
+    b2 <- evaluate env isLast b
+    pure (r2 <> localSet w <> b2)
+  MLetRec bs b -> do
+    ws <- each (\(v, r) -> bindLocal v >>= \w -> (if isLambda r then markEvaluated w else pure ()) >>= \_ -> pure (w, r)) bs
+    made <- each (\(w, r@(Marked rFree _)) -> do
+      let vs = Set.toList rFree
+      k <- if isLambda r then liftLambda env r vs else liftThunk env r vs
+      pure (w, isLambda r, vs, refFunc k <> i32Const (length vs) <> arrayNewDefault arrayType
+        <> structNew (if isLambda r then functionType else thunkType) <> localSet w)) ws
+    filled <- each (\(w, isFunction, vs, _) -> map codes (each (\(i, v) -> map (\source ->
+      codes [localGet w, if isFunction then functionVars else thunkVars, i32Const i, localGet source, arraySet arrayType]) (localOf v)) (numbered vs))) made
+    b2 <- evaluate env isLast b
+    pure (codes (map (\(_, _, _, c) -> c) made) <> codes filled <> b2)
+  MCon tag fs -> map (\fs2 -> i32Const tag <> codes fs2 <> arrayNewFixed arrayType (length fs) <> structNew conType) (each (delay env) fs)
+  MPrim PSeq [a, b] -> do
+    a2 <- evaluate env False a
+    b2 <- evaluate env isLast b
+    pure (a2 <> discard <> b2)
+  MPrim p as -> primitive env p as
+  MIf c a b -> do
+    c2 <- condition env c
+    a2 <- scoped (nested 1 (evaluate env isLast a))
+    b2 <- scoped (nested 1 (evaluate env isLast b))
+    pure (c2 <> ifThenElse eqRef a2 b2)
+  MMatch v p b -> do
+    w <- localOf v
+    p2 <- match w p
+    b2 <- evaluate env isLast b
+    pure (p2 <> b2)
+  MGuard c b -> do
+    c2 <- condition env c
+    n <- failing
+    b2 <- evaluate env isLast b
+    pure (c2 <> i32eqz <> brIf n <> b2)
+  MAlt a b -> do
+    (before, here) <- inFunction (\f -> (f.failures, f.depth))
+    changeFunction (\f -> f { failures = Failure (here + 2) Nothing :: before })
+    (a2, reached) <- scoped (nested 2 (evaluate env isLast a) >>= \c -> map (\fs -> (c, case fs of
+      Failure _ ws :: _ -> ws
+      [] -> Nothing)) (inFunction (\f -> f.failures)))
+    changeFunction (\f -> f { failures = before })
+    b2 <- scoped ((case reached of
+      Just ws -> changeFunction (\f -> f { evaluated = ws })
+      Nothing -> pure ()) >>= \_ -> nested 1 (evaluate env isLast b))
+    pure (valueBlock eqRef (block (a2 <> br 1) <> b2))
+  MFail -> map br failing
+  MError message -> map (\m -> m <> globalSet errorGlobal <> unreachable) (textOf message)
+  where
+    applying as = case as of
+      [] -> none
+      [a] -> a <> (if isLast then returnCall applyFunction else call applyFunction)
+      a :: rest -> a <> call applyFunction <> applying rest
+
+numbered : [a] -> [(Int, a)]
+numbered xs = go 0 xs
+  where
+    go _ [] = []
+    go i (x :: rest) = (i, x) :: go (i + 1) rest
+
+isLambda : Marked -> Bool
+isLambda (Marked _ shape) = case shape of
+  MLam _ _ -> True
+  _ -> False
+
+-- Code for a value that may not be needed: a thunk, unless evaluating it now is no more work than that and can't go wrong.
+delay : Env -> Marked -> Make r Code
+delay env m@(Marked free shape) = isValue env m >>= \now ->
+  if now then evaluate env False m else case shape of
+    MLocal v -> map localGet (localOf v)
+    MGlobal n -> map globalGet (globalOf env n)
+    _ | isArithmetic m -> speculate
+      | otherwise -> thunk
+  where
+    thunk = let vs = Set.toList free in liftThunk env m vs >>= \k -> capture k vs thunkType
+    -- Arithmetic is done now if it turns out that its operands are evaluated. Otherwise a counter that is passed along
+    -- without being needed, as in from n = n :: from (n + 1), would become a chain of thunks.
+    speculate = do
+      ws <- map distinct (each localOf (Set.toList free))
+      known <- each (\w -> map (\done -> (w, done)) (isEvaluated w)) ws
+      let pending = map (\(w, _) -> w) (filter (\(_, done) -> not done) known)
+      now <- scoped (each markEvaluated pending >>= \_ -> evaluate env False m)
+      later <- thunk
+      pure (codes (map (\w -> localGet w <> call peekFunction <> localTee w <> refTest intType) pending)
+        <> codes (replicate (length pending - 1) i32and) <> ifThenElse eqRef now later)
+
+-- Whether this is a value already, or arithmetic with values. Division, looking into a string and comparing aren't in that, because
+-- they can fail or evaluate something that does.
+isValue : Env -> Marked -> Make r Bool
+isValue env m@(Marked free shape) = case shape of
+  MLocal v -> localOf v >>= isEvaluated
+  MGlobal n -> pure (Set.member n env.lambdas)
+  MInt _ -> pure True
+  MStr _ -> pure True
+  MLam _ _ -> pure True
+  MCon _ _ -> pure True
+  MPrim _ _ | isArithmetic m -> map (all (\done -> done)) (each (\v -> localOf v >>= isEvaluated) (Set.toList free))
+  _ -> pure False
+
+-- Nothing but arithmetic that can't fail, with variables and numbers.
+isArithmetic : Marked -> Bool
+isArithmetic (Marked _ shape) = case shape of
+  MPrim p as -> elem p [PAdd, PSub, PMul, PNeg, PBitAnd, PBitOr, PShl, PShr] && all (\a@(Marked _ operand) -> case operand of
+    MLocal _ -> True
+    MInt _ -> True
+    _ -> isArithmetic a) as
+  _ -> False
+
+-- Evaluate what is in a local, unless it is known to be evaluated.
+forceLocal : Int -> Make r Code
+forceLocal w = isEvaluated w >>= \done -> if done then pure none else
+  markEvaluated w >>= \_ -> pure (localGet w <> call forceFunction <> localSet w)
+
+-- A Bool as an i32.
+condition : Env -> Marked -> Make r Code
+condition env m@(Marked _ shape) = case shape of
+  MPrim p [a, b] -> (case comparison p of
+    Just test -> compared env a b test
+    Nothing -> tested)
+  _ -> tested
+  where
+    tested = map (\c -> c <> refCast conType <> structGet conType 0) (evaluate env False m)
+
+compared : Env -> Marked -> Marked -> Code -> Make r Code
+compared env a b test = do
+  a2 <- evaluate env False a
+  b2 <- evaluate env False b
+  pure (a2 <> b2 <> call compareFunction <> test)
+
+-- What makes an i32 for a Bool of the result of comparing, which is negative, 0 or positive.
+comparison : Prim -> Maybe Code
+comparison p = case p of
+  PEq -> Just i32eqz
+  PNe -> Just (i32Const 0 <> i32ne)
+  PLt -> Just (i32Const 0 <> i32ltS)
+  PLe -> Just (i32Const 0 <> i32leS)
+  PGt -> Just (i32Const 0 <> i32gtS)
+  PGe -> Just (i32Const 0 <> i32geS)
+  _ -> Nothing
+
+primitive : Env -> Prim -> [Marked] -> Make r Code
+primitive env p as = case (comparison p, as) of
+  (Just test, [a, b]) -> map (\c -> c <> arrayNewFixed arrayType 0 <> structNew conType) (compared env a b test)
+  _ -> each (evaluate env False) as >>= \cs -> case (p, cs) of
+    (PAdd, [a, b]) -> arithmetic i64add a b
+    (PSub, [a, b]) -> arithmetic i64sub a b
+    (PMul, [a, b]) -> arithmetic i64mul a b
+    (PDiv, [a, b]) -> arithmetic (call divideFunction) a b
+    (PMod, [a, b]) -> arithmetic (call moduloFunction) a b
+    (PBitAnd, [a, b]) -> arithmetic i64and a b
+    (PBitOr, [a, b]) -> arithmetic i64or a b
+    (PShl, [a, b]) -> arithmetic i64shl a b
+    (PShr, [a, b]) -> arithmetic i64shrS a b
+    (PNeg, [a]) -> pure (i64Const 0 <> a <> unboxInt <> i64sub <> boxInt)
+    (PStrLen, [a]) -> pure (a <> refCast bytesType <> arrayLen <> extendU <> boxInt)
+    (PStrAt, [s, i]) -> pure (s <> refCast bytesType <> i <> unboxInt <> wrap <> arrayGetU bytesType <> extendU <> boxInt)
+    (PStrFromList, [l]) -> pure (l <> call fromListFunction)
+    (PStrAppend, [a, b]) -> pure (a <> b <> call appendFunction)
+    (PStrSlice, [s, i, n]) -> pure (s <> i <> n <> call sliceFunction)
+    _ -> wrong ("bad primitive application " <> show p)
+  where
+    arithmetic f a b = pure (a <> unboxInt <> b <> unboxInt <> f <> boxInt)
+
+-- Test the value in a local, which is only evaluated if the pattern looks at it, and bind variables.
+match : Int -> CPat -> Make r Code
+match w p = case p of
+  CPAny -> pure none
+  CPBind v -> map (\_ -> none) (alias v w)
+  CPAs v q -> alias v w >>= \_ -> match w q
+  CPInt n -> do
+    forced <- forceLocal w
+    d <- failing
+    pure (forced <> localGet w <> unboxInt <> i64Const n <> i64ne <> brIf d)
+  CPStr s -> do
+    forced <- forceLocal w
+    d <- failing
+    s2 <- textOf s
+    pure (forced <> localGet w <> s2 <> call compareFunction <> brIf d)
+  CPCon tag several ps -> do
+    forced <- forceLocal w
+    test <- if several
+      then map (\d -> localGet w <> refCast conType <> structGet conType 0 <> i32Const tag <> i32ne <> brIf d) failing
+      else pure none
+    fields <- each (\(i, q) -> case q of
+      CPAny -> pure none
+      _ -> do
+        t <- freshLocal
+        inside <- match t q
+        pure (localGet w <> refCast conType <> structGet conType 1 <> i32Const i <> arrayGet arrayType <> localSet t <> inside)) (numbered ps)
+    pure (forced <> test <> codes fields)
+
+-- Functions and thunks
+
+lambda : Env -> Set Int -> [Int] -> Marked -> Make r Code
+lambda env free ps b = let vs = Set.toList free in liftLambda env (Marked free (MLam ps b)) vs >>= \k -> capture k vs functionType
+
+-- Make a function or a thunk from its code and the variables that it uses.
+capture : Int -> [Int] -> Int -> Make r Code
+capture k vs t = map (\ws -> refFunc k <> codes (map localGet ws) <> arrayNewFixed arrayType (length vs) <> structNew t) (each localOf vs)
+
+-- The code of a function gets the variables that it uses and the first argument. Other parameters become functions inside of it.
+liftLambda : Env -> Marked -> [Int] -> Make r Int
+liftLambda env (Marked _ shape) vs = case shape of
+  MLam [p] b -> liftCode env functionCodeType 2 (Map.singleton p 1) vs b
+  MLam (p :: ps) b@(Marked free _) -> liftCode env functionCodeType 2 (Map.singleton p 1) vs
+    (Marked (foldl (\others q -> Set.delete q others) free ps) (MLam ps b))
+  _ -> wrong "not a function"
+
+liftThunk : Env -> Marked -> [Int] -> Make r Int
+liftThunk env m vs = liftCode env thunkCodeType 1 Map.empty vs m
+
+-- Make a function of its own of an expression, and give its number. Its first parameter is an array of the variables that it uses. Those that
+-- are evaluated where they are put into that are known to be evaluated in it.
+liftCode : Env -> Int -> Int -> Map Int Int -> [Int] -> Marked -> Make r Int
+liftCode env t parameters locals vs body = do
+  k <- map (\s -> s.nextFunction) getState
+  change (\s -> s { nextFunction = k + 1 })
+  known <- each (\v -> localOf v >>= isEvaluated) vs
+  outer <- inFunction (\f -> f)
+  changeFunction (\_ -> newFunction parameters locals)
+  loads <- each (\(i, (v, done)) -> do
+    w <- bindLocal v
+    if done then markEvaluated w else pure ()
+    pure (localGet 0 <> i32Const i <> arrayGet arrayType <> localSet w)) (numbered (zip vs known))
+  code <- evaluate env True body
+  count <- inFunction (\f -> f.nextLocal - parameters)
+  change (\s -> (\b -> (\fs -> s { finished = fs, function = outer }) $! Map.insert k (t, b) s.finished)
+    $! functionBody (replicate count eqRef) (codes loads <> code))
+  pure k
+
+-- A program as a module. The first argument has the globals that the host can get, with what they are called for it. A program doesn't have to
+-- define them.
+--
+-- init only makes values: functions, and thunks for everything else. So their order doesn't matter, and they can refer to themselves.
+generate : [(String, String)] -> [(String, Core)] -> Result String Bytes
+generate wanted definitions = runSteps (each initialized marked) finish
+  (State Map.empty (length library) (reverse libraryTexts) (length libraryTexts) (newFunction 0 Map.empty))
+  where
+    sigs = signatures definitions
+    marked = map (\(n, c) -> (n, mark sigs c)) definitions
+    env = Env (foldl (\m (i, (n, _)) -> Map.insert n (i + 1) m) Map.empty (numbered definitions))
+      (Set.fromList (mapMaybe (\(n, c) -> case c of
+        CLam _ _ -> Just n
+        _ -> Nothing) definitions))
+    initialized (n, m) = do
+      k <- if isLambda m then liftLambda env m [] else liftThunk env m []
+      made <- capture k [] (if isLambda m then functionType else thunkType)
+      g <- globalOf env n
+      pure (made <> globalSet g)
+    getters = mapMaybe (\(name, n) -> map (\g -> (name, g)) (Map.lookup n env.globals)) wanted
+    finish code s = let start = s.nextFunction in Ok (encodeModule (WasmModule
+      { types = libraryTypes
+      , functions = concat
+          [ library, Map.elems s.finished, [(initType, functionBody [] (codes code))]
+          , map (\(_, g) -> (getterType, functionBody [] (globalGet g <> returnCall forceFunction))) getters ]
+      , globals = length definitions + 1
+      , exports = libraryExports ++ [Export "init" start] ++ map (\(i, (name, _)) -> Export ("get_" <> name) (start + 1 + i)) (numbered getters)
+      , texts = reverse s.texts
+      , custom = [("primordial.boundary", showInt hostBoundary)]
+      }))
