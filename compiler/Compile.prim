@@ -1,5 +1,5 @@
 -- The whole compiler: from the text of a program to a module, or the errors as text, as Primordial.Compile in the Haskell compiler.
-module Compile (prepare, compileModule, compileProgram, renderProblem, renderWrong) where
+module Compile (prepare, compileModule, compileProgram, typesOf, parseOld, renderProblem, renderWrong) where
 
 import Bytes (Bytes)
 import Check
@@ -11,8 +11,8 @@ import Fixity (FixityError(..))
 import Generate (generate)
 import Load
 import Map
-import NewConstructors (Old)
-import Parser (ParseError(..))
+import NewConstructors (Old, oldVersion)
+import Parser (ParseError(..), parseModules)
 import Syntax (Span(..), Name(..), Type(..), noSpan, preludeModule)
 import Typecheck (hasType)
 import Types (renderScheme)
@@ -46,6 +46,19 @@ compileProgram base files old text = do
     resolver = ofPrelude "Resolver"
     effect = TApp noSpan (TApp noSpan (ofPrelude "Eff") (TVar noSpan (Name "r"))) (TTuple noSpan [])
     ofPrelude name = TCon noSpan (Global preludeModule name)
+
+-- The definitions of the program itself, not of the modules that it imports, with their types.
+typesOf : Check.Base -> Files -> Maybe Old -> String -> Result String [String]
+typesOf base files old text = mapErr (renderWrong files) (Check.check base old text) >>= \c ->
+  Ok (concatMap (\(name, t) -> case name of
+    Global m n | m == c.program -> [n <> " : " <> renderScheme t]
+    _ -> []) (Map.toList c.types))
+
+-- The version of a program that another is made from, for comparing them. It only has to parse.
+parseOld : Files -> String -> Result String Old
+parseOld files text = case parseModules text of
+  Err e -> Err (renderProblem files (Load.NotParsed Nothing e))
+  Ok ms -> Ok (oldVersion ms)
 
 infixr 0 -->
 

@@ -1,0 +1,73 @@
+-- Sets. Comes with the compiler, for programs that import it: import Set (Set)
+module Set
+  ( Set, empty, singleton, fromList, toList, null, size, member, notMember, insert, delete
+  , union, difference, intersection, filter
+  , keysOf, toMap, restrictKeys, withoutKeys
+  ) where
+
+import Prelude hiding (null, filter)
+import Map (Map)
+
+data Set a = Set (Map a ()) deriving (Eq)
+
+instance Show a => Show (Set a) where
+  show s = "Set.fromList " <> show (toList s)
+  showArg s = "(" <> show s <> ")"
+
+empty : Set a
+empty = Set Map.empty
+
+singleton : a -> Set a
+singleton x = Set (Map.singleton x ())
+
+fromList : Ord a => [a] -> Set a
+fromList xs = Set (Map.fromList (map (\x -> (x, ())) xs))
+
+-- In order.
+toList : Set a -> [a]
+toList (Set m) = Map.keys m
+
+null : Set a -> Bool
+null (Set m) = Map.null m
+
+size : Set a -> Int
+size (Set m) = Map.size m
+
+member : Ord a => a -> Set a -> Bool
+member x (Set m) = Map.member x m
+
+notMember : Ord a => a -> Set a -> Bool
+notMember x (Set m) = Map.notMember x m
+
+insert : Ord a => a -> Set a -> Set a
+insert x (Set m) = Set $! Map.insert x () m
+
+delete : Ord a => a -> Set a -> Set a
+delete x (Set m) = Set $! Map.delete x m
+
+union : Ord a => Set a -> Set a -> Set a
+union (Set a) (Set b) = Set $! Map.union a b
+
+-- What is in the first but not in the second.
+difference : Ord a => Set a -> Set a -> Set a
+difference (Set a) (Set b) = Set $! Map.difference a b
+
+intersection : Ord a => Set a -> Set a -> Set a
+intersection (Set a) (Set b) = Set $! Map.intersection a b
+
+filter : (a -> Bool) -> Set a -> Set a
+filter p (Set m) = Set (Map.filterWithKey (\x _ -> p x) m)
+
+-- Sets and maps
+
+keysOf : Map k v -> Set k
+keysOf m = Set (map (\_ -> ()) m)
+
+-- A map with these keys.
+toMap : (k -> v) -> Set k -> Map k v
+toMap f (Set m) = Map.mapWithKey (\k _ -> f k) m
+
+-- What a map has at these keys, or at all others.
+restrictKeys, withoutKeys : Ord k => Map k v -> Set k -> Map k v
+restrictKeys m (Set s) = Map.intersection m s
+withoutKeys m (Set s) = Map.difference m s

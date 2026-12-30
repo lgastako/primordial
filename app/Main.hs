@@ -12,6 +12,7 @@ import Options.Applicative ( Parser
                            , ParserInfo
                            , auto
                            , command
+                           , eitherReader
                            , execParser
                            , flag'
                            , fullDesc
@@ -59,26 +60,29 @@ import Primordial.Compile       ( Old
                                 , checkProgramSince
                                 , checkedDefinitions
                                 , compileModuleSince
-                                , compileProgram
                                 , compileProgramSince
                                 , parseOld
                                 , parseWithPrelude
                                 )
 import Primordial.Host          ( withHostDir )
 import Primordial.Join          ( joinProgram )
-import Primordial.SelfHosted    ( writeCompiler )
+import Primordial.SelfHosted    ( Outcome(..)
+                                , Wanted(..)
+                                , compileFiles
+                                , writeCompiler
+                                )
 import Primordial.Syntax.Files  ( Files )
 import Primordial.Syntax.Pretty ( renderModules )
 import Primordial.Typecheck      ( renderScheme )
 
 data Cmd
-  = Build FilePath (Maybe FilePath) AsProgram Since
-  | Check FilePath ShowTypes Since
+  = Build FilePath (Maybe FilePath) AsProgram Since With
+  | Check FilePath ShowTypes Since With
   | Compiler FilePath
-  | Run FilePath FilePath StartFrom
+  | Run FilePath FilePath StartFrom With
   | Docs
   | Parse FilePath DumpAst
-  | Serve FilePath FilePath Port Address StartFrom
+  | Serve FilePath FilePath Port Address StartFrom With
   | Show
   deriving (Show)
 
@@ -87,6 +91,11 @@ type AsProgram = Bool
 
 -- | The source that a program was made from, to compare it with.
 type Since = Maybe FilePath
+
+-- | Which compiler to use: v0, which is this executable, the one that is written in the language
+-- itself, or both, to compare them. Then v0 counts.
+data With = Both | V0 | Own
+  deriving (Show)
 
 -- | Which version of a program to start, if versions of it have been kept.
 data StartFrom
@@ -144,6 +153,17 @@ buildP = Build
                            <> help "Where to write the module (default: FILE with .wasm)"))
   <*> switch (long "program" <> help "Require a main (and resume) that the host can run")
   <*> sinceP
+  <*> withP
+
+withP :: Parser With
+withP = option (eitherReader which) (long "with" <> metavar "COMPILER" <> value Both
+  <> help "both (default): compare the two compilers, and use what v0 makes; v0; or own, the one that is written in the language itself")
+  where
+    which = \case
+      "both" -> Right Both
+      "v0"   -> Right V0
+      "own"  -> Right Own
+      _      -> Left "it has to be both, v0 or own"
 
 sinceP :: Parser Since
 sinceP = optional (strOption (long "since" <> metavar "OLD"
@@ -154,6 +174,7 @@ runP = Run
   <$> strArgument (metavar "FILE")
   <*> bindingsP
   <*> startFromP
+  <*> withP
 
 bindingsP :: Parser FilePath
 bindingsP = strOption (long "bindings" <> short 'b' <> metavar "BINDINGS"
@@ -172,6 +193,7 @@ checkP = Check
   <$> strArgument (metavar "FILE")
   <*> switch (long "types" <> help "Print the inferred type of each top-level definition")
   <*> sinceP
+  <*> withP
 
 compilerP :: Parser Cmd
 compilerP = Compiler
@@ -193,6 +215,7 @@ serveP = Serve
   <*> portP
   <*> addressP
   <*> startFromP
+  <*> withP
 
 showP :: Parser Cmd
 showP = pure Show
@@ -216,28 +239,18 @@ addressP = strOption . mconcat $
 
 run :: Cmd -> IO ()
 run = \case
-  Build file out asProgram since -> do
-    (files, src) <- readProgram file
-    old   <- join <$> for since (readOld >=> \case
-      -- The language may have changed since then, which is no reason not to go on.
-      Left err -> Nothing <$ putErrText ("not compared with the old version, because it can't be read:\n" <> err)
-      Right o  -> pure (Just o))
-    bytes <- either die pure ((if asProgram then compileProgramSince else compileModuleSince) old files src)
+  Build file out asProgram since with -> do
+    (bytes, _) <- compiled with (if asProgram then AProgram else AnyModule) file since
     let target = fromMaybe (dropExtension file <> ".wasm") out
     BS.writeFile target bytes
     putText ("wrote " <> cs target)
-  Check file showTypes since -> do
-    (files, src) <- readProgram file
-    old          <- for since (readOld >=> either die pure)
-    checked      <- either die pure (checkProgramSince old files src)
-    if showTypes
-      then for_ (checkedDefinitions checked) $ \(name, scheme) ->
-        putText (name <> " : " <> renderScheme scheme)
-      else putText "ok"
+  Check file showTypes since with -> outcome with Types file since >>= \case
+    Typed types | showTypes -> for_ types putText
+    result                  -> void (accepted result) >> putText "ok"
   Compiler dir -> do
-    writeCompiler dir >>= either die pure
+    writeCompiler dir
     putText ("wrote " <> cs (dir </> "compiler.wasm"))
-  Run file bindings start -> runHost "main.mjs" file bindings (startArgs start)
+  Run file bindings start with -> runHost with "main.mjs" file bindings (startArgs start)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do
     (files, src) <- readProgram file
@@ -245,8 +258,8 @@ run = \case
     if dumpAst
       then for_ ms (putText . show)
       else putStr (renderModules ms)
-  Serve file bindings port address start ->
-    runHost "serve.mjs" file bindings (["--port", show port, "--listen", address] <> startArgs start)
+  Serve file bindings port address start with ->
+    runHost with "serve.mjs" file bindings (["--port", show port, "--listen", address] <> startArgs start)
   Show -> putText "Showing the application"
 
 -- | The host's arguments for the version to start from.
@@ -258,10 +271,9 @@ startArgs = \case
 
 -- | Compile a program and pass it to one of the host's scripts, with the
 -- bindings and more arguments. Exits when the script does.
-runHost :: FilePath -> FilePath -> FilePath -> [[Char]] -> IO ()
-runHost script file bindings args = do
-  (files, src) <- readProgram file
-  bytes        <- either die pure (compileProgram files src)
+runHost :: With -> FilePath -> FilePath -> FilePath -> [[Char]] -> IO ()
+runHost with script file bindings args = do
+  (bytes, src) <- compiled with AProgram file Nothing
   tmp          <- getTemporaryDirectory
   uuid         <- UUID.nextRandom
   -- The source is what was compiled: the files of all modules, joined.
@@ -273,6 +285,58 @@ runHost script file bindings args = do
               withHostDir (\dir -> runNode (dir </> script) (given <> args)))
             `finally` for_ [wasm, source] (\f -> whenM (doesFileExist f) (removeFile f))
   exitWith code
+
+-- | The module of a program and the text that it was made from, or exits with the errors.
+compiled :: With -> Wanted -> FilePath -> Since -> IO (ByteString, Text)
+compiled with wanted file since = outcome with wanted file since >>= accepted >>= \case
+  Made bytes src -> pure (bytes, src)
+  _              -> die "there is no module"
+
+accepted :: Outcome -> IO Outcome
+accepted = \case
+  Rejected errs -> die errs
+  Broken why    -> die ("the compiler failed: " <> why)
+  result        -> pure result
+
+outcome :: With -> Wanted -> FilePath -> Since -> IO Outcome
+outcome with wanted file since = case with of
+  V0  -> byV0
+  Own -> do
+    (own, notes) <- byOwn
+    own <$ unless (T.null notes) (putErrText notes)
+  Both -> do
+    -- Files that can't be read end this one, so there is nothing to compare then.
+    (counts, (own, _)) <- concurrently byV0 byOwn
+    counts <$ unless (agree own counts) (disagree own counts)
+  where
+    byOwn = compileFiles wanted file since
+    byV0  = compileWithV0 wanted file since
+    -- The words of the errors aren't compared.
+    agree (Rejected _) (Rejected _) = True
+    agree a b                       = a == b
+    disagree own counts = putErrText . unwords $
+      [ "the two compilers disagree about this program: the one written in the language itself", said own <> ", but v0", said counts <> "."
+      , "v0 counts. This is a mistake in primordial." ]
+    said = \case
+      Made bytes _ -> "made a module of " <> show (BS.length bytes) <> " bytes"
+      Typed _      -> "found no errors"
+      Rejected _   -> "found errors"
+      Broken why   -> "failed (" <> why <> ")"
+
+compileWithV0 :: Wanted -> FilePath -> Since -> IO Outcome
+compileWithV0 wanted file since = do
+  (files, src) <- readProgram file
+  old          <- join <$> for since (readOld >=> \case
+    Right o -> pure (Just o)
+    Left err
+      | wanted == Types -> die err
+      -- The language may have changed since then, which is no reason not to go on.
+      | otherwise       -> Nothing <$ putErrText ("not compared with the old version, because it can't be read:\n" <> err))
+  let result = case wanted of
+        AProgram  -> (`Made` src) <$> compileProgramSince old files src
+        AnyModule -> (`Made` src) <$> compileModuleSince old files src
+        Types     -> Typed . map (\(name, t) -> name <> " : " <> renderScheme t) . checkedDefinitions <$> checkProgramSince old files src
+  evaluate (either Rejected identity result)
 
 -- | Run a script under Node, with the terminal inherited. A missing node is
 -- reported by 'requireNode'.

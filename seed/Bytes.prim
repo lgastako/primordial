@@ -1,0 +1,66 @@
+-- Bytes, for what isn't text. Comes with the compiler, for programs that import it:
+--
+--   import Bytes (Bytes)
+--
+--   b : Bytes
+--   b = Bytes.append (Bytes.fromList [0, 255]) (Bytes.fromString "hi")
+module Bytes (Bytes, empty, fromList, toList, fromString, size, append, concat, toBase64) where
+
+import Prelude hiding (concat)
+
+-- A string is an array of bytes, too, but always of characters in UTF-8. These can be any, so nothing here gives them as a string.
+data Bytes = Bytes String deriving (Eq, Ord)
+
+instance Show Bytes where
+  show b = "Bytes.fromList " <> show (toList b)
+  showArg b = "(" <> show b <> ")"
+
+instance Semigroup Bytes where
+  (<>) = append
+
+empty : Bytes
+empty = Bytes ""
+
+-- Of each number only the lowest eight bits count.
+fromList : [Int] -> Bytes
+fromList bs = Bytes $! primStrFromList bs
+
+toList : Bytes -> [Int]
+toList (Bytes s) = go 0
+  where
+    go i = if i >= primStrLen s then [] else primStrAt s i :: go (i + 1)
+
+-- The characters in UTF-8.
+fromString : String -> Bytes
+fromString s = Bytes $! s
+
+size : Bytes -> Int
+size (Bytes s) = primStrLen s
+
+append : Bytes -> Bytes -> Bytes
+append (Bytes a) (Bytes b) = Bytes $! primStrAppend a b
+
+-- Joins neighbours until one is left, so that many short ones don't take long.
+concat : [Bytes] -> Bytes
+concat bs = case bs of
+  [] -> empty
+  [b] -> b
+  _ -> concat (pairs [] bs)
+  where
+    pairs done (a :: b :: rest) = (\c -> pairs (c :: done) rest) $! append a b
+    pairs done rest = reverse (rest ++ done)
+
+-- As text, for where nothing else fits.
+toBase64 : Bytes -> String
+toBase64 (Bytes s) = primStrFromList (go 0)
+  where
+    n = primStrLen s
+    go i
+      | i + 2 < n = first i :: second i :: third i :: digit (bitAnd (primStrAt s (i + 2)) 63) :: go (i + 3)
+      | i + 1 < n = [first i, second i, digit (bitAnd (primStrAt s (i + 1)) 15 * 4), 61]
+      | i < n = [first i, digit (bitAnd (primStrAt s i) 3 * 16), 61, 61]
+      | otherwise = []
+    first i = digit (div (primStrAt s i) 4)
+    second i = digit (bitAnd (primStrAt s i) 3 * 16 + div (primStrAt s (i + 1)) 16)
+    third i = digit (bitAnd (primStrAt s (i + 1)) 15 * 4 + div (primStrAt s (i + 2)) 64)
+    digit d = primStrAt "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" d

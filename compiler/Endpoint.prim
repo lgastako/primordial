@@ -1,20 +1,69 @@
 -- The compiler as the host uses it (host/compile-thread.mjs): not a program with effects, but a function that the host applies.
-module Endpoint (main) where
+module Endpoint (main, Wanted(..), Source(..), Answer(..)) where
 
 import Bytes (Bytes)
 import Compile
-import Files
-import NewConstructors
-import Parser
+import Files (oneFile)
+import Join (Joined(..), Search(..))
+
+-- The host knows the order of the constructors of these three.
+
+data Wanted
+  -- A module, of a program for the host to run
+  = AProgram
+  -- A module, whatever the type of its main; the compiler itself is one
+  | AnyModule
+  -- Only the types of the definitions
+  | Types
+  deriving (Eq)
+
+data Source
+  -- All of a program
+  = OneText String
+  -- The path and the text of its own file, which can import modules that are in other files
+  | InFile String String
+
+data Answer
+  = Wrong String
+  -- The file of a module that a program imports, given the path of that program, and what follows when its path and text are known.
+  | Needs String String (Maybe (String, String) -> Answer)
+  -- The module, the text that it was made from, and why it wasn't compared with the old version, if that can't be read.
+  | Made Bytes String (Maybe String)
+  | Typed [String]
 
 -- Given the source of the prelude, and the names and sources of the libraries, those first that others import. What that gives can be
--- used again and again: from the source of a program, and perhaps the version that it was made from, to a module or the errors as text.
-main : String -> [(String, String)] -> String -> Maybe String -> Result String Bytes
+-- used again and again, with a program and perhaps the version that it was made from.
+main : String -> [(String, String)] -> Wanted -> Source -> Maybe Source -> Answer
 main prelude libraries = case Compile.prepare prelude libraries of
-  Err e -> \_ _ -> Err e
-  Ok base -> \source old -> Compile.compileProgram base (Files.oneFile "program.prim") (old >>= parsed) source
+  Err e -> \_ _ _ -> Wrong e
+  Ok base -> \wanted source old -> whole source (\case
+    Err e -> Wrong e
+    Ok program -> case old of
+      Nothing -> answer base wanted program Nothing Nothing
+      Just o -> whole o (\j -> case j >>= (\before -> Compile.parseOld before.files before.text) of
+        Ok before -> answer base wanted program (Just before) Nothing
+        -- The language may have changed since then, which is no reason not to go on.
+        Err e | wanted /= Types -> answer base wanted program Nothing (Just e)
+              | otherwise -> Wrong e))
   where
-    -- The language may have changed since an old version, which is no reason not to go on.
-    parsed old = case Parser.parseModules old of
-      Ok ms -> Just (NewConstructors.oldVersion ms)
-      Err _ -> Nothing
+    answer base wanted program old unread = case wanted of
+        AProgram -> made (Compile.compileProgram base program.files old program.text)
+        AnyModule -> made (Compile.compileModule base program.files old program.text)
+        Types -> (case Compile.typesOf base program.files old program.text of
+          Err e -> Wrong e
+          Ok lines -> Typed lines)
+      where
+        made result = case result of
+          Err e -> Wrong e
+          Ok bytes -> Made bytes program.text unread
+
+-- Goes on with the joined files of a program, or what is wrong with them.
+whole : Source -> (Result String Joined -> Answer) -> Answer
+whole source next = case source of
+  OneText text -> next (Ok (Joined (oneFile "program.prim") text))
+  InFile file text -> go file (Join.joinProgram file text)
+  where
+    go file search = case search of
+      Found j -> next (Ok j)
+      NotJoined e -> next (Err e)
+      Look name found -> Needs file name (\f -> go file (found f))

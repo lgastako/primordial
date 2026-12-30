@@ -132,13 +132,21 @@ export class OwnCompiler {
   }
 
   async build(source, base, signal = undefined) {
+    return (await this.run({ source, base }, signal)).bytes;
+  }
+
+  // Any message to the thread, and its answer. `locate` finds the file of a module, given the path of
+  // the program's own file and the name: a promise of [path, text], or of null.
+  async run(message, signal = undefined, locate = async () => null) {
     const before = this.last;
     const { promise, resolve: done } = Promise.withResolvers();
     this.last = promise;
     try {
       await unlessAborted(before, signal);
       const thread = await unlessAborted(this.thread(), signal);
-      return await this.compute(thread, { source, base }, signal);
+      let answer = await this.compute(thread, message, signal);
+      while (answer.needs) answer = await this.compute(thread, { found: await locate(...answer.needs) }, signal);
+      return answer;
     } finally {
       // Giving up while waiting for another must not let the next one overtake that.
       before.then(done);
@@ -163,7 +171,7 @@ export class OwnCompiler {
       signal?.removeEventListener('abort', cancel);
     }
     if (answer.errors !== undefined) throw new Rejected(answer.errors.trim());
-    return answer.bytes;
+    return answer;
   }
 
   async close() {

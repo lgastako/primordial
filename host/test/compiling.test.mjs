@@ -54,6 +54,29 @@ test('errors in a program are no failure of the compiler', async () => {
   assert.equal(all.length, 1);
 });
 
+test('gives the thread the files that it asks for, before the next program', async () => {
+  const needs = { needs: ['d/p.prim', 'A'] };
+  const { all, start } = threads(({ source, found }) => {
+    if (source === 'files') return needs;
+    if (found === null) return { bytes: 'none' };
+    if (found) return found[1] === 'more' ? needs : { bytes: found[1] };
+    return { bytes: source };
+  });
+  const own = new OwnCompiler(start, parts);
+  const files = [['d/A.prim', 'more'], ['d/A.prim', 'last']];
+  const asked = [];
+  const locate = async (...what) => { asked.push(what); return files.shift() ?? null; };
+  const [answer, next] = await Promise.all([own.run({ source: 'files', base: null }, undefined, locate), own.build('next', null)]);
+  assert.deepEqual([answer.bytes, next], ['last', 'next']);
+  assert.deepEqual(asked, [needs.needs, needs.needs]);
+  assert.deepEqual(all[0].got, ['files', undefined, undefined, 'next']);
+  assert.equal((await own.run({ source: 'files', base: null })).bytes, 'none');
+  // If a file can't be read, that is the end of this program only.
+  await assert.rejects(own.run({ source: 'files', base: null }, undefined, async () => { throw new Error('unreadable'); }), /unreadable/);
+  assert.equal(await own.build('next', null), 'next');
+  assert.equal(all.length, 1);
+});
+
 test('after a trap another thread takes over', async () => {
   const { all, start } = threads(({ source }) => (source === 'deep' ? { failed: 'runtime error: x' } : { bytes: source }));
   const own = new OwnCompiler(start, parts);

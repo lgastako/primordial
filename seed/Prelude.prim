@@ -1,0 +1,1271 @@
+-- The prelude: definitions every program can use without importing anything.
+-- It is a module of its own, compiled with each program. A program that defines a
+-- name that is exported here too has to hide this one to use its own:
+-- import Prelude hiding (name).
+--
+-- What isn't in this list is private, except that the module Handlers can use all of it.
+-- That is what makes the types Eff, Op, Task, Resolver and Handle abstract: programs can
+-- use them, but not see the tokens in them. Everything that would show a token, or send
+-- the host a request that no Op describes, has to stay out of the list, and so do names
+-- that programs have no use for, because a new one can break programs that define it too.
+-- What is built in is exported as well, but for what begins with prim.
+
+module Prelude
+  ( -- booleans and functions
+    not, otherwise, (&&), (||), identity, (.), ($), ($!)
+    -- classes
+  , Eq(..), Ord(..), Ordering(..), Show(..), Semigroup(..), Functor(..), Pointed(..), Applicative(..), Monad(..)
+    -- Maybe and Result
+  , Maybe(..), Result(..), fromMaybe, andThen, mapMaybe, fromOk, mapOk, mapErr, bindResult
+    -- lists
+  , filter, foldr, foldl, (++), concat, concatMap, length, null, reverse, take, drop, last, zip
+  , replicate, any, all, elem, lookup, isPrefixOf
+    -- folds
+  , Fold(..), makeFold, stepFold, foldResult, foldList, bothFolds, mapFold, mapFoldInput, mapMaybeFold
+  , foldSum, foldCount, foldLast, foldText
+    -- strings
+  , stringLength, unpack, pack, charToString, toUpper, concatStrings, intercalate, showInt, splitLines, splitOn
+    -- effects
+  , Wire(..), wireField, wireString, wireInt, Eff, bindEff, mapEff
+    -- codecs and operations
+  , Codec(..), encodeWith, decodeWith, mapCodec, wireCodec, stringCodec, intCodec, listCodec
+  , ObjectFields(..), oneField, bothFields, objectCodec, responseCodec, doneCodec, answerCodec, maybeCodec
+  , Op, OpError(..), call
+    -- tasks and streams
+  , Task, mapTask, spawn, forkTask, awaitAny, cancelTask, taskToWire, taskFromWire
+  , Stream(..), mapStream, foldStream, stopStream
+    -- endpoints
+  , Resolver, Handle, Iface(..), ResolveError(..), narrowOp, narrow, resolveOp, resolve
+  , Console, Llm, Tui, Compiler, Self, console, llm, tui, compiler, self
+    -- the console
+  , consolePrintOp, consolePrint, consoleReadLineOp, consoleReadLine
+    -- language models
+  , Role(..), Message(..), encodeMessage, decodeMessage, LlmError(..), Piece(..)
+  , llmCompleteOp, llmComplete, llmCompleteTask
+  , LlmReply(..), LlmArrival(..), LlmEnding(..), llmStreamOp, llmNextOp, llmStream
+    -- terminals
+  , Widget(..), Style(..), Event(..), tuiDrawOp, tuiDraw, tuiNextEventOp, tuiNextEvent, tuiNextEventTask
+    -- the compiler
+  , Artifact(..), CompileError(..), compileSourceOp, compileSource, compileSourceTask
+    -- the program itself
+  , SwapError(..), Version(..), selfSourceOp, selfSource, selfSwapOp, selfSwap, selfSwapNoted
+  , selfConfirmOp, selfConfirm, selfDeclineOp, selfDecline, selfVersionsOp, selfVersions
+  ) where
+
+infixr 9 .
+infixr 6 <>
+infixr 5 ++
+infix 4 ==, /=, <, <=, >, >=
+infixl 4 <*>
+infixl 1 >>=
+infixr 3 &&
+infixr 2 ||
+infixr 0 $, $!
+
+-- Booleans
+
+not : Bool -> Bool
+not True = False
+not False = True
+
+otherwise : Bool
+otherwise = True
+
+(&&) : Bool -> Bool -> Bool
+a && b = if a then b else False
+
+(||) : Bool -> Bool -> Bool
+a || b = if a then True else b
+
+-- Functions
+
+identity : a -> a
+identity x = x
+
+(.) : (b -> c) -> (a -> b) -> a -> c
+f . g = \x -> f (g x)
+
+($) : (a -> b) -> a -> b
+f $ x = f x
+
+-- Like $, but evaluates the argument first.
+($!) : (a -> b) -> a -> b
+f $! x = x `seq` f x
+
+-- Classes. An instance is written with the class or with the type, and those of Eq, Ord and Show
+-- can be derived. The methods of Int, Char and String are primitives where that is
+-- possible, so they cost nothing extra.
+
+class Eq a where
+  (==), (/=) : a -> a -> Bool
+  a /= b = not (a == b)
+
+data Ordering = LT | EQ | GT deriving (Eq, Ord, Show)
+
+class Eq a => Ord a where
+  compare : a -> a -> Ordering
+  (<), (<=), (>), (>=) : a -> a -> Bool
+  a < b = case compare a b of
+    LT -> True
+    _ -> False
+  a <= b = case compare a b of
+    GT -> False
+    _ -> True
+  a > b = case compare a b of
+    GT -> True
+    _ -> False
+  a >= b = case compare a b of
+    LT -> False
+    _ -> True
+
+-- The second one decides if the first says that they are equal.
+thenCompare : Ordering -> Ordering -> Ordering
+thenCompare EQ o = o
+thenCompare o _ = o
+
+-- show gives a value the way it would be written in a program, and showArg does that for the
+-- argument of a constructor, with parentheses if it needs them.
+class Show a where
+  show, showArg : a -> String
+  showArg x = show x
+
+class Semigroup a where
+  (<>) : a -> a -> a
+
+-- Classes of type constructors. Each one adds to the one before. pure has a class of its own,
+-- because something can have a value put in it without any way to combine two.
+
+-- map changes the values and nothing else: map identity x is x.
+class Functor f where
+  map : (a -> b) -> f a -> f b
+
+class Functor f => Pointed f where
+  pure : a -> f a
+
+-- Both, and the function of the one applied to the value of the other.
+class Pointed f => Applicative f where
+  (<*>) : f (a -> b) -> f a -> f b
+
+-- What comes next can depend on the value.
+class Applicative m => Monad m where
+  (>>=) : m a -> (a -> m b) -> m b
+
+instance Eq Int where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Int where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+instance Eq Char where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Char where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+instance Eq String where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord String where
+  compare a b = primCompare a b
+  (<) = primLt
+  (<=) = primLe
+  (>) = primGt
+  (>=) = primGe
+
+-- Private, because it can compare what has no instance.
+primCompare : a -> a -> Ordering
+primCompare a b = if primLt a b then LT else if primEq a b then EQ else GT
+
+instance Eq Bool where
+  (==) = primEq
+  (/=) = primNe
+
+instance Ord Bool where
+  compare a b = primCompare a b
+
+instance Eq a => Eq [a] where
+  [] == [] = True
+  (x :: xs) == (y :: ys) = x == y && xs == ys
+  _ == _ = False
+
+instance Ord a => Ord [a] where
+  compare [] [] = EQ
+  compare [] _ = LT
+  compare _ [] = GT
+  compare (x :: xs) (y :: ys) = case compare x y of
+    EQ -> compare xs ys
+    o -> o
+
+instance Show Int where
+  show = showInt
+  showArg n = if n < 0 then "(" <> showInt n <> ")" else showInt n
+
+instance Show Char where
+  show c = pack ('\'' :: escaped '\'' c ++ ['\''])
+
+instance Show String where
+  show s = pack ('"' :: concatMap (escaped '"') (unpack s) ++ ['"'])
+
+-- A character as it is written between these quotes.
+escaped : Char -> Char -> [Char]
+escaped quote c
+  | c == quote || c == '\\' = ['\\', c]
+  | c == '\n' = ['\\', 'n']
+  | c == '\t' = ['\\', 't']
+  | c == '\r' = ['\\', 'r']
+  | c == '\0' = ['\\', '0']
+  | c < ' ' || c == '\u{7f}' = unpack "\\u{" ++ hex (ord c) ++ ['}']
+  | otherwise = [c]
+  where
+    hex n = if n < 16 then [hexDigit n] else hex (n `div` 16) ++ [hexDigit (n `mod` 16)]
+    hexDigit n = chr (if n < 10 then 48 + n else 87 + n)
+
+instance Show Bool where
+  show True = "True"
+  show False = "False"
+
+instance Show a => Show [a] where
+  show xs = showItems "[" (map show xs) "]"
+
+showItems : String -> [String] -> String -> String
+showItems open items close = open <> intercalate ", " items <> close
+
+instance Semigroup String where
+  (<>) = primStrAppend
+
+instance Semigroup [a] where
+  xs <> ys = xs ++ ys
+
+instance Eq () where
+  _ == _ = True
+
+instance Ord () where
+  compare _ _ = EQ
+
+instance Show () where
+  show _ = "()"
+
+instance (Eq a, Eq b) => Eq (a, b) where
+  (a1, b1) == (a2, b2) = a1 == a2 && b1 == b2
+
+instance (Eq a, Eq b, Eq c) => Eq (a, b, c) where
+  (a1, b1, c1) == (a2, b2, c2) = a1 == a2 && b1 == b2 && c1 == c2
+
+instance (Eq a, Eq b, Eq c, Eq d) => Eq (a, b, c, d) where
+  (a1, b1, c1, d1) == (a2, b2, c2, d2) = a1 == a2 && b1 == b2 && c1 == c2 && d1 == d2
+
+instance (Eq a, Eq b, Eq c, Eq d, Eq e) => Eq (a, b, c, d, e) where
+  (a1, b1, c1, d1, e1) == (a2, b2, c2, d2, e2) = a1 == a2 && b1 == b2 && c1 == c2 && d1 == d2 && e1 == e2
+
+instance (Ord a, Ord b) => Ord (a, b) where
+  compare (a1, b1) (a2, b2) = thenCompare (compare a1 a2) (compare b1 b2)
+
+instance (Ord a, Ord b, Ord c) => Ord (a, b, c) where
+  compare (a1, b1, c1) (a2, b2, c2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (compare c1 c2))
+
+instance (Ord a, Ord b, Ord c, Ord d) => Ord (a, b, c, d) where
+  compare (a1, b1, c1, d1) (a2, b2, c2, d2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (thenCompare (compare c1 c2) (compare d1 d2)))
+
+instance (Ord a, Ord b, Ord c, Ord d, Ord e) => Ord (a, b, c, d, e) where
+  compare (a1, b1, c1, d1, e1) (a2, b2, c2, d2, e2) = thenCompare (compare a1 a2) (thenCompare (compare b1 b2) (thenCompare (compare c1 c2) (thenCompare (compare d1 d2) (compare e1 e2))))
+
+instance (Show a, Show b) => Show (a, b) where
+  show (a, b) = showItems "(" [show a, show b] ")"
+
+instance (Show a, Show b, Show c) => Show (a, b, c) where
+  show (a, b, c) = showItems "(" [show a, show b, show c] ")"
+
+instance (Show a, Show b, Show c, Show d) => Show (a, b, c, d) where
+  show (a, b, c, d) = showItems "(" [show a, show b, show c, show d] ")"
+
+instance (Show a, Show b, Show c, Show d, Show e) => Show (a, b, c, d, e) where
+  show (a, b, c, d, e) = showItems "(" [show a, show b, show c, show d, show e] ")"
+
+-- Maybe and Result (the language's replacement for Either)
+
+data Maybe a = Nothing | Just a deriving (Eq, Ord, Show)
+
+data Result e a = Err e | Ok a deriving (Eq, Ord, Show)
+
+fromMaybe : a -> Maybe a -> a
+fromMaybe d Nothing = d
+fromMaybe _ (Just x) = x
+
+-- The value of a Result, or something else in place of an error.
+fromOk : a -> Result e a -> a
+fromOk d (Err _) = d
+fromOk _ (Ok x) = x
+
+mapOk : (a -> b) -> Result e a -> Result e b
+mapOk _ (Err e) = Err e
+mapOk f (Ok x) = Ok (f x)
+
+mapErr : (e -> f) -> Result e a -> Result f a
+mapErr f (Err e) = Err (f e)
+mapErr _ (Ok x) = Ok x
+
+bindResult : Result e a -> (a -> Result e b) -> Result e b
+bindResult (Err e) _ = Err e
+bindResult (Ok x) f = f x
+
+instance Functor Maybe where
+  map _ Nothing = Nothing
+  map f (Just x) = Just (f x)
+
+instance Pointed Maybe where
+  pure x = Just x
+
+instance Applicative Maybe where
+  Just f <*> Just x = Just (f x)
+  _ <*> _ = Nothing
+
+instance Monad Maybe where
+  (>>=) = andThen
+
+instance Functor (Result e) where
+  map = mapOk
+
+instance Pointed (Result e) where
+  pure x = Ok x
+
+-- The first error counts.
+instance Applicative (Result e) where
+  Err e <*> _ = Err e
+  Ok f <*> r = mapOk f r
+
+instance Monad (Result e) where
+  (>>=) = bindResult
+
+mapMaybe : (a -> Maybe b) -> [a] -> [b]
+mapMaybe _ [] = []
+mapMaybe f (x :: xs) = case f x of
+  Nothing -> mapMaybe f xs
+  Just y -> y :: mapMaybe f xs
+
+-- Lists
+
+instance Functor [] where
+  map _ [] = []
+  map f (x :: xs) = f x :: map f xs
+
+instance Pointed [] where
+  pure x = [x]
+
+-- Every function with every value.
+instance Applicative [] where
+  fs <*> xs = concatMap (\f -> map f xs) fs
+
+instance Monad [] where
+  xs >>= f = concatMap f xs
+
+filter : (a -> Bool) -> [a] -> [a]
+filter _ [] = []
+filter p (x :: xs) = if p x then x :: filter p xs else filter p xs
+
+foldr : (a -> b -> b) -> b -> [a] -> b
+foldr _ z [] = z
+foldr f z (x :: xs) = f x (foldr f z xs)
+
+-- Evaluates the accumulator at each step, so a long list does not build up a
+-- long chain of unevaluated work.
+foldl : (b -> a -> b) -> b -> [a] -> b
+foldl _ z [] = z
+foldl f z (x :: xs) = z `seq` foldl f (f z x) xs
+
+(++) : [a] -> [a] -> [a]
+[] ++ ys = ys
+(x :: xs) ++ ys = x :: (xs ++ ys)
+
+concat : [[a]] -> [a]
+concat = foldr (++) []
+
+concatMap : (a -> [b]) -> [a] -> [b]
+concatMap f xs = concat (map f xs)
+
+length : [a] -> Int
+length xs = lengthAcc 0 xs
+
+lengthAcc : Int -> [a] -> Int
+lengthAcc n [] = n
+lengthAcc n (_ :: xs) = lengthAcc (n + 1) xs
+
+null : [a] -> Bool
+null [] = True
+null _ = False
+
+reverse : [a] -> [a]
+reverse xs = foldl (\acc x -> x :: acc) [] xs
+
+take : Int -> [a] -> [a]
+take _ [] = []
+take n (x :: xs) = if n <= 0 then [] else x :: take (n - 1) xs
+
+drop : Int -> [a] -> [a]
+drop _ [] = []
+drop n (x :: xs) = if n <= 0 then x :: xs else drop (n - 1) xs
+
+last : [a] -> Maybe a
+last [] = Nothing
+last [x] = Just x
+last (_ :: xs) = last xs
+
+zip : [a] -> [b] -> [(a, b)]
+zip (x :: xs) (y :: ys) = (x, y) :: zip xs ys
+zip _ _ = []
+
+replicate : Int -> a -> [a]
+replicate n x = if n <= 0 then [] else x :: replicate (n - 1) x
+
+any : (a -> Bool) -> [a] -> Bool
+any _ [] = False
+any p (x :: xs) = p x || any p xs
+
+all : (a -> Bool) -> [a] -> Bool
+all _ [] = True
+all p (x :: xs) = p x && all p xs
+
+elem : Eq a => a -> [a] -> Bool
+elem x xs = any (\y -> y == x) xs
+
+lookup : Eq a => a -> [(a, b)] -> Maybe b
+lookup _ [] = Nothing
+lookup k ((k2, v) :: rest) = if k == k2 then Just v else lookup k rest
+
+isPrefixOf : Eq a => [a] -> [a] -> Bool
+isPrefixOf [] _ = True
+isPrefixOf (x :: xs) (y :: ys) = x == y && isPrefixOf xs ys
+isPrefixOf _ _ = False
+
+-- Folds: a way to use up values one at a time, as a value itself, so that
+-- several can be combined and run in one pass, over a list, a stream (foldStream) or
+-- whatever values come from (stepFold). A fold is what to do with the next value,
+-- and the result if there are no more.
+
+data Fold a b = Fold (a -> Fold a b) b
+
+-- A fold from a function that takes in a value, a state to start with, and how to
+-- get the result from the state. The state is evaluated at each step, but only to its
+-- outermost constructor; combine two folds rather than keep a pair.
+makeFold : (s -> a -> s) -> s -> (s -> b) -> Fold a b
+makeFold f s done = s `seq` Fold (\x -> makeFold f (f s x) done) (done s)
+
+stepFold : Fold a b -> a -> Fold a b
+stepFold (Fold step _) x = step x
+
+foldResult : Fold a b -> b
+foldResult (Fold _ r) = r
+
+foldList : Fold a b -> [a] -> b
+foldList (Fold _ r) [] = r
+foldList (Fold step _) (x :: xs) = foldList (step x) xs
+
+-- Both folds over the same values.
+bothFolds : (b -> c -> d) -> Fold a b -> Fold a c -> Fold a d
+bothFolds f (Fold step1 r1) (Fold step2 r2) =
+  Fold (\x -> bothFolds f (step1 x) (step2 x)) (f r1 r2)
+
+-- Change the result.
+mapFold : (b -> c) -> Fold a b -> Fold a c
+mapFold f (Fold step r) = Fold (\x -> mapFold f (step x)) (f r)
+
+instance Functor (Fold a) where
+  map = mapFold
+
+-- Change the values before they are folded.
+mapFoldInput : (a -> c) -> Fold c b -> Fold a b
+mapFoldInput f (Fold step r) = Fold (\x -> mapFoldInput f (step (f x))) r
+
+-- The same, leaving out those that give Nothing.
+mapMaybeFold : (a -> Maybe c) -> Fold c b -> Fold a b
+mapMaybeFold f (Fold step r) = Fold next r
+  where
+    next x = case f x of
+      Nothing -> mapMaybeFold f (Fold step r)
+      Just y -> mapMaybeFold f (step y)
+
+foldSum : Fold Int Int
+foldSum = makeFold (\n x -> n + x) 0 identity
+
+foldCount : Fold a Int
+foldCount = makeFold (\n _ -> n + 1) 0 identity
+
+foldLast : Fold a (Maybe a)
+foldLast = makeFold (\_ x -> Just x) Nothing identity
+
+-- All the strings joined together.
+foldText : Fold String String
+foldText = makeFold (<>) "" identity
+
+-- Strings: UTF-8 bytes underneath, with the primitive operations from the
+-- built-ins; everything else is written here.
+
+-- The number of Unicode scalar values.
+stringLength : String -> Int
+stringLength s = length (unpack s)
+
+unpack : String -> [Char]
+unpack s = unpackFrom s 0
+
+unpackFrom : String -> Int -> [Char]
+unpackFrom s i =
+  if i >= primStrLen s then [] else decodeAt s i (primStrAt s i)
+
+decodeAt : String -> Int -> Int -> [Char]
+decodeAt s i b
+  | b < 128 = chr b :: unpackFrom s (i + 1)
+  | b < 224 = chr (bitOr (shiftL (bitAnd b 31) 6) (cont 1)) :: unpackFrom s (i + 2)
+  | b < 240 = chr (bitOr (bitOr (shiftL (bitAnd b 15) 12) (shiftL (cont 1) 6)) (cont 2))
+                :: unpackFrom s (i + 3)
+  | otherwise = chr (bitOr (bitOr (shiftL (bitAnd b 7) 18) (shiftL (cont 1) 12))
+                           (bitOr (shiftL (cont 2) 6) (cont 3)))
+                :: unpackFrom s (i + 4)
+  where
+    cont k = bitAnd (primStrAt s (i + k)) 63
+
+pack : [Char] -> String
+pack cs = primStrFromList (concatMap encodeChar cs)
+
+encodeChar : Char -> [Int]
+encodeChar c
+  | n < 128 = [n]
+  | n < 2048 = [192 + shiftR n 6, 128 + bitAnd n 63]
+  | n < 65536 = [224 + shiftR n 12, 128 + bitAnd (shiftR n 6) 63, 128 + bitAnd n 63]
+  | otherwise = [ 240 + shiftR n 18, 128 + bitAnd (shiftR n 12) 63
+                , 128 + bitAnd (shiftR n 6) 63, 128 + bitAnd n 63 ]
+  where
+    n = ord c
+
+charToString : Char -> String
+charToString c = pack [c]
+
+-- Only for a to z. Other characters stay as they are, also letters with accents.
+toUpper : Char -> Char
+toUpper c = if c >= 'a' && c <= 'z' then chr (ord c - 32) else c
+
+concatStrings : [String] -> String
+concatStrings = foldl (<>) ""
+
+intercalate : String -> [String] -> String
+intercalate _ [] = ""
+intercalate sep (x :: xs) = foldl (\acc s -> acc <> sep <> s) x xs
+
+showInt : Int -> String
+showInt n
+  | n < 0 = "-" <> showNegative n
+  | n < 10 = digit n
+  | otherwise = showInt (n `div` 10) <> digit (n `mod` 10)
+
+-- The digits of a negative number. The smallest one can't be negated, so the last digit is
+-- taken off first.
+showNegative : Int -> String
+showNegative n = if n > negate 10 then digit d else showInt (negate ((n + d) `div` 10)) <> digit d
+  where
+    d = (10 - n `mod` 10) `mod` 10
+
+digit : Int -> String
+digit d = primStrFromList [48 + d]
+
+-- Splits at every newline; the pieces don't include the newline.
+splitLines : String -> [String]
+splitLines s = map pack (splitOn '\n' (unpack s))
+
+-- Collects each piece in reverse instead of recursing for every character, so
+-- that a long piece doesn't need a deep stack.
+splitOn : Char -> [Char] -> [[Char]]
+splitOn sep cs = splitOnAcc sep [] cs
+
+splitOnAcc : Char -> [Char] -> [Char] -> [[Char]]
+splitOnAcc _ piece [] = [reverse piece]
+splitOnAcc sep piece (c :: rest) =
+  if c == sep
+    then reverse piece :: splitOnAcc sep [] rest
+    else splitOnAcc sep (c :: piece) rest
+
+-- Effects. A program is pure; an Eff value describes what it wants done. The
+-- host performs each request and resumes the program with the response.
+-- Requests and responses are Wire values, a JSON-like tree, so that the
+-- boundary needs no knowledge of the program's types.
+
+data Wire
+  = WNull
+  | WBool Bool
+  | WInt Int
+  | WStr String
+  | WList [Wire]
+  | WObj [(String, Wire)]
+  deriving (Eq, Ord, Show)
+
+-- The type of an Eff also says which effects it may have, as a row of the interfaces
+-- whose endpoints it may use: Eff {Llm, Console} a. A function that allows any effects
+-- has a variable for them: Eff r a, or Eff {Llm | r} a for a model and any others. ({r} in the
+-- declaration says that r is a row, because nothing else in it does.) Using an
+-- endpoint is an effect; asking for one (resolve) or waiting for a task is not. A
+-- computation can be used wherever at least its effects are allowed.
+--
+-- The rows find mistakes and tell a reader what to expect. A program can't get around them
+-- with what the prelude exports, but it can with the module Handlers. What enforces who
+-- may use an endpoint are handles (see Endpoints).
+
+-- A Fork has something computed in the background; what follows is given an id for it (see
+-- forkTask).
+--
+-- It must not have instances of Eq, Ord or Show, and neither must Op: code that is given an Eff
+-- could find out the tokens in it with them, although the constructors are private.
+data Eff {r} a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)
+
+bindEff : Eff r a -> (a -> Eff r b) -> Eff r b
+bindEff (Done a) f = f a
+bindEff (Perform k op w) f = Perform (\r -> bindEff (k r) f) op w
+bindEff (Fork k body) f = Fork (\i -> bindEff (k i) f) body
+
+-- Private: a request that no Op describes can have any effects.
+perform : String -> Wire -> Eff r Wire
+perform op w = Perform Done op w
+
+mapEff : (a -> b) -> Eff r a -> Eff r b
+mapEff f m = bindEff m (\a -> Done (f a))
+
+instance Functor (Eff r) where
+  map = mapEff
+
+instance Pointed (Eff r) where
+  pure x = Done x
+
+instance Applicative (Eff r) where
+  mf <*> m = bindEff mf (\f -> mapEff f m)
+
+instance Monad (Eff r) where
+  (>>=) = bindEff
+
+wireField : String -> Wire -> Maybe Wire
+wireField k (WObj kvs) = lookup k kvs
+wireField _ _ = Nothing
+
+wireString : Wire -> Maybe String
+wireString (WStr s) = Just s
+wireString _ = Nothing
+
+wireInt : Wire -> Maybe Int
+wireInt (WInt n) = Just n
+wireInt _ = Nothing
+
+-- The host's reason for refusing a request.
+wireError : Wire -> String
+wireError r = fromMaybe "malformed response from the host" (wireField "error" r `andThen` wireString)
+
+-- Codecs: how values of a type are written as a Wire, and read back. Reading
+-- can fail, with a reason.
+
+data Codec a = Codec (a -> Wire) (Wire -> Result String a)
+
+encodeWith : Codec a -> a -> Wire
+encodeWith (Codec encode _) x = encode x
+
+decodeWith : Codec a -> Wire -> Result String a
+decodeWith (Codec _ decode) w = decode w
+
+-- For a type that has the same information as another.
+mapCodec : (a -> b) -> (b -> a) -> Codec a -> Codec b
+mapCodec to from (Codec encode decode) = Codec (\x -> encode (from x)) (\w -> mapOk to (decode w))
+
+-- A Wire as it is.
+wireCodec : Codec Wire
+wireCodec = Codec identity Ok
+
+stringCodec : Codec String
+stringCodec = Codec WStr (\w -> decodeExpected "a string" (wireString w))
+
+intCodec : Codec Int
+intCodec = Codec WInt (\w -> decodeExpected "a number" (wireInt w))
+
+decodeExpected : String -> Maybe a -> Result String a
+decodeExpected what Nothing = Err ("expected " <> what)
+decodeExpected _ (Just x) = Ok x
+
+listCodec : Codec a -> Codec [a]
+listCodec (Codec encode decode) = Codec (\xs -> WList (map encode xs)) read
+  where
+    read (WList ws) = decodeAll decode [] ws
+    read _ = Err "expected a list"
+
+-- Collects in reverse, so that a long list doesn't need a deep stack.
+decodeAll : (Wire -> Result String a) -> [a] -> [Wire] -> Result String [a]
+decodeAll _ acc [] = Ok (reverse acc)
+decodeAll decode acc (w :: ws) = case decode w of
+  Err e -> Err e
+  Ok x -> decodeAll decode (x :: acc) ws
+
+-- What can be read of a list, leaving out the rest.
+decodeSome : (Wire -> Result String a) -> Maybe Wire -> [a]
+decodeSome decode (Just (WList ws)) = mapMaybe (\w -> fromOk Nothing (mapOk Just (decode w))) ws
+decodeSome _ _ = []
+
+-- Fields of an object. They are put together with bothFields and made a codec with
+-- objectCodec.
+data ObjectFields a = ObjectFields (a -> [(String, Wire)]) (Wire -> Result String a)
+
+oneField : String -> Codec a -> ObjectFields a
+oneField name (Codec encode decode) = ObjectFields (\x -> [(name, encode x)]) read
+  where
+    read w = case wireField name w of
+      Nothing -> Err ("there is no '" <> name <> "'")
+      Just v -> decode v
+
+bothFields : ObjectFields a -> ObjectFields b -> ObjectFields (a, b)
+bothFields (ObjectFields encode1 decode1) (ObjectFields encode2 decode2) = ObjectFields
+  (\(a, b) -> encode1 a ++ encode2 b)
+  (\w -> bindResult (decode1 w) (\a -> mapOk (\b -> (a, b)) (decode2 w)))
+
+objectCodec : ObjectFields a -> Codec a
+objectCodec (ObjectFields encode decode) = Codec (\x -> WObj (encode x)) decode
+
+-- Operations: what the host can be asked to do. An Op has the name of one, the types of
+-- its request and its response, and the codecs for them; its row says which effects
+-- using it has, like that of an Eff. A Wire is only seen here, where a request leaves the
+-- program, so everything else can work with proper types. Programs can't make an Op for the
+-- host, nor take one apart, because the codecs would show them the tokens in a request; for
+-- operations of their own they have ownOp (in Handlers).
+
+data Op {r} req res = Op String (Codec req) (Codec res)
+
+-- Why there is no response: the host refused the request, or carrying it out failed.
+data OpError = OpError String deriving (Eq, Ord, Show)
+
+call : Op r req res -> req -> Eff r (Result OpError res)
+call (Op name request response) x =
+  mapEff (decodeResponse response) (perform name (encodeWith request x))
+
+decodeResponse : Codec res -> Wire -> Result OpError res
+decodeResponse codec w = mapErr OpError (decodeWith codec w)
+
+-- The codec of a response. One that isn't what it should be says why in "error". (That
+-- there is an "error" doesn't mean that there is nothing else: see llmNextOp.)
+responseCodec : Codec a -> Codec a
+responseCodec (Codec encode decode) = Codec encode (\w -> mapErr (\_ -> wireError w) (decode w))
+
+-- A response with nothing in it.
+doneCodec : Codec ()
+doneCodec = Codec (\_ -> WObj []) (\w -> case wireField "error" w of
+  Nothing -> Ok ()
+  Just _ -> Err (wireError w))
+
+-- A response with one field.
+answerCodec : String -> Codec a -> Codec a
+answerCodec name codec = responseCodec (objectCodec (oneField name codec))
+
+-- A response with one field that can be missing.
+maybeCodec : String -> Codec a -> Codec (Maybe a)
+maybeCodec name codec = Codec write read
+  where
+    write Nothing = WObj []
+    write (Just x) = WObj [(name, encodeWith codec x)]
+    read w = case wireField name w `andThen` (\v -> fromOk Nothing (mapOk Just (decodeWith codec v))) of
+      Just x -> Ok (Just x)
+      Nothing -> mapOk (\_ -> Nothing) (decodeWith doneCodec w)
+
+-- Tasks. A request can be started in the background and collected later, so
+-- a program can wait for several things at once (a key press and a model
+-- reply, say). awaitAny returns the first of the listed tasks to finish and
+-- consumes it; the others keep running, so nothing is lost by not waiting for
+-- them. A task that is no longer wanted can be cancelled.
+
+data Task a = Task String (Wire -> a)
+
+mapTask : (a -> b) -> Task a -> Task b
+mapTask f (Task i decode) = Task i (\w -> f (decode w))
+
+instance Functor Task where
+  map = mapTask
+
+taskId : Task a -> String
+taskId (Task i _) = i
+
+-- Start an operation in the background.
+spawn : Op r req res -> req -> Eff r (Task (Result OpError res))
+spawn (Op name request response) x = do
+  r <- perform "task.spawn" (WObj [("op", WStr name), ("request", encodeWith request x)])
+  pure (Task (fromMaybe "" (wireField "id" r `andThen` wireString)) (decodeResponse response))
+
+-- Do something with several steps in the background, a fork. It takes turns with the rest of
+-- the program: while one waits for a response the others go on, but nothing else is
+-- computed while one computes. A fork can start tasks and forks itself; cancelling it
+-- cancels all of those that nobody has collected. The codec is for the result, which
+-- reaches whoever collects the task through a Wire.
+--
+-- Forks end with the program, and can't be handed over when it is replaced. They pause
+-- while it waits for an answer to that.
+forkTask : Codec a -> Eff r a -> Eff r (Task (Result OpError a))
+forkTask codec body =
+  Fork (\i -> Done (Task i (decodeResponse codec))) (mapEff (encodeWith codec) body)
+
+-- Nothing if a listed task does not exist (or was already consumed).
+awaitAny : [Task a] -> Eff r (Maybe a)
+awaitAny tasks = do
+  r <- perform "task.await" (WObj [("ids", WList (map taskToWire tasks))])
+  pure (case wireField "index" r `andThen` wireInt of
+    Nothing -> Nothing
+    Just i -> case wireField "response" r of
+      Nothing -> Nothing
+      Just w -> case drop i tasks of
+        Task _ decode :: _ -> Just (decode w)
+        [] -> Nothing)
+
+cancelTask : Task a -> Eff r ()
+cancelTask t = do
+  _ <- perform "task.cancel" (WObj [("id", taskToWire t)])
+  pure ()
+
+-- Tasks (but not forks) keep running when the program is replaced, so one can be part of the
+-- state that is handed over. The new version says which operation it was, which
+-- nothing checks; mapTask does the rest.
+taskToWire : Task a -> Wire
+taskToWire t = WStr (taskId t)
+
+taskFromWire : Op r req res -> Wire -> Maybe (Task (Result OpError res))
+taskFromWire (Op _ _ response) w = case w of
+  WStr i -> Just (Task i (decodeResponse response))
+  _ -> Nothing
+
+-- Streams: values that arrive over time. What comes next is there already
+-- (Next), or has to be waited for with a task (Wait), so a program can wait for
+-- other things as well. A stream can fail, but only at its end; everything that
+-- arrived before that comes first. Read a stream only once: each Wait takes what
+-- has arrived since the last. A stream belongs to the version of the program that
+-- opened it, and stops when another version has taken over. Waiting has the effects r.
+
+data Stream r e a = End | Failed e | Next a (Stream r e a) | Wait (Eff r (Task (Stream r e a)))
+
+mapStream : (a -> b) -> Stream r e a -> Stream r e b
+mapStream _ End = End
+mapStream _ (Failed e) = Failed e
+mapStream f (Next x rest) = Next (f x) (mapStream f rest)
+mapStream f (Wait next) = Wait (mapEff (mapTask (mapStream f)) next)
+
+instance Functor (Stream r e) where
+  map = mapStream
+
+-- Fold a stream to its end, waiting for nothing else meanwhile. A program that has
+-- more to wait for takes the stream apart itself and uses stepFold. Like awaitAny,
+-- it gives Nothing if a task does not exist, as when a stream is read twice.
+foldStream : Fold a b -> Stream r e a -> Eff r (Maybe (Result e b))
+foldStream fold stream = case stream of
+  Next x rest -> foldStream (stepFold fold x) rest
+  End -> pure (Just (Ok (foldResult fold)))
+  Failed e -> pure (Just (Err e))
+  Wait next -> do
+    task <- next
+    awaitAny [task] >>= \case
+      Nothing -> pure Nothing
+      Just rest -> foldStream fold rest
+
+-- For a stream that is no longer wanted. Cancelling a task that waits for one
+-- does the same.
+stopStream : Stream r e a -> Eff r ()
+stopStream (Next _ rest) = stopStream rest
+stopStream (Wait next) = bindEff next cancelTask
+stopStream _ = pure ()
+
+-- Endpoints. A program reaches the world only through named, typed endpoints.
+-- A resolver is a capability: it says which names its holder may resolve, and
+-- can only be narrowed. Resolvers and handles hold tokens that the host gave
+-- out and checks on every request, so making one up would achieve nothing.
+--
+-- Programs can't see the tokens. So code that is given an Eff can run it but not get at the
+-- handles in it, unless it handles its operations (see Handlers): whoever hands an Eff
+-- to code that imports Handlers hands over its handles, too.
+
+data Resolver = Resolver String deriving (Eq)
+
+-- What can be behind an endpoint. These types have no values; they only say, in
+-- the type of a handle, which operations it is for, and in the type of an Eff, which
+-- endpoints it may use.
+data Console
+data Llm
+data Tui
+data Compiler
+data Self
+
+data Handle i = Handle String deriving (Eq)
+
+-- An interface as a value, to ask for an endpoint of it.
+data Iface i = Iface String deriving (Eq, Ord, Show)
+
+console : Iface Console
+console = Iface "console"
+
+llm : Iface Llm
+llm = Iface "llm"
+
+tui : Iface Tui
+tui = Iface "tui"
+
+compiler : Iface Compiler
+compiler = Iface "compiler"
+
+self : Iface Self
+self = Iface "self"
+
+data ResolveError = ResolveError String deriving (Eq, Ord, Show)
+
+resolverCodec : Codec Resolver
+resolverCodec = mapCodec Resolver (\(Resolver token) -> token) stringCodec
+
+handleCodec : Codec (Handle i)
+handleCodec = mapCodec Handle (\(Handle token) -> token) stringCodec
+
+ifaceCodec : Codec (Iface i)
+ifaceCodec = mapCodec Iface (\(Iface name) -> name) stringCodec
+
+narrowOp : Op r (Resolver, String) Resolver
+narrowOp = Op "narrow"
+  (objectCodec (bothFields (oneField "resolver" resolverCodec) (oneField "pattern" stringCodec)))
+  (answerCodec "resolver" resolverCodec)
+
+-- A resolver for only the names that match a pattern: "*", a prefix followed
+-- by "*", or an exact name. If the original doesn't allow all of them, the
+-- result resolves nothing.
+narrow : Resolver -> String -> Eff r Resolver
+narrow res pattern = mapEff (fromOk (Resolver "")) (call narrowOp (res, pattern))
+
+resolveOp : Op r (Resolver, (Iface i, String)) (Handle i)
+resolveOp = Op "resolve"
+  (objectCodec (bothFields (oneField "resolver" resolverCodec)
+    (bothFields (oneField "interface" ifaceCodec) (oneField "name" stringCodec))))
+  (answerCodec "handle" handleCodec)
+
+-- Ask for the endpoint of the given interface bound to a name.
+resolve : Resolver -> Iface i -> String -> Eff r (Result ResolveError (Handle i))
+resolve res iface name =
+  mapEff (mapErr (\(OpError e) -> ResolveError e)) (call resolveOp (res, (iface, name)))
+
+-- The request of an operation on an endpoint: its handle, and more fields if there are any.
+endpointCodec : Codec (Handle i)
+endpointCodec = objectCodec (oneField "endpoint" handleCodec)
+
+endpointAnd : ObjectFields a -> Codec (Handle i, a)
+endpointAnd fields = objectCodec (bothFields (oneField "endpoint" handleCodec) fields)
+
+-- Console: text lines in and out.
+
+consolePrintOp : Op {Console} (Handle Console, String) ()
+consolePrintOp = Op "console.print" (endpointAnd (oneField "text" stringCodec)) doneCodec
+
+consolePrint : Handle Console -> String -> Eff {Console} ()
+consolePrint h text = mapEff (fromOk ()) (call consolePrintOp (h, text))
+
+-- The next line, or Nothing at the end of the input.
+consoleReadLineOp : Op {Console} (Handle Console) (Maybe String)
+consoleReadLineOp = Op "console.readLine" endpointCodec (maybeCodec "line" stringCodec)
+
+consoleReadLine : Handle Console -> Eff {Console} (Maybe String)
+consoleReadLine h = mapEff (fromOk Nothing) (call consoleReadLineOp h)
+
+-- Language models: text completion over a conversation.
+
+data Role = System | User | Assistant deriving (Eq, Ord, Show)
+
+data Message = Message Role String deriving (Eq, Ord, Show)
+
+data LlmError = LlmError String deriving (Eq, Ord, Show)
+
+roleName : Role -> String
+roleName System = "system"
+roleName User = "user"
+roleName Assistant = "assistant"
+
+encodeMessage : Message -> Wire
+encodeMessage (Message role content) =
+  WObj [("role", WStr (roleName role)), ("content", WStr content)]
+
+decodeMessage : Wire -> Result String Message
+decodeMessage w = case (wireField "role" w, wireField "content" w) of
+  (Just (WStr "system"), Just (WStr text)) -> Ok (Message System text)
+  (Just (WStr "user"), Just (WStr text)) -> Ok (Message User text)
+  (Just (WStr "assistant"), Just (WStr text)) -> Ok (Message Assistant text)
+  _ -> Err "expected a message"
+
+promptCodec : Codec (Handle Llm, [Message])
+promptCodec = endpointAnd (oneField "messages" (listCodec (Codec encodeMessage decodeMessage)))
+
+toLlmError : OpError -> LlmError
+toLlmError (OpError e) = LlmError e
+
+llmCompleteOp : Op {Llm} (Handle Llm, [Message]) String
+llmCompleteOp = Op "llm.complete" promptCodec (answerCodec "text" stringCodec)
+
+llmComplete : Handle Llm -> [Message] -> Eff {Llm} (Result LlmError String)
+llmComplete h messages = mapEff (mapErr toLlmError) (call llmCompleteOp (h, messages))
+
+-- The same, started in the background.
+llmCompleteTask : Handle Llm -> [Message] -> Eff {Llm} (Task (Result LlmError String))
+llmCompleteTask h messages = mapEff (mapTask (mapErr toLlmError)) (spawn llmCompleteOp (h, messages))
+
+-- The same, as it is being written. Some models think first, and show it.
+
+data Piece = Thinking String | Writing String deriving (Eq, Ord, Show)
+
+-- A reply that is on its way, as a token like that of a handle.
+data LlmReply = LlmReply String deriving (Eq)
+
+llmReplyCodec : Codec LlmReply
+llmReplyCodec = mapCodec LlmReply (\(LlmReply token) -> token) stringCodec
+
+-- Pieces that have arrived, and whether there will be more.
+data LlmArrival = LlmArrival [Piece] LlmEnding deriving (Eq, Ord, Show)
+
+data LlmEnding = LlmMore | LlmFinished | LlmCutOff String deriving (Eq, Ord, Show)
+
+llmStreamOp : Op {Llm} (Handle Llm, [Message]) LlmReply
+llmStreamOp = Op "llm.stream" promptCodec (answerCodec "stream" llmReplyCodec)
+
+-- Everything that has arrived since the last time, as soon as there is something.
+llmNextOp : Op {Llm} LlmReply LlmArrival
+llmNextOp = Op "llm.next" (objectCodec (oneField "stream" llmReplyCodec)) (Codec encodeArrival decodeArrival)
+
+llmStream : Handle Llm -> [Message] -> Eff {Llm} (Stream {Llm} LlmError Piece)
+llmStream h messages = mapEff opened (call llmStreamOp (h, messages))
+  where
+    opened (Err e) = Failed (toLlmError e)
+    opened (Ok reply) = Wait (nextPieces reply)
+
+nextPieces : LlmReply -> Eff {Llm} (Task (Stream {Llm} LlmError Piece))
+nextPieces reply = mapEff (mapTask (arrivedStream reply)) (spawn llmNextOp reply)
+
+-- What has arrived, and then the end if that was all.
+arrivedStream : LlmReply -> Result OpError LlmArrival -> Stream {Llm} LlmError Piece
+arrivedStream _ (Err e) = Failed (toLlmError e)
+arrivedStream reply (Ok (LlmArrival pieces ending)) = foldr Next rest pieces
+  where
+    rest = case ending of
+      LlmMore -> Wait (nextPieces reply)
+      LlmFinished -> End
+      LlmCutOff e -> Failed (LlmError e)
+
+encodeArrival : LlmArrival -> Wire
+encodeArrival (LlmArrival pieces ending) = WObj (("pieces", WList (map encodePiece pieces)) :: last)
+  where
+    last = case ending of
+      LlmMore -> []
+      LlmFinished -> [("end", WBool True)]
+      LlmCutOff e -> [("error", WStr e)]
+
+-- An error can come with the pieces that arrived before it.
+decodeArrival : Wire -> Result String LlmArrival
+decodeArrival w = case (wireField "pieces" w, wireField "error" w, wireField "end" w) of
+  (Nothing, Just _, _) -> Err (wireError w)
+  (pieces, Just _, _) -> Ok (LlmArrival (decodeSome decodePiece pieces) (LlmCutOff (wireError w)))
+  (pieces, _, Just _) -> Ok (LlmArrival (decodeSome decodePiece pieces) LlmFinished)
+  (pieces, _, _) -> Ok (LlmArrival (decodeSome decodePiece pieces) LlmMore)
+
+encodePiece : Piece -> Wire
+encodePiece (Thinking text) = WObj [("thinking", WStr text)]
+encodePiece (Writing text) = WObj [("text", WStr text)]
+
+decodePiece : Wire -> Result String Piece
+decodePiece w = case (wireField "thinking" w, wireField "text" w) of
+  (Just (WStr text), _) -> Ok (Thinking text)
+  (_, Just (WStr text)) -> Ok (Writing text)
+  _ -> Err "expected a piece of a reply"
+
+-- Terminals: a screen described as a tree of widgets, and a stream of events.
+
+data Widget
+  = Lines [String]
+  | StyledLines [(Style, String)]
+  | Input String String
+  | Rule
+  | Status String
+  | Column [Widget]
+  deriving (Eq, Ord, Show)
+
+data Style = Plain | Dim deriving (Eq, Ord, Show)
+
+data Event
+  = Key String
+  | Resize Int Int
+  | Closed
+  deriving (Eq, Ord, Show)
+
+encodeWidget : Widget -> Wire
+encodeWidget (Lines ls) = WObj [("type", WStr "lines"), ("lines", WList (map WStr ls))]
+-- To the host these are lines, too. A handler is told that they were styled, or it would see
+-- Lines whenever none of them is dim.
+encodeWidget (StyledLines ls) =
+  WObj [("type", WStr "lines"), ("lines", WList (map encodeLine ls)), ("styled", WBool True)]
+encodeWidget (Input prompt text) =
+  WObj [("type", WStr "input"), ("prompt", WStr prompt), ("text", WStr text)]
+encodeWidget Rule = WObj [("type", WStr "rule")]
+encodeWidget (Status text) = WObj [("type", WStr "status"), ("text", WStr text)]
+encodeWidget (Column ws) = WObj [("type", WStr "column"), ("children", WList (map encodeWidget ws))]
+
+encodeLine : (Style, String) -> Wire
+encodeLine (Plain, text) = WStr text
+encodeLine (Dim, text) = WObj [("text", WStr text), ("style", WStr "dim")]
+
+decodeWidget : Wire -> Result String Widget
+decodeWidget w = case wireField "type" w of
+  Just (WStr "lines") -> mapOk lines (decodeWith (objectCodec (oneField "lines" (listCodec (Codec encodeLine decodeLine)))) w)
+  Just (WStr "input") -> mapOk (\(prompt, text) -> Input prompt text)
+    (decodeWith (objectCodec (bothFields (oneField "prompt" stringCodec) (oneField "text" stringCodec))) w)
+  Just (WStr "rule") -> Ok Rule
+  Just (WStr "status") -> mapOk Status (decodeWith (objectCodec (oneField "text" stringCodec)) w)
+  Just (WStr "column") ->
+    mapOk Column (decodeWith (objectCodec (oneField "children" (listCodec (Codec encodeWidget decodeWidget)))) w)
+  _ -> Err "expected a widget"
+  where
+    lines ls = case wireField "styled" w of
+      Just (WBool True) -> StyledLines ls
+      _ -> Lines (map (\(_, text) -> text) ls)
+
+decodeLine : Wire -> Result String (Style, String)
+decodeLine w = case (w, wireField "text" w, wireField "style" w) of
+  (WStr text, _, _) -> Ok (Plain, text)
+  (_, Just (WStr text), Just (WStr "dim")) -> Ok (Dim, text)
+  _ -> Err "expected a line"
+
+tuiDrawOp : Op {Tui} (Handle Tui, Widget) ()
+tuiDrawOp = Op "tui.draw" (endpointAnd (oneField "widget" (Codec encodeWidget decodeWidget))) doneCodec
+
+tuiDraw : Handle Tui -> Widget -> Eff {Tui} ()
+tuiDraw h widget = mapEff (fromOk ()) (call tuiDrawOp (h, widget))
+
+encodeEvent : Event -> Wire
+encodeEvent (Key key) = WObj [("type", WStr "key"), ("key", WStr key)]
+encodeEvent (Resize width height) = WObj [("type", WStr "resize"), ("width", WInt width), ("height", WInt height)]
+encodeEvent Closed = WObj [("type", WStr "closed")]
+
+decodeEvent : Wire -> Result String Event
+decodeEvent w = case wireField "type" w of
+  Just (WStr "key") -> Ok (Key (fromMaybe "" (wireField "key" w `andThen` wireString)))
+  Just (WStr "resize") -> Ok (Resize (fromMaybe 0 (wireField "width" w `andThen` wireInt))
+                                     (fromMaybe 0 (wireField "height" w `andThen` wireInt)))
+  Just (WStr "closed") -> Ok Closed
+  _ -> Err (wireError w)
+
+tuiNextEventOp : Op {Tui} (Handle Tui) Event
+tuiNextEventOp = Op "tui.nextEvent" endpointCodec (Codec encodeEvent decodeEvent)
+
+-- A terminal that can't be read is as good as closed.
+tuiNextEvent : Handle Tui -> Eff {Tui} Event
+tuiNextEvent h = mapEff (fromOk Closed) (call tuiNextEventOp h)
+
+-- The same, started in the background. A terminal supports one waiting
+-- request at a time, so keep a single such task and start the next as each
+-- one is consumed.
+tuiNextEventTask : Handle Tui -> Eff {Tui} (Task Event)
+tuiNextEventTask h = mapEff (mapTask (fromOk Closed)) (spawn tuiNextEventOp h)
+
+-- The compiler: source text to a compiled program, named by a hash of both.
+
+data Artifact = Artifact String deriving (Eq, Ord, Show)
+
+data CompileError = CompileError String deriving (Eq, Ord, Show)
+
+artifactCodec : Codec Artifact
+artifactCodec = mapCodec Artifact (\(Artifact hash) -> hash) stringCodec
+
+toCompileError : OpError -> CompileError
+toCompileError (OpError e) = CompileError e
+
+compileSourceOp : Op {Compiler} (Handle Compiler, String) Artifact
+compileSourceOp = Op "compiler.compile" (endpointAnd (oneField "source" stringCodec)) (answerCodec "artifact" artifactCodec)
+
+compileSource : Handle Compiler -> String -> Eff {Compiler} (Result CompileError Artifact)
+compileSource h source = mapEff (mapErr toCompileError) (call compileSourceOp (h, source))
+
+-- The same, started in the background.
+compileSourceTask : Handle Compiler -> String -> Eff {Compiler} (Task (Result CompileError Artifact))
+compileSourceTask h source = mapEff (mapTask (mapErr toCompileError)) (spawn compileSourceOp (h, source))
+
+-- The program itself, through an endpoint of interface "self". Holding one is
+-- as good as holding every endpoint there is, because the program that takes
+-- over is given a resolver for all of them.
+
+data SwapError = SwapError String deriving (Eq, Ord, Show)
+
+selfSourceOp : Op {Self} (Handle Self) (Maybe String)
+selfSourceOp = Op "self.source" endpointCodec (maybeCodec "source" stringCodec)
+
+-- The source this program was compiled from, if it is known.
+selfSource : Handle Self -> Eff {Self} (Maybe String)
+selfSource h = mapEff (fromOk Nothing) (call selfSourceOp h)
+
+-- Replace this program with a new version, handing it some state. The new
+-- version starts at its own
+--
+--   resume : Resolver -> Wire -> Eff r ()     (with any effects)
+--
+-- and must call selfConfirm once it is satisfied that it works. If it fails
+-- before that, this program carries on from here with the reason, so this
+-- only ever returns an error. Handles don't survive a swap (resolve them
+-- again); tasks do, and should be handed over.
+selfSwap : Handle Self -> Artifact -> Wire -> Eff {Self} SwapError
+selfSwap h artifact state = selfSwapNoted h "" artifact state
+
+-- The same, with a note on what is new, for the list of versions.
+selfSwapNoted : Handle Self -> String -> Artifact -> Wire -> Eff {Self} SwapError
+selfSwapNoted h note artifact state = mapEff reason (call selfSwapOp (h, (artifact, (note, state))))
+  where
+    reason (Err (OpError e)) = SwapError e
+    reason (Ok _) = SwapError (wireError WNull)
+
+-- The artifact, the note and the state, which the host reads apart from the rest, and exactly.
+-- There is no response unless it fails.
+selfSwapOp : Op {Self} (Handle Self, (Artifact, (String, Wire))) ()
+selfSwapOp = Op "self.swap"
+  (endpointAnd (bothFields (oneField "artifact" artifactCodec)
+    (bothFields (oneField "note" stringCodec) (oneField "state" wireCodec))))
+  doneCodec
+
+selfConfirmOp : Op {Self} (Handle Self) ()
+selfConfirmOp = Op "self.confirm" endpointCodec doneCodec
+
+-- Called by a new version: it works, so drop the old one for good.
+selfConfirm : Handle Self -> Eff {Self} ()
+selfConfirm h = mapEff (fromOk ()) (call selfConfirmOp h)
+
+selfDeclineOp : Op {Self} (Handle Self, String) ()
+selfDeclineOp = Op "self.decline" (endpointAnd (oneField "reason" stringCodec)) doneCodec
+
+-- Called by a new version: go back to the old one, for the given reason.
+selfDecline : Handle Self -> String -> Eff {Self} ()
+selfDecline h reason = mapEff (fromOk ()) (call selfDeclineOp (h, reason))
+
+-- A version of this program that was installed: its number, the time and the note.
+data Version = Version Int Artifact String String deriving (Eq, Ord, Show)
+
+versionCodec : Codec Version
+versionCodec = mapCodec
+  (\((number, artifact), (when, note)) -> Version number artifact when note)
+  (\(Version number artifact when note) -> ((number, artifact), (when, note)))
+  (objectCodec (bothFields
+    (bothFields (oneField "number" intCodec) (oneField "artifact" artifactCodec))
+    (bothFields (oneField "when" stringCodec) (oneField "note" stringCodec))))
+
+selfVersionsOp : Op {Self} (Handle Self) [Version]
+selfVersionsOp = Op "self.versions" endpointCodec (Codec write read)
+  where
+    write versions = WObj [("versions", encodeWith (listCodec versionCodec) versions)]
+    read w = case wireField "versions" w of
+      Nothing -> Err (wireError w)
+      versions -> Ok (decodeSome (decodeWith versionCodec) versions)
+
+-- Every version there has been, the oldest first. Swapping to the artifact of
+-- one goes back to it.
+selfVersions : Handle Self -> Eff {Self} [Version]
+selfVersions h = mapEff (fromOk []) (call selfVersionsOp h)
+
+andThen : Maybe a -> (a -> Maybe b) -> Maybe b
+andThen Nothing _ = Nothing
+andThen (Just x) f = f x

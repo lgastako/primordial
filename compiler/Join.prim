@@ -1,0 +1,80 @@
+-- Joining the files of a program into one text, as in the Haskell compiler (Primordial.Join).
+--
+-- That text is the program for everything else, and it compiles by itself, because a module in it is never looked for in a file. The
+-- program's own file comes first, so its lines keep their numbers, and then the modules by name. A program that is a single file is
+-- that file, unchanged.
+module Join (Joined(..), Search(..), joinProgram) where
+
+import Compile (renderProblem)
+import Files (Files, oneFile, filesFrom, renderError)
+import Lexer (Place(..))
+import Load (Problem(..))
+import Map (Map)
+import Parser (parseModules)
+import Syntax (Span(..), Module(..), Import(..), compilerModules, nameOfModule)
+
+data Joined = Joined { files : Files, text : String }
+
+-- A function can't read files, so it says which module it needs, and goes on when it is given the path and the text of the file, or
+-- Nothing if there is none.
+data Search
+  = Found Joined
+  | NotJoined String
+  | Look String (Maybe (String, String) -> Search)
+
+-- Given the path and the text of the program's own file. A module without a file is left for the compiler to report, but one that
+-- isn't what it should be is an error. So is a file for a module that comes with the compiler: it would never be used.
+joinProgram : String -> String -> Search
+joinProgram file source = case parsed file source of
+  Err e -> NotJoined e
+  Ok own -> importedBy file own (collect (Map.fromList (map (\m -> (nameOfModule m, Nothing)) own)))
+  where
+    -- What is known of each module: nothing more to do, or its file.
+    collect : Map String (Maybe (String, String)) -> [String] -> Search
+    collect seen names = case names of
+      [] -> Found (joined file source (mapMaybe identity (Map.elems seen)))
+      n :: rest
+        | Map.member n seen -> collect seen rest
+        | otherwise -> Look n (\case
+            Nothing -> collect (Map.insert n Nothing seen) rest
+            Just (path, text) -> case parsed path text >>= only path n of
+              Err e -> NotJoined e
+              Ok m -> importedBy path [m] (\more -> collect (Map.insert n (Just (path, text)) seen) (more ++ rest)))
+
+-- Goes on with the modules that the modules in a file import and that have to be found.
+importedBy : String -> [Module] -> ([String] -> Search) -> Search
+importedBy file ms next = go [] (concatMap (\(Module _ is _) -> is) ms)
+  where
+    go others [] = next (reverse others)
+    go others (Import s n _ _ :: rest)
+      | elem n compilerModules = Look n (\case
+          Nothing -> go others rest
+          Just (unused, _) -> NotJoined (renderError (oneFile file) s ("the module '" <> n <> "' comes with the compiler, so the file "
+            <> unused <> " would not be used; give that module another name")))
+      | otherwise = go (n :: others) rest
+
+joined : String -> String -> [(String, String)] -> Joined
+joined file source modules = case modules of
+  [] -> Joined (oneFile file) source
+  _ -> go 1 [] [] source modules
+  where
+    -- The line that the last piece begins on, where the files before it began, and the pieces before it, the last one first.
+    go line starts pieces piece more = case more of
+      [] -> Joined (filesFrom file (reverse starts)) (concatStrings (reverse (piece :: pieces)))
+      (path, text) :: rest ->
+        let
+          lines = splitLines piece
+          -- One empty line in between
+          ended = last lines == Just ""
+          next = line + length lines + (if ended then 0 else 1)
+        in next `seq` go next ((next, path) :: starts) ((if ended then "\n" else "\n\n") :: piece :: pieces) text rest
+
+parsed : String -> String -> Result String [Module]
+parsed file text = mapErr (\e -> renderProblem (oneFile file) (NotParsed Nothing e)) (parseModules text)
+
+-- The file of a module has that module in it, under its own name.
+only : String -> String -> [Module] -> Result String Module
+only path n ms = case ms of
+  [m@(Module (Just _) _ _)] | nameOfModule m == n -> Ok m
+  _ -> Err (renderError (oneFile path) (Span (Place 1 1) (Place 1 1)) ("this file has to hold the module '" <> n
+    <> "' and nothing else, so it has to begin with: module " <> n <> " (...) where"))

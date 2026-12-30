@@ -34,6 +34,7 @@ library
       Primordial.Join
       Primordial.Prelude
       Primordial.SelfHosted
+      Primordial.SelfHosted.Source
       Primordial.Syntax
       Primordial.Syntax.AST
       Primordial.Syntax.Builtins
@@ -131,6 +132,7 @@ test-suite primordial-test
       Primordial.SelfHosted.CompileSpec
       Primordial.SelfHosted.DepsSpec
       Primordial.SelfHosted.FixitySpec
+      Primordial.SelfHosted.JoinSpec
       Primordial.SelfHosted.KindsSpec
       Primordial.SelfHosted.LexerSpec
       Primordial.SelfHosted.ParserSpec

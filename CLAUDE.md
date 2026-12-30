@@ -568,7 +568,7 @@ files, and `examples/chat.prim` is the chat bot.
   module is imported, because it would silently not be used. So a new library can break programs that have a module
   of that name.
   - A library is an ordinary module that sees only what the prelude exports. `Handlers` and `Bytes` alone can use what is private there.
-  - To add one, list it in `compilerModules` (`AST`) and in `libraries` (`Compile`), after those that it imports, and
+  - To add one, list it in `compilerModules` (`AST` and `Syntax.prim`), in `libraries` (`Compile`) and in `prelude/names`, after those that it imports, and
     mention it in the chat bot's `guide`.
 - **The program is the first module of the text**, whatever it is called. Its `main` and `resume` count.
 - Every program is parsed twice, once to find its imports. This is some tens of milliseconds for the
@@ -638,8 +638,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
 resolution (5090432), the scope check (bc40e00), the type checker (f1591b9) and code generation (1a1e6aa). It is a complete compiler, which compiles itself
-to the module that v0 makes of it. The compiler endpoint uses it (git-bug 6b12457); see "Two compilers" below. v0 still makes it, and
-dropping v0 is an issue of its own.
+to the module that v0 makes of it. The compiler endpoint and the commands use it (git-bug 6b12457); see "Two compilers" below. v0 still counts. How
+to do without v0, in steps, is in git-bug be4b75b.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -708,7 +708,15 @@ dropping v0 is an issue of its own.
   twice. `Encode.prim` has no tree of instructions: each is made as its bytes, in a rope.
 - **`Files.prim`** and **`Compile.prim`**: `compileProgram : Base -> Files -> Maybe Old -> String -> Result String Bytes`, with errors as v0 renders them, except
   for the messages of the parser. For the types of `main` and `resume`, `hasType` infers only a small definition that uses them, not the whole program again.
-- **`Endpoint.prim`** has what the host applies, a function from what comes with the compiler, a source and the version before it to the module or the errors.
+- **`Join.prim`** is a port of `Primordial.Join`. It can't read files, so it says which one it needs, with a function that goes on when it is given that.
+- **`Endpoint.prim`** has what the host applies, a function from what comes with the compiler, a program and the version before it to the module, its types or
+  the errors, or to the file that it needs next. The host knows the order of the constructors there (`compile-thread.mjs`).
+- **`seed/`** is a compiled compiler, with the prelude that it goes with (git-bug be4b75b). `host/bootstrap.mjs` makes the compiler from it: the seed compiles
+  `compiler/` to A, A compiles it to B, and B has to compile it to B again. A test sees to it that this is what v0 makes.
+  - **Replace the seed only when `compiler/` or `prelude/` is to use something that the seed can't compile**, because each one stays in the history of the
+    repository (155 KB). Until then the compiler is written in the language of the seed. So what is new in the language can be used in `compiler/` only after a
+    commit that adds it, and then one that replaces the seed (`make seed`); say in the message which commit it was made from.
+  - `prelude/names` has the modules that come with the compiler in order, for those that can't ask v0.
 - The modules have to be the same as v0's, **byte for byte**. `SelfHosted/CodegenSpec` compares them, and before them Core and the signatures of all functions, to
   show in which pass a difference comes up. `SelfHosted/CompileSpec` compares errors, and has the compiler compile itself.
   - Generating code takes some 0.13 s in Node for a small program, almost all of it for the prelude, 0.2 s for the chat bot and 1 s for the compiler itself (a module of 667 KB).
@@ -1094,8 +1102,10 @@ The compiler endpoint has v0 (`primordial build --program`, by the executable th
 - The approval screen shows the source, not the module, so it can't protect from a wrong compiler. The comparison does.
 - **The one in the language is a function that the host applies** (`compile-thread.mjs`), not a program. It has no effects and no
   endpoints, and the boundary has nothing to do with it. The host knows that a `Bytes` is one string in a constructor.
-- `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it for that,
-  which takes 1.5 s, so the endpoint starts with it as soon as it is resolved (`prepare`).
+- `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it when the library is
+  built (`Primordial.SelfHosted`), so a mistake in `compiler/` can end the build. In `ghci` without object code that takes long.
+- **The commands** `build`, `check`, `run` and `serve` have the same choice, `--with both|v0|own`, and compare by default, too. They run `host/compile.mjs` under
+  Node for that, which takes some 0.3 s longer than v0 alone. The endpoint's v0 is `build --with v0`.
 - **Its thread is kept**, because the prelude is read and checked only once, and compiles one program at a time. Cancelling, the
   binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
 - Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses, which v0 accepts, so with `"both"` that is reported

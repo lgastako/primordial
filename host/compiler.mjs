@@ -12,6 +12,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Rejected, TIMEOUT_MS, compilerEndpoint } from './compiling.mjs';
+import { readParts } from './parts.mjs';
 import { startCompiler } from './thread.mjs';
 
 export function createCompiler(binding, { log = () => {} } = {}) {
@@ -21,7 +22,7 @@ export function createCompiler(binding, { log = () => {} } = {}) {
   const { timeoutMs: timeout = TIMEOUT_MS } = binding;
   const closed = new AbortController();
   let found = null;
-  // Kept for the next thread, because it takes the executable a second or two.
+  // Kept for the next thread.
   const parts = () => {
     found ??= partsFrom(command, timeout, closed.signal).catch((e) => {
       found = null;
@@ -60,7 +61,7 @@ function executable(command, timeout = TIMEOUT_MS) {
     await fs.writeFile(path.join(dir, 'program.prim'), source);
     if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
     const since = base === null ? [] : ['--since', 'old.prim'];
-    await execute(command, ['build', '--program', 'program.prim', '-o', 'program.wasm', ...since],
+    await execute(command, ['build', '--program', 'program.prim', '-o', 'program.wasm', ...since, '--with', 'v0'],
       { cwd: dir, signal, timeout });
     return fs.readFile(path.join(dir, 'program.wasm'));
   });
@@ -74,12 +75,7 @@ function partsFrom(command, timeout, signal) {
     } catch (e) {
       throw new Error(`could not get the compiler: ${e.message}`);   // never the fault of the program
     }
-    const read = (name) => fs.readFile(path.join(dir, name), 'utf8');
-    const names = (await read('names')).trim().split('\n');
-    return {
-      module: await fs.readFile(path.join(dir, 'compiler.wasm')),
-      provided: await Promise.all(names.map(async (name) => [name, await read(`${name}.prim`)])),
-    };
+    return readParts(dir);
   });
 }
 
