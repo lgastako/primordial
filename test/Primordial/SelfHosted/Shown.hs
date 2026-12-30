@@ -5,19 +5,24 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeOperators     #-}
 
--- | The syntax trees of the Haskell compiler, printed as the language shows its own.
+-- | The syntax trees and types of the Haskell compiler, printed as the language shows its own.
 module Primordial.SelfHosted.Shown
-  ( Shown
+  ( Shown(..)
   , difference
-  , shown
   ) where
 
 import Primordial.Prelude
 
-import qualified Data.Text as T
-import qualified Numeric   as N
+import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
+import qualified Data.Text       as T
+import qualified Numeric         as N
 
 import Primordial.Syntax.AST
+import Primordial.Typecheck.Types ( Scheme(..)
+                                  , Ty(..)
+                                  , TyPred(..)
+                                  )
 
 -- | What a derived @Show@ in the language makes of a value, also as the argument of a constructor.
 class Shown a where
@@ -71,6 +76,32 @@ instance Shown a => Shown (Field a)
 instance Shown a => Shown (OpItem a)
 instance Shown a => Shown (Maybe a)
 
+instance Shown Scheme where
+  shown (Forall vs ps t) = T.unwords ["Forall", shownArg vs, shownArg ps, shownArg t]
+  shownArg s             = "(" <> shown s <> ")"
+
+instance Shown TyPred where
+  shown (TyPred c t) = T.unwords ["TyPred", shownArg c, shownArg t]
+  shownArg p         = "(" <> shown p <> ")"
+
+instance Shown Ty where
+  shown t = T.unwords $ case t of
+    TyMeta i     -> ["TyMeta", shownArg i]
+    TyRigid n i  -> ["TyRigid", shownArg n, shownArg i]
+    TyBound n    -> ["TyBound", shownArg n]
+    TyCon n      -> ["TyCon", shownArg n]
+    TyApp f x    -> ["TyApp", shownArg f, shownArg x]
+    TyRow ls r   -> ["TyRow", shownArg ls, shownArg r]
+  shownArg t = "(" <> shown t <> ")"
+
+instance (Shown k, Shown v) => Shown (Map k v) where
+  shown m    = "Map.fromList " <> shown (Map.toList m)
+  shownArg m = "(" <> shown m <> ")"
+
+instance Shown a => Shown (Set a) where
+  shown s    = "Set.fromList " <> shown (Set.toList s)
+  shownArg s = "(" <> shown s <> ")"
+
 instance Shown Pos where
   shown (Pos l k)  = "Place " <> show l <> " " <> show k
   shownArg p       = "(" <> shown p <> ")"
@@ -95,6 +126,10 @@ instance Shown Text where
 instance Shown a => Shown [a] where
   shown xs = "[" <> T.intercalate ", " (map shown xs) <> "]"
   shownArg = shown
+
+instance (Shown a, Shown b, Shown c) => Shown (a, b, c) where
+  shown (x, y, z) = "(" <> shown x <> ", " <> shown y <> ", " <> shown z <> ")"
+  shownArg        = shown
 
 instance (Shown a, Shown b) => Shown (a, b) where
   shown (x, y) = "(" <> shown x <> ", " <> shown y <> ")"

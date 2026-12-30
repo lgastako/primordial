@@ -11,13 +11,6 @@ module Primordial.SelfHosted.ResolveSpec
 
 import Primordial.Prelude
 
-import System.Directory ( doesFileExist
-                        , listDirectory
-                        )
-import System.FilePath  ( takeDirectory
-                        , takeExtension
-                        , (</>)
-                        )
 import Test.Hspec       ( Spec
                         , describe
                         , it
@@ -50,36 +43,32 @@ import Primordial.Compile          ( Access( Exported )
                                    , Resolved(..)
                                    , resolveProgram
                                    )
-import Primordial.Join             ( joinProgram )
 import Primordial.SelfHosted.Run   ( applied
+                                   , frontEnd
+                                   , ourPrograms
+                                   , preparedBase
                                    , quoted
+                                   , usingAll
                                    )
 import Primordial.SelfHosted.Shown ( difference
                                    , shown
                                    )
 import Primordial.Syntax           ( parseFlatModules )
-import Primordial.Syntax.AST       ( compilerModules
-                                   , preludeModule
-                                   )
+import Primordial.Syntax.AST       ( compilerModules )
 import Primordial.Syntax.Scope     ( ScopeError(..)
                                    , scopeMessage
                                    )
 
 -- * Comparing
 
-frontEnd :: [Text]
-frontEnd = ["Lexer", "Syntax", "Parser", "Fixity", "Builtins", "Errors", "Deps", "Resolve", "Scope", "Load"]
-
 -- | What the language makes of each program: its modules and what is wrong with them, or why it didn't get to that.
 resolved :: [Text] -> IO (Either Text [Text])
 resolved programs = do
-  sources <- for compilerModules $ \n -> (,) n <$> readFile (cs ("prelude/" <> n <> ".prim"))
-  let source n = quoted (fromMaybe "" (L.lookup n sources))
+  base <- preparedBase
   applied frontEnd
     [ "import Fixity (FixityError(..))", "import Lexer (Place(..))", "import Load (Problem(..))", "import Errors (ScopeError(..))"
     , "import Syntax (Span(..), Module(..))"
-    , "base = Load.prepare " <> source preludeModule <> " ["
-        <> T.intercalate ", " [ "(" <> quoted n <> ", " <> source n <> ")" | n <- compilerModules, n /= preludeModule ] <> "]"
+    , "base = " <> base
     , "outcome : String -> String"
     , "outcome s = case base of"
     , "  Err problem -> show problem"
@@ -97,10 +86,6 @@ resolved programs = do
     , "everything : String"
     , "everything = " <> quoted usingAll ]
     "outcome" programs
-
--- | A program that needs all that comes with the compiler, so that can be compared, too.
-usingAll :: Text
-usingAll = T.unlines ([ "import " <> n | n <- compilerModules ] <> [ "main = 1" ])
 
 expected :: Text -> Text
 expected src
@@ -366,9 +351,7 @@ expr style n
 spec_selfHostedResolve :: Spec
 spec_selfHostedResolve = describe "name resolution and scope check in the language itself" $ do
   it "makes the same of all of our programs, and of what comes with the compiler" $ do
-    paths    <- concat <$> for ["compiler", "examples", "prelude"] (\dir ->
-      map (dir </>) . filter ((== ".prim") . takeExtension) <$> listDirectory dir)
-    programs <- (usingAll :) <$> for paths joined
+    programs <- (usingAll :) <$> ourPrograms
     found    <- resolved programs
     map (disagreements programs) found `shouldBe` Right []
     -- Those in prelude/ have the names of modules that come with the compiler.
@@ -431,12 +414,3 @@ spec_selfHostedResolve = describe "name resolution and scope check in the langua
       [ s <> "\n" <> difference f w | (s, f, w) <- L.zip3 programs fs (map expected programs), f /= w ]
     -- Numbers that don't even fit in an Int with a minus sign end the lexer, so nothing else is reported.
     beyondLexer src = any (`T.isInfixOf` src) ["99999999999999999999", "9223372036854775809"]
-    -- A file with the modules that it imports. It is taken as it is if it imports one of prelude/ from there.
-    joined path = do
-      src <- readFile path
-      let locate :: Text -> IO (Maybe (FilePath, Text))
-          locate n = do
-            let file = takeDirectory path </> cs n <> ".prim"
-            exists <- doesFileExist file
-            if exists then Just . (,) file <$> readFile file else pure Nothing
-      either (const src) snd <$> joinProgram locate path src

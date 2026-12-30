@@ -635,7 +635,7 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 ## The compiler in the language itself (`compiler/`)
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
-resolution (5090432) and the scope check (bc40e00). Nothing uses them yet but their tests.
+resolution (5090432) and the scope check (bc40e00). The type checker (f1591b9) is under way. Nothing uses them yet but their tests.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -671,6 +671,8 @@ resolution (5090432) and the scope check (bc40e00). Nothing uses them yet but th
   - Exports and scopes are made with `exports` and `inScope`, which evaluate the maps in them. Otherwise they become long chains.
 - **`Scope.prim`** is a port of `Primordial.Syntax.Scope`, and **`Errors.prim`** has the errors of both. Lists are checked with `errorsOf`, which is a loop.
   - If a synonym is defined twice and is in a circle, the first definition counts, in both.
+- **`Types.prim`** and **`Kinds.prim`** are ports of the modules of the same names in `Primordial.Typecheck`. `Helpers.prim` has loops for
+  monads (`each`, `each_`, `foldEach`) and other small things that several passes need.
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 

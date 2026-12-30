@@ -1,0 +1,39 @@
+-- Small functions that several passes of the compiler need.
+module Helpers (each, each_, foldEach, when, distinct, startsWith, count) where
+
+import Set (Set)
+
+-- For all in a list, in order. These are loops where >>= is one, because lists can be long.
+
+each : Monad m => (a -> m b) -> [a] -> m [b]
+each f xs = go [] xs
+  where
+    go found [] = pure (reverse found)
+    go found (x :: rest) = f x >>= \y -> go (y :: found) rest
+
+each_ : Monad m => (a -> m ()) -> [a] -> m ()
+each_ _ [] = pure ()
+each_ f (x :: rest) = f x >>= \_ -> each_ f rest
+
+foldEach : Monad m => (b -> a -> m b) -> b -> [a] -> m b
+foldEach _ found [] = pure found
+foldEach f found (x :: rest) = f found x >>= \next -> foldEach f next rest
+
+when : Pointed m => Bool -> m () -> m ()
+when isSo m = if isSo then m else pure ()
+
+-- Each value once, where it is first.
+distinct : Ord a => [a] -> [a]
+distinct xs = go Set.empty xs
+  where
+    go _ [] = []
+    go seen (x :: rest) = if Set.member x seen then go seen rest else x :: go (Set.insert x seen) rest
+
+startsWith : Char -> String -> Bool
+startsWith c s = case unpack s of
+  first :: _ -> first == c
+  [] -> False
+
+-- 1 argument, 2 arguments
+count : Int -> String
+count k = showInt k <> (if k == 1 then " argument" else " arguments")

@@ -1,0 +1,156 @@
+-- Types as the type checker sees them, and how to show them, as in the Haskell compiler
+-- (Primordial.Typecheck.Types).
+module Types
+  ( Ty(..), TyPred(..), Scheme(..), monoScheme
+  , tyInt, tyChar, tyString, tyBool, tyFun, tyList, tyRow, tyTuple, tupleName, isTupleName, unwindApp, metasOf
+  , renderTys, renderTy, renderScheme
+  ) where
+
+import Helpers (distinct, startsWith)
+import Map (Map)
+import Set (Set)
+import Syntax (Name(..), unName, preludeModule)
+
+-- Function, list and tuple types are applications of the constructors ->, [] and (,), (,,), ... (the empty
+-- tuple is ()), so that unification needs no special cases for them.
+data Ty
+  -- A unification variable
+  = TyMeta Int
+  -- A variable from a signature, in the definition that it is for
+  | TyRigid Name Int
+  -- One that a Scheme binds, only inside of it
+  | TyBound Name
+  | TyCon Name
+  | TyApp Ty Ty
+  -- A row of effects: these, and those of the rest if there is one. Only tyRow makes them.
+  | TyRow (Set Name) (Maybe Ty)
+  deriving (Eq, Show)
+
+-- That a type has an instance of a class.
+data TyPred = TyPred Name Ty deriving (Eq, Show)
+
+-- A type for all of these variables, with the constraints on them.
+data Scheme = Forall [Name] [TyPred] Ty deriving (Eq, Show)
+
+monoScheme : Ty -> Scheme
+monoScheme t = Forall [] [] t
+
+tyInt, tyChar, tyString, tyBool : Ty
+tyInt = TyCon (Name "Int")
+tyChar = TyCon (Name "Char")
+tyString = TyCon (Name "String")
+tyBool = TyCon (Name "Bool")
+
+tyFun : Ty -> Ty -> Ty
+tyFun a b = TyApp (TyApp (TyCon (Name "->")) a) b
+
+tyList : Ty -> Ty
+tyList t = TyApp (TyCon (Name "[]")) t
+
+-- Rows are sets, so with what is known of the rest it is a union, and a row of nothing but a rest is the rest.
+tyRow : Set Name -> Maybe Ty -> Ty
+tyRow ls rest = case rest of
+  Just (TyRow ms more) -> tyRow (Set.union ls ms) more
+  Just t | Set.null ls -> t
+  _ -> TyRow ls rest
+
+tyTuple : [Ty] -> Ty
+tyTuple ts = foldl TyApp (TyCon (tupleName (length ts))) ts
+
+-- () for none, never one.
+tupleName : Int -> Name
+tupleName n = Name ("(" <> concatStrings (replicate (n - 1) ",") <> ")")
+
+isTupleName : Name -> Bool
+isTupleName n = case n of
+  Name t -> startsWith '(' t
+  _ -> False
+
+-- A constructor or variable, and what it is applied to.
+unwindApp : Ty -> (Ty, [Ty])
+unwindApp whole = go [] whole
+  where
+    go args t = case t of
+      TyApp f x -> go (x :: args) f
+      _ -> (t, args)
+
+-- The unification variables of a type, in the order in which they first occur.
+metasOf : Ty -> [Int]
+metasOf whole = distinct (metas whole)
+
+metas : Ty -> [Int]
+metas t = case t of
+  TyMeta i -> [i]
+  TyApp f x -> metas f ++ metas x
+  TyRow _ (Just r) -> metas r
+  TyRow _ Nothing -> []
+  TyRigid _ _ -> []
+  TyBound _ -> []
+  TyCon _ -> []
+
+-- Showing types
+
+-- Several together: their unification variables are t1, t2, ... in all of them, and types that have the
+-- same name as another come with their module.
+renderTys : [Ty] -> [String]
+renderTys ts = map (renderWith (\i -> "t" <> showInt (Map.findWithDefault 0 i names)) (typeNames ts)) ts
+  where
+    names = Map.fromList (numbered 1 (distinct (concatMap metas ts)))
+    numbered _ [] = []
+    numbered k (i :: rest) = (i, k) :: numbered (k + 1) rest
+
+renderTy : Ty -> String
+renderTy t = concatStrings (renderTys [t])
+
+-- With its variables as they were written, or a, b, ... if the type was inferred.
+renderScheme : Scheme -> String
+renderScheme (Forall vs ps t)
+  | null vs = body
+  | otherwise = "forall " <> intercalate " " (map unName vs) <> ". " <> context <> body
+  where
+    render = renderWith (\i -> "t" <> showInt i) (typeNames [t])
+    body = render t
+    context = case map (\(TyPred c p) -> unName c <> " " <> render p) ps of
+      [] -> ""
+      [p] -> p <> " => "
+      several -> "(" <> intercalate ", " several <> ") => "
+
+-- How to write constructors so that those of some types can be told apart.
+typeNames : [Ty] -> Name -> String
+typeNames ts = \n -> if Map.findWithDefault 0 (unName n) spellings > 1
+    then (case n of
+      Global m t -> m <> "." <> t
+      _ -> preludeModule <> "." <> unName n)
+    else unName n
+  where
+    spellings = Map.fromListWith (\x y -> x + y) (map (\n -> (unName n, 1)) (distinct (concatMap constructors ts)))
+    constructors t = case t of
+      TyCon c -> [c]
+      TyApp f x -> constructors f ++ constructors x
+      TyRow ls r -> Set.toList ls ++ (case r of
+        Nothing -> []
+        Just more -> constructors more)
+      _ -> []
+
+renderWith : (Int -> String) -> (Name -> String) -> Ty -> String
+renderWith meta typeName = go 0
+  where
+    -- How tightly it has to hold together: 0 is anything, 1 the argument of a function, 2 that of a type.
+    go : Int -> Ty -> String
+    go p t = case unwindApp t of
+      (TyCon (Name "->"), [a, b]) -> parensIf (p > 0) (go 1 a <> " -> " <> go 0 b)
+      (TyCon (Name "[]"), [a]) -> "[" <> go 0 a <> "]"
+      (TyCon n, args) | isTupleName n && length args > 1 && stringLength (unName n) == length args + 1 ->
+        "(" <> intercalate ", " (map (go 0) args) <> ")"
+      (h, []) -> atom h
+      (h, args) -> parensIf (p > 1) (intercalate " " (atom h :: map (go 2) args))
+    atom t = case t of
+      TyMeta i -> meta i
+      TyRigid n _ -> unName n
+      TyBound n -> unName n
+      TyCon n -> typeName n
+      TyRow ls r -> "{" <> intercalate ", " (map typeName (Set.toList ls)) <> (case r of
+        Nothing -> ""
+        Just more -> " | " <> go 0 more) <> "}"
+      TyApp _ _ -> "(" <> go 0 t <> ")"
+    parensIf isSo s = if isSo then "(" <> s <> ")" else s

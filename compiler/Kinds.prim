@@ -1,0 +1,254 @@
+-- Kinds: whether something in a type is a type itself, a row of effects, or a type constructor that still has to be
+-- given those. As in the Haskell compiler (Primordial.Typecheck.Kinds).
+--
+-- The kinds of the parameters of data types and synonyms are inferred from how they are declared: a parameter is a
+-- row if it is marked as one (data Eff {r} a), if it is the rest of a row, or if it is passed to a parameter that is
+-- a row. It is a constructor if it is applied to something. Otherwise it is a type, also if nothing says so. How a
+-- type is used in other declarations or in signatures makes no difference.
+--
+-- This only finds out what the kinds are, and passes over contradictions. Where types are converted (Infer),
+-- it is checked that nothing is used as two kinds.
+module Kinds (Kind(..), KindSig(..), conKind, arityOf, inferKinds, inferClassKinds, varKinds, spine) where
+
+import Deps (components, typeCons)
+import Helpers (each, each_)
+import Map (Map)
+import Set (Set)
+import Syntax (Name, Decl(..), TypeParam(..), ConDecl(..), Type(..), Pred(..), paramName, typeVars)
+
+data Kind
+  = KType
+  | KRow
+  | KFun Kind Kind
+  -- Not known yet, only while kinds are inferred
+  | KVar Int
+  deriving (Eq, Show)
+
+-- The kinds of a type's parameters, and of what it is when it has them. For a synonym that is anything, for
+-- others a type.
+data KindSig = KindSig { params : [Kind], result : Kind } deriving (Eq, Show)
+
+-- The kind of a constructor by itself.
+conKind : KindSig -> Kind
+conKind sig = foldr KFun sig.result sig.params
+
+arityOf : Kind -> Int
+arityOf kind = case kind of
+  KFun _ k -> 1 + arityOf k
+  KType -> 0
+  KRow -> 0
+  KVar _ -> 0
+
+-- Inference
+
+-- With the number of the next unknown kind, and what is known of those before.
+data Kinds a = Kinds (Int -> Map Int Kind -> Found a)
+data Found a = Found a Int (Map Int Kind)
+
+run : Kinds a -> Int -> Map Int Kind -> Found a
+run (Kinds f) = f
+
+instance Functor Kinds where
+  map f m = m >>= \x -> pure (f x)
+
+instance Pointed Kinds where
+  pure x = Kinds (\n ks -> Found x n ks)
+
+instance Applicative Kinds where
+  mf <*> m = mf >>= \f -> map f m
+
+instance Monad Kinds where
+  m >>= f = Kinds (\n ks -> case run m n ks of
+    Found x n2 ks2 -> run (f x) n2 ks2)
+
+runKinds : Kinds a -> a
+runKinds m = case run m 0 Map.empty of
+  Found x _ _ -> x
+
+newKind : Kinds Kind
+newKind = Kinds (\n ks -> let next = n + 1 in next `seq` Found (KVar n) next ks)
+
+-- What is known of a kind.
+known : Kind -> Kinds Kind
+known k = Kinds (\n ks -> Found (follow ks k) n ks)
+
+follow : Map Int Kind -> Kind -> Kind
+follow ks kind = case kind of
+  KVar i -> case Map.lookup i ks of
+    Just k -> follow ks k
+    Nothing -> kind
+  KFun a b -> KFun (follow ks a) (follow ks b)
+  _ -> kind
+
+-- The same, with types where nothing is known.
+settled : Kind -> Kinds Kind
+settled kind = map go (known kind)
+  where
+    go k = case k of
+      KVar _ -> KType
+      KFun a b -> KFun (go a) (go b)
+      _ -> k
+
+same : Kind -> Kind -> Kinds ()
+same a b = do
+  a2 <- known a
+  b2 <- known b
+  case (a2, b2) of
+    (KVar i, KVar j) | i == j -> pure ()
+    -- Unknown means a type in the end, so there is nothing to note. If it turns out to be a row elsewhere, that
+    -- is what the error should say.
+    (KVar _, KType) -> pure ()
+    (KType, KVar _) -> pure ()
+    (KVar i, k) -> set i k
+    (k, KVar i) -> set i k
+    (KFun x1 y1, KFun x2 y2) -> do
+      same x1 x2
+      same y1 y2
+    _ -> pure ()
+  where
+    set i k = if within i k then pure () else
+      Kinds (\n ks -> let more = Map.insert i k ks in more `seq` Found () n more)
+    within i k = case k of
+      KVar j -> i == j
+      KFun x y -> within i x || within i y
+      _ -> False
+
+-- What the names in a type are. Types and classes are looked up with functions, because making another map of
+-- all of them for each signature would take long.
+data Known = Known { cons : Name -> Maybe KindSig, vars : Map Name Kind, classes : Name -> Maybe Kind }
+
+-- The kind of a type, from what is in it.
+kindOf : Known -> Type -> Kinds Kind
+kindOf env t = case t of
+  TVar _ v -> named (Map.lookup v env.vars)
+  TCon _ n -> named (map conKind (env.cons n))
+  TApp _ f x -> do
+    kf <- kindOf env f
+    kx <- kindOf env x
+    r <- newKind
+    same kf (KFun kx r)
+    pure r
+  TFun _ a b -> types [a, b]
+  TTuple _ ts -> types ts
+  TList _ a -> types [a]
+  TRow _ _ rest -> do
+    each_ (\r -> kindOf env r >>= same KRow) (maybeList rest)
+    pure KRow
+  TQual _ ctx a -> do
+    each_ (constraintKind env) ctx
+    kindOf env a
+  where
+    named found = case found of
+      Just k -> pure k
+      Nothing -> newKind
+    types ts = do
+      each_ (\x -> kindOf env x >>= same KType) ts
+      pure KType
+
+constraintKind : Known -> Pred -> Kinds ()
+constraintKind env (Pred _ c t) = do
+  k <- kindOf env t
+  each_ (same k) (maybeList (env.classes c))
+
+maybeList : Maybe a -> [a]
+maybeList m = case m of
+  Nothing -> []
+  Just x -> [x]
+
+unknownKinds : [Name] -> Kinds (Map Name Kind)
+unknownKinds names = map Map.fromList (each (\n -> map (\k -> (n, k)) newKind) names)
+
+-- Declarations
+
+-- A declaration of a type: its name, parameters, the types in it, and for a synonym, that the type is what it
+-- stands for.
+data TypeDecl = TypeDecl Name [TypeParam] [Type] Bool
+
+typeDecl : Decl -> Maybe TypeDecl
+typeDecl d = case d of
+  DData _ n ps cs _ -> Just (TypeDecl n ps (concatMap (\(ConDecl _ _ _ ts) -> ts) cs) False)
+  DType _ n ps t -> Just (TypeDecl n ps [t] True)
+  _ -> Nothing
+
+-- The kinds of the types that are declared, given those of the types that they can refer to besides each other.
+inferKinds : Map Name KindSig -> [Decl] -> Map Name KindSig
+inferKinds others ds = Set.restrictKeys (foldl (\found (group, _) -> inferGroup found group) others (components nodes))
+    (Set.fromList (map (\(_, n, _) -> n) nodes))
+  where
+    nodes = map (\d@(TypeDecl n _ ts _) -> (d, n, concatMap typeCons ts)) (mapMaybe typeDecl ds)
+
+-- Adds declarations that refer to each other.
+inferGroup : Map Name KindSig -> [TypeDecl] -> Map Name KindSig
+inferGroup others ds = runKinds (do
+  sigs <- each start ds
+  let
+    names = Map.fromList (map (\(TypeDecl n _ _ _, sig) -> (n, sig)) sigs)
+    both = Map.union names others
+    env = Known (\n -> Map.lookup n both) Map.empty (\_ -> Nothing)
+  each_ (inside env) sigs
+  done <- each (\(n, sig) -> do
+    ps <- each settled sig.params
+    r <- settled sig.result
+    pure (n, KindSig ps r)) (Map.toList names)
+  pure (Map.union (Map.fromList done) others))
+  where
+    start : TypeDecl -> Kinds (TypeDecl, KindSig)
+    start d@(TypeDecl _ ps _ isSynonym) = do
+      ks <- each (\p -> case p of
+        RowParam _ -> pure KRow
+        AnyParam _ -> newKind) ps
+      r <- if isSynonym then newKind else pure KType
+      pure (d, KindSig ks r)
+    inside : Known -> (TypeDecl, KindSig) -> Kinds ()
+    inside env (TypeDecl _ ps ts isSynonym, sig) =
+      let scope = env { vars = Map.fromList (zip (map paramName ps) sig.params) }
+      in each_ (\t -> kindOf scope t >>= same (if isSynonym then sig.result else KType)) ts
+
+-- The kind of what each class is about, from the superclasses and the types of the methods.
+inferClassKinds : Map Name KindSig -> [Decl] -> Map Name Kind
+inferClassKinds sigs ds = foldl (\found (group, _) -> classGroup found group) Map.empty (components nodes)
+  where
+    nodes = mapMaybe (\d -> case d of
+      DClass _ ctx c v body ->
+        let types = mapMaybe (\b -> case b of
+              DSig _ _ t -> Just t
+              _ -> Nothing) body
+        in Just ((ctx, c, v, types), c, map (\(Pred _ s _) -> s) (ctx ++ concatMap context types))
+      _ -> Nothing) ds
+    context t = case t of
+      TQual _ ps _ -> ps
+      _ -> []
+
+    classGroup : Map Name Kind -> [([Pred], Name, Name, [Type])] -> Map Name Kind
+    classGroup others group = runKinds (do
+      own <- unknownKinds (map (\(_, c, _, _) -> c) group)
+      let env = Known (\n -> Map.lookup n sigs) Map.empty (\c -> case Map.lookup c own of
+            Nothing -> Map.lookup c others
+            found -> found)
+      each_ (\(ctx, c, v, types) -> case Map.lookup c own of
+        Nothing -> pure ()
+        Just k -> do
+          each_ (constraintKind (env { vars = Map.singleton v k })) ctx
+          each_ (\t -> do
+            vs <- unknownKinds (typeVars t)
+            kindOf (env { vars = Map.insert v k vs }) t >>= same KType) types) group
+      done <- each (\(c, k) -> map (\k2 -> (c, k2)) (settled k)) (Map.toList own)
+      pure (Map.union (Map.fromList done) others))
+
+-- The kinds of the variables of a type, given those of types and classes, those of some variables that are
+-- known, and that of the type.
+varKinds : (Name -> Maybe KindSig) -> (Name -> Maybe Kind) -> Map Name Kind -> Kind -> Type -> Map Name Kind
+varKinds types classes given wanted t = runKinds (do
+  vs <- unknownKinds (typeVars t)
+  let env = Known types (Map.union given vs) classes
+  kindOf env t >>= same wanted
+  done <- each (\(v, k) -> map (\k2 -> (v, k2)) (settled k)) (Map.toList env.vars)
+  pure (Map.fromList done))
+
+-- A type, and what it is applied to.
+spine : Type -> (Type, [Type])
+spine whole = go [] whole
+  where
+    go args t = case t of
+      TApp _ f x -> go (x :: args) f
+      _ -> (t, args)

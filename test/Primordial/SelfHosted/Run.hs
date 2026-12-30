@@ -5,21 +5,33 @@
 module Primordial.SelfHosted.Run
   ( allSources
   , applied
+  , frontEnd
+  , ourPrograms
+  , preparedBase
   , quoted
+  , usingAll
   ) where
 
 import Primordial.Prelude
 
-import System.Directory ( listDirectory )
-import System.FilePath  ( takeExtension
+import System.Directory ( doesFileExist
+                        , listDirectory
+                        )
+import System.FilePath  ( takeDirectory
+                        , takeExtension
                         , (</>)
                         )
 
 import qualified Data.Char as C
+import qualified Data.List as L
 import qualified Data.Text as T
 import qualified Numeric   as N
 
-import Primordial.Run ( runMainInStack )
+import Primordial.Join       ( joinProgram )
+import Primordial.Run        ( runMainInStack )
+import Primordial.Syntax.AST ( compilerModules
+                             , preludeModule
+                             )
 
 -- | What a function from strings to strings, written with these modules of the compiler, makes of
 -- each source. The stack is as small as in a browser.
@@ -49,7 +61,37 @@ quoted s = "\"" <> T.concatMap escaped s <> "\""
 
 -- | All files in the language that we have.
 allSources :: IO [Text]
-allSources = do
-  files <- concat <$> for ["compiler", "examples", "prelude"] (\dir ->
-    map (dir </>) . filter ((== ".prim") . takeExtension) <$> listDirectory dir)
-  traverse readFile files
+allSources = allFiles >>= traverse readFile
+
+allFiles :: IO [FilePath]
+allFiles = concat <$> for ["compiler", "examples", "prelude"] (\dir ->
+  map (dir </>) . filter ((== ".prim") . takeExtension) <$> listDirectory dir)
+
+-- | The same, each with the modules that it imports. A file is taken as it is if it imports one of prelude/ from there.
+ourPrograms :: IO [Text]
+ourPrograms = allFiles >>= traverse (\path -> do
+  src <- readFile path
+  let locate :: Text -> IO (Maybe (FilePath, Text))
+      locate n = do
+        let file = takeDirectory path </> cs n <> ".prim"
+        exists <- doesFileExist file
+        if exists then Just . (,) file <$> readFile file else pure Nothing
+  either (const src) snd <$> joinProgram locate path src)
+
+-- * Loading programs
+
+-- | The modules that @Load@ needs, and itself.
+frontEnd :: [Text]
+frontEnd = ["Lexer", "Syntax", "Parser", "Fixity", "Builtins", "Errors", "Deps", "Resolve", "Scope", "Load"]
+
+-- | An expression for what comes with the compiler: a @Result Problem Base@, given to @Load.load@.
+preparedBase :: IO Text
+preparedBase = do
+  sources <- for compilerModules $ \n -> (,) n <$> readFile (cs ("prelude/" <> n <> ".prim"))
+  let source n = quoted (fromMaybe "" (L.lookup n sources))
+  pure $ "Load.prepare " <> source preludeModule <> " ["
+    <> T.intercalate ", " [ "(" <> quoted n <> ", " <> source n <> ")" | n <- compilerModules, n /= preludeModule ] <> "]"
+
+-- | A program that needs all that comes with the compiler.
+usingAll :: Text
+usingAll = T.unlines ([ "import " <> n | n <- compilerModules ] <> [ "main = 1" ])
