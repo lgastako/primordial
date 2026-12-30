@@ -263,14 +263,16 @@ imported prelude modules is = (errors, openly visible <> called preludeModule pr
 importCycles :: [Module] -> [ScopeError]
 importCycles ms = concat [ cycleError grp | (grp, True) <- components nodes ]
   where
-    nodes = [ (m, nameOfModule m, [ n | Import _ n _ _ <- moduleImports m ]) | m <- ms ]
-    cycleError grp =
-      let names = map nameOfModule grp
-      in take 1 . sortOn (spanStart . errorSpan) $
+    -- Two modules with the same name, which is another error, count as one here.
+    nodes = [ (n, n, is) | (n, is) <- Map.toList (Map.fromListWith (flip (<>)) (map importsOf ms)) ]
+    importsOf m = (nameOfModule m, [ n | Import _ n _ _ <- moduleImports m ])
+    cycleError names =
+      take 1 . sortOn (spanStart . errorSpan) $
         [ ScopeError s $ case names of
             [self] -> "the module '" <> self <> "' imports itself"
             _      -> "modules can't import each other in a circle: " <> T.intercalate ", " (sort names)
-        | m <- grp
+        | m <- ms
+        , nameOfModule m `elem` names
         , Import s n _ _ <- moduleImports m
         , n `elem` names
         ]

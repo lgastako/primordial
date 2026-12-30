@@ -16,6 +16,8 @@ module Primordial.Compile
   ( Access(..)
   , Checked(..)
   , Old
+  , Provided(..)
+  , Resolved(..)
   , checkProgram
   , checkProgramSince
   , checkedDefinitions
@@ -27,6 +29,7 @@ module Primordial.Compile
   , compileProgramWith
   , parseOld
   , parseWithPrelude
+  , resolveProgram
   ) where
 
 import Primordial.Prelude hiding ( TypeError )
@@ -117,13 +120,10 @@ data Checked = Checked
   , checkedTypes   :: Map Name Scheme
   }
 
--- | Fix the operators of a parsed module, resolve its names and check its scope,
--- given what is in scope besides its own definitions.
+-- | Fix the operators of a parsed module and resolve its names, given what is in scope
+-- besides its own definitions.
 resolveModule :: InScope -> Module -> Either SyntaxError ([ScopeError], Module)
-resolveModule others flat = do
-  fixed <- fixProgram (inFixities others) flat
-  let (errs, m) = resolveNames others fixed
-  pure (errs <> checkModule (scopeOf others) m, m)
+resolveModule others flat = resolveNames others <$> fixProgram (inFixities others) flat
 
 -- | A module that comes with the compiler: its definitions, and what it exports.
 data Provided = Provided
@@ -140,14 +140,24 @@ loadModule file src scopeFor = do
   let (importErrors, scope)   = scopeFor (moduleImports flat)
       (exportErrors, exports) = exportsOf flat
   (errs, m) <- first (renderSyntaxError file) (resolveModule scope flat)
-  case importErrors <> exportErrors <> errs of
+  case importErrors <> exportErrors <> errs <> checkModule (scopeOf scope) m of
     []    -> pure (Provided file (moduleDecls m) exports, definitionsOf flat)
     wrong -> Left (renderScopeErrors file wrong)
 
 -- | The prelude, which exports what is built in as well, and all that can be used where
 -- nothing of it is private.
 loadPrelude :: Access -> Either Text (Provided, Exports)
-loadPrelude access = do
+loadPrelude = \case
+  Exported   -> exportedPrelude
+  Everything -> preludeFor Everything
+
+-- | Loaded only once, however many programs are compiled.
+exportedPrelude :: Either Text (Provided, Exports)
+exportedPrelude = preludeFor Exported
+{-# NOINLINE exportedPrelude #-}
+
+preludeFor :: Access -> Either Text (Provided, Exports)
+preludeFor access = do
   (prelude, definitions) <- loadModule "Prelude.prim" preludeSource (const ([], openly builtinExports))
   let everything = definitions `overriding` builtinExports
       exports    = case access of
@@ -223,6 +233,28 @@ parseWithPrelude files src = do
   first (renderSyntaxError files) $
     traverse (\(m, scope) -> fixProgram (inFixities scope) m) (parsedModules parsed)
 
+-- | A program whose names are resolved, before anything else is checked.
+data Resolved = Resolved
+  { resolvedProvided :: NonEmpty Provided
+    -- ^ the prelude and the libraries that the program needs; these are checked
+  , resolvedErrors   :: [ScopeError]                 -- ^ in the order of the source
+  , resolvedModules  :: NonEmpty (Module, InScope)
+  }
+
+resolveProgram :: Access -> Files -> Text -> Either Text Resolved
+resolveProgram access files src = do
+  parsed <- parseModules access files src
+  (errs, ms) <- first (renderSyntaxError files) $
+    sequenceA <$> traverse (\(m, scope) -> map (, scope) <$> resolveModule scope m) (parsedModules parsed)
+  pure Resolved
+    { resolvedProvided = parsedPrelude parsed :| parsedLibraries parsed
+    , resolvedErrors   = inOrder (parsedErrors parsed <> errs)
+    , resolvedModules  = ms
+    }
+
+inOrder :: [ScopeError] -> [ScopeError]
+inOrder = sortOn (spanStart . errorSpan)
+
 -- | Parse and check a program, with the prelude in scope. Errors come back
 -- rendered, in the order the checks run.
 checkProgram :: Files -> Text -> Either Text Checked
@@ -244,13 +276,12 @@ checkProgramSince old files src = do
 
 checkProgramWith :: Access -> Files -> Text -> Either Text Checked
 checkProgramWith access files src = do
-  parsed <- parseModules access files src
-  (scopeErrors, ms) <- first (renderSyntaxError files) $
-    sequenceA <$> traverse (\(m, scope) -> resolveModule scope m) (parsedModules parsed)
-  case parsedErrors parsed <> scopeErrors of
+  resolved <- resolveProgram access files src
+  let ms = map fst (resolvedModules resolved)
+  case resolvedErrors resolved <> foldMap (\(m, scope) -> checkModule (scopeOf scope) m) (resolvedModules resolved) of
     []   -> pass
-    errs -> Left (renderScopeErrors files (sortOn (spanStart . errorSpan) errs))
-  let provideds = parsedPrelude parsed : parsedLibraries parsed
+    errs -> Left (renderScopeErrors files (inOrder errs))
+  let provideds = toList (resolvedProvided resolved)
       m         = Module Nothing [] (foldMap providedDecls provideds <> foldMap moduleDecls ms)
   -- What comes with the compiler doesn't depend on the program, so if all together has
   -- errors, those it has by itself come first, with its name.
@@ -264,7 +295,7 @@ checkProgramWith access files src = do
     { checkedModule  = elaborated
     , checkedSource  = m
     , checkedMain    = nameOfModule (NE.head ms)
-    , checkedPrelude = providedExports (parsedPrelude parsed)
+    , checkedPrelude = providedExports (NE.head (resolvedProvided resolved))
     , checkedTypes   = types
     }
 

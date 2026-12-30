@@ -634,7 +634,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 ## The compiler in the language itself (`compiler/`)
 
-Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea) and fixities (591caa3). Nothing uses them yet but their tests.
+Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3) and name
+resolution (5090432). Nothing uses them yet but their tests.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -656,9 +657,17 @@ Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930
     a new form of pattern, expression or declaration has to be added there, too.
   - Its error messages are its own and aren't compared with v0's.
 - **`Fixity.prim`**: `resolveFixities : Fixities -> Module -> Result FixityError Module`, a port of `Primordial.Syntax.Fixity`. It is given the
-  fixities of what the module imports, until name resolution is ported, too. Its errors have to be those of v0, word for word.
+  fixities of what the module imports (`Load` does that). Its errors have to be those of v0, word for word.
   Its test has a generator of its own, because generated modules are printed with all parentheses. Right-associative operators use
   the stack for each one in a row: 2,000 work with 1 MB, 5,000 don't.
+- **`Builtins.prim`** is a copy of the table in `Primordial.Syntax.Builtins`; `DepsSpec` compares them. **`Deps.prim`** has `components`, in the
+  order of Haskell's `Data.Graph`, and what patterns and blocks bind.
+- **`Resolve.prim`** is a port of `Primordial.Syntax.Resolve`, and **`Load.prim`** of what `Primordial.Compile` does up to there (`resolveProgram`).
+  - `prepare` is given the sources of the prelude and the libraries, because the language can't embed files. `load` then takes the text of a
+    program, and gives the resolved modules together with all errors, in the order of the source. The scope check isn't ported yet, so names that don't
+    exist aren't reported.
+  - Errors are collected on the way (`Resolved`). Lists are resolved with `each`, which is a loop.
+  - Exports and scopes are made with `exports` and `inScope`, which evaluate the maps in them. Otherwise they become long chains.
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 

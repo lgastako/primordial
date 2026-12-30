@@ -5,6 +5,7 @@
 module Primordial.SelfHosted.Run
   ( allSources
   , applied
+  , quoted
   ) where
 
 import Primordial.Prelude

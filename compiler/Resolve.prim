@@ -1,0 +1,545 @@
+-- Which definition each name of a module stands for, as in the Haskell compiler (Primordial.Syntax.Resolve).
+--
+-- Top-level definitions, the module's own and those of others, become Global names, which say what module they
+-- come from. Local variables, type variables, and built-in types and constructors stay plain names. A name that
+-- isn't in scope becomes one of a definition that this module doesn't have, which checking the scope reports.
+--
+-- What is in scope is kept by the way it is written: an import of Shapes gives the names Shapes.area
+-- and, if its list says so, area. If a name can stand for several definitions, it is an error to use it.
+module Resolve
+  ( ScopeError(..), inOrder
+  , Exports, builtinExports, withoutPrims, definitionsOf, exportsOf, overriding
+  , InScope(..), openly, imported, importCycles
+  , resolveNames
+  ) where
+
+import Builtins (primitiveTypes, dataTypes, signatures, onlyForPrelude)
+import Deps (components, declBinders, patBinders)
+import Fixity (Fixities, defaultFixities)
+import Lexer (Place(..))
+import List (sort, sortOn)
+import Map (Map)
+import Set (Set)
+import Syntax
+  ( Span(..), Name(..), unName, writtenName, isConName, isOperatorName, mainModule, preludeModule, nameOfModule
+  , Module(..), Header(..), Import(..), ImportList(..), Entity(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
+  , Guard(..), Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..) )
+
+-- Errors
+
+data ScopeError = ScopeError Span String deriving (Eq, Show)
+
+-- In the order of the source.
+inOrder : [ScopeError] -> [ScopeError]
+inOrder es = sortOn (\(ScopeError (Span start _) _) -> start) es
+
+-- As they are put together, which is often and mostly without any.
+data Errors = None | One ScopeError | Both Errors Errors
+
+instance Semigroup Errors where
+  None <> b = b
+  a <> None = a
+  a <> b = Both a b
+
+errorList : Errors -> [ScopeError]
+errorList errors = go [] [errors]
+  where
+    go found [] = found
+    go found (e :: rest) = case e of
+      None -> go found rest
+      One x -> go (x :: found) rest
+      Both a b -> go found (b :: a :: rest)
+
+-- A result, and the errors on the way to it.
+data Resolved a = Resolved Errors a
+
+instance Functor Resolved where
+  map f (Resolved e x) = Resolved e (f x)
+
+instance Pointed Resolved where
+  pure x = Resolved None x
+
+instance Applicative Resolved where
+  Resolved e1 f <*> Resolved e2 x = Resolved (e1 <> e2) (f x)
+
+instance Monad Resolved where
+  Resolved e1 x >>= f = case f x of
+    Resolved e2 y -> Resolved (e1 <> e2) y
+
+wrong : Span -> String -> Resolved ()
+wrong s message = Resolved (One (ScopeError s message)) ()
+
+complain : [ScopeError] -> Resolved ()
+complain es = Resolved (foldl (\found e -> found <> One e) None es) ()
+
+-- For all in a list. A loop, because lists can be long.
+each : (a -> Resolved b) -> [a] -> Resolved [b]
+each f xs = go None [] xs
+  where
+    go errors found [] = Resolved errors (reverse found)
+    go errors found (x :: rest) = case f x of
+      Resolved e y -> (go $! errors <> e) (y :: found) rest
+
+-- What modules offer
+
+-- By the names it is written with. Types and classes come with their constructors or methods, if those
+-- are offered, too.
+data Exports = Exports
+  { values : Map Name Name
+  , cons : Map Name (Name, ConShape)
+  , types : Map Name (Name, [Name])
+  , fixities : Fixities
+  }
+
+-- How many arguments a constructor has, and in a record, their names.
+data ConShape = ConShape Int [Name]
+
+-- Evaluated, because these are made step by step.
+exports : Map Name Name -> Map Name (Name, ConShape) -> Map Name (Name, [Name]) -> Fixities -> Exports
+exports vs cs ts fs = vs `seq` cs `seq` ts `seq` fs `seq` Exports vs cs ts fs
+
+nothing : Exports
+nothing = Exports Map.empty Map.empty Map.empty Map.empty
+
+builtinExports : Exports
+builtinExports = exports
+  (Map.fromList (map (\(n, _) -> (n, Global preludeModule (unName n))) signatures))
+  (Map.fromList (concatMap (\d -> case d of
+    DData _ _ _ cs _ -> map (\(ConDecl _ c _ ts) -> (c, (c, ConShape (length ts) []))) cs
+    _ -> []) dataTypes))
+  (Map.fromList (map (\n -> (n, (n, []))) primitiveTypes ++ concatMap (\d -> case d of
+    -- The constructors of lists are syntax, and can't be listed.
+    DData _ n _ cs _ -> [(n, (n, if isConName n then map (\(ConDecl _ c _ _) -> c) cs else []))]
+    _ -> []) dataTypes))
+  defaultFixities
+
+-- What programs get of the built-in names.
+withoutPrims : Exports -> Exports
+withoutPrims ex = ex { values = Map.filterWithKey (\n _ -> not (onlyForPrelude n)) ex.values }
+
+-- Everything a module defines at top level.
+definitionsOf : Module -> Exports
+definitionsOf m@(Module _ _ ds) = exports
+  (Map.fromList (concatMap (\d -> case d of
+    DFun _ f _ -> [(f, global f)]
+    _ -> []) ds ++ concatMap (\d -> case d of
+    DClass _ _ _ _ body -> map (\f -> (f, global f)) (methodsOf body)
+    _ -> []) ds))
+  (Map.fromList (concatMap (\d -> case d of
+    DData _ _ _ cs _ -> map (\(ConDecl _ c fs ts) -> (c, (global c, ConShape (length ts) fs))) cs
+    _ -> []) ds))
+  (Map.fromList (concatMap (\d -> case d of
+    DData _ n _ cs _ -> [(n, (global n, map (\(ConDecl _ c _ _) -> c) cs))]
+    _ -> []) ds ++ concatMap (\d -> case d of
+    DClass _ _ n _ body -> [(n, (global n, methodsOf body))]
+    _ -> []) ds ++ concatMap (\d -> case d of
+    DType _ n _ _ -> [(n, (global n, []))]
+    _ -> []) ds))
+  (Map.fromList (concatMap (\d -> case d of
+    DFixity _ f ns -> map (\n -> (n, f)) ns
+    _ -> []) ds))
+  where
+    global n = Global (nameOfModule m) (unName n)
+
+methodsOf : [Decl] -> [Name]
+methodsOf body = concatMap (\d -> case d of
+  DSig _ ms _ -> ms
+  _ -> []) body
+
+-- What a module's header lists, or everything if it has none.
+exportsOf : Module -> ([ScopeError], Exports)
+exportsOf m@(Module header _ _) = case header of
+  Nothing -> ([], own)
+  Just (Header _ _ es) -> (concatMap unknown es, foldl (\ex e -> overriding (select own e) ex) nothing (reverse es))
+  where
+    own = definitionsOf m
+    unknown (Entity s n withCons)
+      | known own n withCons = []
+      | Map.member n own.cons = [ScopeError s ("'" <> unName n <> "' is a constructor; list its type, with all constructors: T(..)")]
+      | otherwise = [ScopeError s ("this module doesn't define '" <> unName n <> "', so it can't export it")]
+
+-- Whether an entry of a list stands for something. Constructors only come with their types.
+known : Exports -> Name -> Bool -> Bool
+known ex n withCons = Map.member n ex.types || (not withCons && Map.member n ex.values)
+
+-- What an entry of a list stands for. T is just the type.
+select : Exports -> Entity -> Exports
+select ex (Entity _ n withCons) = exports
+  (Set.restrictKeys ex.values (Set.insert n with))
+  (Set.restrictKeys ex.cons with)
+  (case Map.lookup n ex.types of
+    Nothing -> Map.empty
+    Just (t, cs) -> Map.singleton n (t, if withCons then cs else []))
+  (Set.restrictKeys ex.fixities (if Map.member n ex.values then Set.insert n with else with))
+  where
+    with = if withCons then Set.fromList (consOf ex n) else Set.empty
+
+consOf : Exports -> Name -> [Name]
+consOf ex n = case Map.lookup n ex.types of
+  Nothing -> []
+  Just (_, cs) -> cs
+
+-- The first, and what the second has under other names.
+overriding : Exports -> Exports -> Exports
+overriding a b = exports
+  (Map.union a.values b.values)
+  (Map.union a.cons b.cons)
+  (Map.unionWith (\(t, cs1) (_, cs2) -> (t, if null cs1 then cs2 else cs1)) a.types b.types)
+  (Map.union a.fixities (Map.difference (Map.difference b.fixities a.values) a.cons))
+
+-- Imports
+
+-- What can be written in a module without defining it there. The keys are the names as they are written, and each
+-- has everything that it could stand for. The last one is what modules are called here, and which they are.
+data InScope = InScope
+  { values : Map Name (Set Name)
+  , cons : Map Name (Map Name ConShape)
+  , types : Map Name (Set Name)
+  , fixities : Fixities
+  , modules : Map String String
+  }
+
+instance Semigroup InScope where
+  a <> b = inScope
+    (Map.unionWith Set.union a.values b.values)
+    (Map.unionWith Map.union a.cons b.cons)
+    (Map.unionWith Set.union a.types b.types)
+    (Map.union a.fixities b.fixities)
+    (Map.union a.modules b.modules)
+
+inScope : Map Name (Set Name) -> Map Name (Map Name ConShape) -> Map Name (Set Name) -> Fixities -> Map String String -> InScope
+inScope vs cs ts fs ms = vs `seq` cs `seq` ts `seq` fs `seq` ms `seq` InScope vs cs ts fs ms
+
+writtenAs : (Name -> Name) -> Map String String -> Exports -> InScope
+writtenAs f ms ex = inScope
+  (map Set.singleton (Map.mapKeys f ex.values))
+  (map (\(c, shape) -> Map.singleton c shape) (Map.mapKeys f ex.cons))
+  (map (\(t, _) -> Set.singleton t) (Map.mapKeys f ex.types))
+  (Map.mapKeys f ex.fixities)
+  ms
+
+-- Under their own names.
+openly : Exports -> InScope
+openly ex = writtenAs identity Map.empty ex
+
+-- With this in front of them, for a module.
+called : String -> String -> Exports -> InScope
+called alias m ex = writtenAs (\n -> Qualified alias (unName n)) (Map.singleton alias m) ex
+
+-- What a module's imports give it, given the exports of the prelude and of the other modules. All of the prelude is
+-- always there, but for what an import hides, and that still has its names with Prelude in front.
+imported : Exports -> Map String Exports -> [Import] -> ([ScopeError], InScope)
+imported prelude others is =
+  (concatMap problems is ++ aliasErrors (Map.singleton preludeModule preludeModule) is, foldl (<>) (openly visible) scopes)
+  where
+    visible = foldl (hide prelude) prelude (concatMap (\(Import _ n _ items) -> case items of
+      Hiding es | n == preludeModule -> es
+      _ -> []) is)
+
+    scopes = called preludeModule preludeModule prelude :: concatMap (\(Import _ n alias _) -> case alias of
+      Just a | n == preludeModule -> [called a preludeModule prelude]
+      _ -> []) is ++ concatMap (\(Import _ n alias items) -> case Map.lookup n others of
+      Just ex | n /= preludeModule -> called (fromMaybe n alias) n ex :: (case items of
+        Openly es -> map (\e -> openly (select ex e)) es
+        Hiding _ -> [])
+      _ -> []) is
+
+    problems (Import s n _ items)
+      | n == preludeModule = case items of
+          Openly [] -> []
+          Openly _ -> [ScopeError s "all of the prelude is always imported; to leave something out, write: import Prelude hiding (...)"]
+          Hiding es -> concatMap (\(Entity s2 e _) ->
+            if Map.member e prelude.values || Map.member e prelude.cons || Map.member e prelude.types then []
+            else [ScopeError s2 ("the prelude has no '" <> unName e <> "' to hide")]) es
+      | otherwise = case (Map.lookup n others, items) of
+          (Nothing, _) -> [ScopeError s ("there is no module '" <> n <> "' (it would be in the file " <> n <> ".prim, next to the program)")]
+          (Just _, Hiding _) -> [ScopeError s ("only the prelude's names can be hidden; an import of '" <> n
+            <> "' lists the names to use without '" <> n <> ".'")]
+          (Just ex, Openly es) -> concatMap (notExported n ex) es
+
+    notExported m ex (Entity s n withCons)
+      | not (known ex n withCons) = [ScopeError s (case filter (\(_, (_, cs)) -> elem n cs) (Map.toList ex.types) of
+          (t, _) :: _ -> "'" <> unName n <> "' is a constructor; import it with its type: " <> unName t <> "(..)"
+          [] -> "the module '" <> m <> "' exports no '" <> unName n <> "'")]
+      | withCons && null (consOf ex n) = [ScopeError s ("the module '" <> m <> "' exports no constructors of '" <> unName n <> "'")]
+      | otherwise = []
+
+    aliasErrors _ [] = []
+    aliasErrors seen (Import s n alias _ :: later) =
+      let short = fromMaybe n alias
+      in case Map.lookup short seen of
+        Just n2 | n2 /= n -> ScopeError s ("'" <> short <> "' already stands for the module '" <> n2 <> "'") :: aliasErrors seen later
+        _ -> aliasErrors (Map.insert short n seen) later
+
+hide : Exports -> Exports -> Entity -> Exports
+hide prelude ex (Entity _ n withCons) = exports
+  (Set.withoutKeys ex.values gone) (Set.withoutKeys ex.cons gone) (Map.delete n ex.types) (Set.withoutKeys ex.fixities gone)
+  where
+    gone = Set.fromList (n :: (if withCons then consOf prelude n else []))
+
+-- Modules can't import each other in a circle. There is one error for each circle, where the first import in it
+-- is.
+importCycles : [Module] -> [ScopeError]
+importCycles ms = concatMap (\(names, circle) -> if circle then cycleError names else []) (components nodes)
+  where
+    importsOf (Module _ is _) = map (\(Import _ n _ _) -> n) is
+    nodes = map (\(n, is) -> (n, n, is)) (Map.toList (foldl (\found m ->
+      Map.insertWith (\new old -> old ++ new) (nameOfModule m) (importsOf m) found) Map.empty ms))
+    cycleError names = take 1 (inOrder (concatMap (\m@(Module _ is _) ->
+      if elem (nameOfModule m) names
+        then concatMap (\(Import s n _ _) -> if elem n names then [ScopeError s (explained names)] else []) is
+        else []) ms))
+    explained names = case names of
+      [self] -> "the module '" <> self <> "' imports itself"
+      _ -> "modules can't import each other in a circle: " <> intercalate ", " (sort names)
+
+-- The pass
+
+-- The module that names are resolved in: what it is called, all that is in scope in it, and the records
+-- among that, with their fields.
+data Here = Here { self : String, names : InScope, records : Map Name [Name] }
+
+-- After fixities have been taken into account, given what the module imports. Each error is reported where it is
+-- first, and only there.
+resolveNames : InScope -> Module -> ([ScopeError], Module)
+resolveNames others m@(Module header is ds) = case each (topLevel here) ds of
+  Resolved errors ds2 -> (firstOfEach (errorList errors), Module header is ds2)
+  where
+    names = openly (definitionsOf m) <> others
+    here = Here (nameOfModule m) names (foldl (\found shapes -> foldl record found (Map.toList shapes)) Map.empty (Map.elems names.cons))
+    record found (c, ConShape _ fs) = if null fs || Map.member c found then found else Map.insert c fs found
+    firstOfEach es = Map.elems (Map.fromListWith (\_ old -> old) (map (\e@(ScopeError _ message) -> (message, e)) (inOrder es)))
+
+value, constructor, typeName : Here -> Span -> Name -> Resolved Name
+value here s n = choose here s n (maybeAll Set.toList (Map.lookup n here.names.values))
+constructor here s n = choose here s n (maybeAll Map.keys (Map.lookup n here.names.cons))
+typeName here s n = choose here s n (maybeAll Set.toList (Map.lookup n here.names.types))
+
+maybeAll : (a -> [b]) -> Maybe a -> [b]
+maybeAll _ Nothing = []
+maybeAll f (Just x) = f x
+
+-- Given all that the name could stand for.
+choose : Here -> Span -> Name -> [Name] -> Resolved Name
+choose here s n candidates = case (candidates, n) of
+  ([a], _) -> pure a
+  (a :: _, _) -> map (\_ -> a) (wrong s (ambiguous here n candidates))
+  ([], Qualified q t) -> map (\_ -> n) (wrong s (notThere here q t))
+  ([], Name t) -> pure (Global here.self t)
+  ([], Global _ _) -> pure n
+
+notThere : Here -> String -> String -> String
+notThere here q t = case Map.lookup q here.names.modules of
+  Just m
+    | m == preludeModule -> "the prelude has no '" <> t <> "'"
+    | otherwise -> "the module '" <> m <> "' exports no '" <> t <> "'"
+  Nothing -> "no module is imported as '" <> q <> "'"
+    <> (if Map.member (Name q) here.names.cons then "\n  to compose functions, put spaces around the dot" else "")
+
+ambiguous : Here -> Name -> [Name] -> String
+ambiguous here n candidates =
+  "'" <> writtenName n <> "' is ambiguous: both " <> intercalate " and " (map definer definers) <> " define it" <> advice
+  where
+    -- This module first, the prelude last.
+    definers = sortOn (\d -> (d /= here.self, d == preludeModule, d)) (map (\c -> case c of
+      Global d _ -> d
+      _ -> preludeModule) candidates)
+    advice
+      | not (elem preludeModule definers) = "\n  leave it out of the import lists and write "
+          <> intercalate " or " (concatMap (\(q, d) -> if elem d definers then [q <> "." <> unName n] else []) (Map.toList here.names.modules))
+      | otherwise = "\n  to use " <> concatStrings (map owner (take 1 definers)) <> ", begin " <> (if program then "it" else "the module")
+          <> " with: import Prelude hiding (" <> listed <> ")\n  to use the prelude's, write "
+          <> (if isOperatorName n then "(Prelude." <> unName n <> ")" else "Prelude." <> unName n)
+    listed = if isOperatorName n then "(" <> unName n <> ")" else unName n
+    definer d
+      | d == here.self = this
+      | d == preludeModule = "the prelude"
+      | otherwise = "'" <> d <> "'"
+    owner d
+      | d == here.self = this <> "'s"
+      | otherwise = "that of '" <> d <> "'"
+    program = here.self == mainModule
+    this = if program then "this program" else "this module"
+
+-- Records
+
+-- The records that have all of these fields.
+withFields : Here -> [Name] -> [Name]
+withFields here fs = Map.keys (Map.filter (\own -> all (\f -> elem f own) fs) here.records)
+
+-- What is given for each field of a constructor, in the order of the declaration. Nothing, if there is something
+-- wrong with it.
+arranged : Here -> Span -> Name -> [Field a] -> Resolved (Maybe [(Name, Maybe a)])
+arranged here s c fs = case Map.lookup c here.records of
+  Just own ->
+    let
+      given = Map.fromList (map (\(Field _ f x) -> (f, x)) fs)
+      mistakes = repeated fs ++ concatMap (\(Field s2 f _) -> if elem f own then [] else
+        [ScopeError s2 ("'" <> unName c <> "' has no field '" <> unName f <> "'; it has " <> quotedNames own)]) fs
+    in if null mistakes then pure (Just (map (\f -> (f, Map.lookup f given)) own)) else map (\_ -> Nothing) (complain mistakes)
+  Nothing
+    | any (\shapes -> Map.member c shapes) (Map.elems here.names.cons) ->
+        map (\_ -> Nothing) (wrong s ("the fields of '" <> unName c <> "' have no names"))
+    -- Checking the scope reports it.
+    | otherwise -> pure Nothing
+
+quotedNames : [Name] -> String
+quotedNames fs = intercalate ", " (map (\f -> "'" <> unName f <> "'") fs)
+
+repeated : [Field a] -> [ScopeError]
+repeated fields = go Set.empty fields
+  where
+    go _ [] = []
+    go seen (Field s f _ :: rest)
+      | Set.member f seen = ScopeError s ("the field '" <> unName f <> "' is given more than once") :: go seen rest
+      | otherwise = go (Set.insert f seen) rest
+
+field : (a -> Resolved b) -> Field a -> Resolved (Field b)
+field f (Field s n x) = map (Field s n) (f x)
+
+-- Declarations
+
+topLevel : Here -> Decl -> Resolved Decl
+topLevel here d = case d of
+  DSig s ns t -> map (DSig s (map global ns)) (type_ here t)
+  DFun s n clauses -> map (DFun s (global n)) (each (clause here Set.empty) clauses)
+  DData s n vs cs classes -> map (DData s (global n) vs) (each conDecl cs)
+    <*> each (\(s2, c) -> map (\c2 -> (s2, c2)) (typeName here s2 c)) classes
+  DClass s ctx n v body -> map (\ctx2 body2 -> DClass s ctx2 (global n) v body2) (each (constraint here) ctx) <*> each (topLevel here) body
+  DInstance s _ ctx c t body -> do
+    c2 <- typeName here s c
+    t2 <- type_ here t
+    if elem here.self (homes c2 ++ homes (headOf t2)) then pure () else
+      wrong s ("an instance has to be in the module that defines the class or the type, so not in "
+        <> (if here.self == mainModule then "this program" else "the module '" <> here.self <> "'"))
+    ctx2 <- each (constraint here) ctx
+    -- The methods keep their plain names: they are those of the class, whether or not its names are
+    -- in scope.
+    map (DInstance s here.self ctx2 c2 t2) (each (local here Set.empty) body)
+  DType s n vs t -> map (DType s (global n) vs) (type_ here t)
+  DFixity s f ns -> pure (DFixity s f (map global ns))
+  where
+    global n = Global here.self (unName n)
+    conDecl (ConDecl s c fs ts) = map (ConDecl s (global c) fs) (each (type_ here) ts)
+    homes n = case n of
+      Global m _ -> [m]
+      _ -> []
+    headOf t = case t of
+      TApp _ f _ -> headOf f
+      TCon _ n -> n
+      -- Lists, functions and tuples
+      _ -> Global preludeModule ""
+
+constraint : Here -> Pred -> Resolved Pred
+constraint here (Pred s c t) = map (Pred s) (typeName here s c) <*> type_ here t
+
+type_ : Here -> Type -> Resolved Type
+type_ here t = case t of
+  TVar _ _ -> pure t
+  TCon s n -> map (TCon s) (typeName here s n)
+  TApp s f x -> map (TApp s) (type_ here f) <*> type_ here x
+  TFun s a b -> map (TFun s) (type_ here a) <*> type_ here b
+  TTuple s ts -> map (TTuple s) (each (type_ here) ts)
+  TList s a -> map (TList s) (type_ here a)
+  TQual s ctx a -> map (TQual s) (each (constraint here) ctx) <*> type_ here a
+  TRow s ls r -> map (TRow s) (each (type_ here) ls) <*> (case r of
+    Nothing -> pure Nothing
+    Just a -> map Just (type_ here a))
+
+-- From here on, a set has the local variables in scope.
+
+bind : [(Span, Name)] -> Set Name -> Set Name
+bind binders vars = foldl (\found (_, n) -> Set.insert n found) vars binders
+
+bindPats : [Pat] -> Set Name -> Set Name
+bindPats ps vars = bind (concatMap patBinders ps) vars
+
+local : Here -> Set Name -> Decl -> Resolved Decl
+local here vars d = case d of
+  DSig s ns t -> map (DSig s ns) (type_ here t)
+  DFun s n clauses -> map (DFun s n) (each (clause here vars) clauses)
+  _ -> pure d
+
+clause : Here -> Set Name -> Clause -> Resolved Clause
+clause here vars (Clause s ps r) = map (Clause s) (each (pattern here) ps) <*> rhs here (bindPats ps vars) r
+
+rhs : Here -> Set Name -> Rhs -> Resolved Rhs
+rhs here outer (Rhs s body ws) = map (Rhs s) body2 <*> each (local here vars) ws
+  where
+    vars = bind (declBinders ws) outer
+    body2 = case body of
+      Unguarded e -> map Unguarded (expression here vars e)
+      Guarded gs -> map Guarded (each (\(Guard s2 c e) -> map (Guard s2) (expression here vars c) <*> expression here vars e) gs)
+
+expression : Here -> Set Name -> Expr -> Resolved Expr
+expression here vars = go
+  where
+    go e = case e of
+      EVar s n -> map (EVar s) (variable s n)
+      ECon s n -> map (ECon s) (constructor here s n)
+      ELit _ _ -> pure e
+      EApp s f x -> map (EApp s) (go f) <*> go x
+      ERecord s n fs -> do
+        c <- constructor here s n
+        fs2 <- each (field go) fs
+        given <- arranged here s c fs2
+        case given of
+          Nothing -> pure (ERecord s c fs2)
+          Just xs -> case concatMap (\(f, x) -> case x of
+            Nothing -> [f]
+            Just _ -> []) xs of
+            [] -> pure (foldl (EApp s) (ECon s c) (mapMaybe (\(_, x) -> x) xs))
+            missing -> map (\_ -> ERecord s c fs2) (wrong s ("'" <> unName c <> "' also needs " <> quotedNames missing))
+      EField s x n _ -> map (\x2 -> EField s x2 n (withFields here [n])) (go x)
+      EUpdate s x fs _ -> do
+        complain (repeated fs)
+        x2 <- go x
+        fs2 <- each (field go) fs
+        pure (EUpdate s x2 fs2 (withFields here (map (\(Field _ f _) -> f) fs)))
+      ELam s ps b -> map (ELam s) (each (pattern here) ps) <*> expression here (bindPats ps vars) b
+      ELet s ds b -> let inner = bind (declBinders ds) vars
+        in map (ELet s) (each (local here inner) ds) <*> expression here inner b
+      EIf s c t f -> map (EIf s) (go c) <*> go t <*> go f
+      ECase s x alts -> map (ECase s) (go x) <*> each alternative alts
+      EDo s ss -> map (EDo s) (statements here None vars [] ss)
+      ETuple s es -> map (ETuple s) (each go es)
+      EList s es -> map (EList s) (each go es)
+      EAnn s x t -> map (EAnn s) (go x) <*> type_ here t
+      ENeg s x -> map (ENeg s) (go x)
+      EOp s n l r -> map (EOp s) (if isConName n then constructor here s n else variable s n) <*> go l <*> go r
+      EOpSeq _ _ -> pure e
+    variable s n = if Set.member n vars then pure n else value here s n
+    alternative (CaseAlt s p r) = map (CaseAlt s) (pattern here p) <*> rhs here (bindPats [p] vars) r
+
+-- What a statement binds is for those after it.
+statements : Here -> Errors -> Set Name -> [Stmt] -> [Stmt] -> Resolved [Stmt]
+statements _ errors _ found [] = Resolved errors (reverse found)
+statements here errors vars found (stmt :: rest) = case stmt of
+  SExpr s e -> case expression here vars e of
+    Resolved e2 x -> next e2 vars (SExpr s x)
+  SBind s p e -> case map (\e2 p2 -> SBind s p2 e2) (expression here vars e) <*> pattern here p of
+    Resolved e2 x -> next e2 (bindPats [p] vars) x
+  SLet s ds -> let inner = bind (declBinders ds) vars in case each (local here inner) ds of
+    Resolved e2 ds2 -> next e2 inner (SLet s ds2)
+  where
+    next more inner x = (statements here $! errors <> more) inner (x :: found) rest
+
+pattern : Here -> Pat -> Resolved Pat
+pattern here = go
+  where
+    go p = case p of
+      PAs s n q -> map (PAs s n) (go q)
+      PCon s n ps -> map (PCon s) (constructor here s n) <*> each go ps
+      PRecord s n fs -> do
+        c <- constructor here s n
+        fs2 <- each (field go) fs
+        given <- arranged here s c fs2
+        pure (case given of
+          Nothing -> PRecord s c fs2
+          Just ps -> PCon s c (map (\(_, q) -> fromMaybe (PWild s) q) ps))
+      PTuple s ps -> map (PTuple s) (each go ps)
+      PList s ps -> map (PList s) (each go ps)
+      PVar _ _ -> pure p
+      PWild _ -> pure p
+      PLit _ _ -> pure p
+      POpSeq _ _ -> pure p

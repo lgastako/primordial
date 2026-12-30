@@ -1,0 +1,123 @@
+-- From the text of a program to its modules, with their names resolved. The first part of what
+-- Primordial.Compile does in the Haskell compiler.
+--
+-- Some modules come with the compiler: the prelude, which every program uses, and libraries, for programs that
+-- import them. They can't be embedded here, so their sources have to be given.
+module Load (Problem(..), Provided(..), Base, prepare, Program(..), load) where
+
+import Fixity (FixityError, resolveFixities)
+import Parser (ParseError, parseModules)
+import Resolve
+import Set (Set)
+import Map (Map)
+import Syntax (Span, Module(..), Header(..), Import(..), nameOfModule, preludeModule)
+
+-- What keeps a module from being read, and its name if it is one that comes with the compiler.
+data Problem
+  = NotParsed (Maybe String) ParseError
+  | NotArranged (Maybe String) FixityError
+  | NotResolved String [Resolve.ScopeError]
+  deriving (Eq, Show)
+
+-- A module that comes with the compiler.
+data Provided = Provided { contents : Module, exports : Resolve.Exports }
+
+-- All of them. A library is loaded when the first program needs it.
+data Base = Base { prelude : Provided, everything : Resolve.Exports, libraries : [Library] }
+
+-- Its name, and what it is before and after its names are resolved.
+data Library = Library String (Result Problem Module) (Result Problem Provided)
+
+-- Given the source of the prelude, and the names and sources of the libraries. Libraries can import those before
+-- them.
+prepare : String -> [(String, String)] -> Result Problem Base
+prepare source sources = do
+  flat <- parseOne preludeModule source
+  (found, own) <- provide preludeModule (\_ -> ([], Resolve.openly Resolve.builtinExports)) flat
+  let
+    everything = Resolve.overriding own Resolve.builtinExports
+    exports = Resolve.withoutPrims (Resolve.overriding found.exports Resolve.builtinExports)
+  pure (Base (found { exports = exports }) everything (reverse (foldl (library exports everything) [] sources)))
+
+library : Resolve.Exports -> Resolve.Exports -> [Library] -> (String, String) -> [Library]
+library exported everything before (name, source) = Library name flat loaded :: before
+  where
+    flat = parseOne name source
+    loaded = do
+      m <- flat
+      others <- each (\(Library n _ l) -> map (\p -> (n, p.exports)) l) (filter (\(Library n _ _) -> elem n (imports m)) before)
+      (found, _) <- provide name (Resolve.imported (if name == "Handlers" then everything else exported) (Map.fromList others)) m
+      pure found
+
+imports : Module -> [String]
+imports (Module _ is _) = map (\(Import _ n _ _) -> n) is
+
+parseOne : String -> String -> Result Problem Module
+parseOne name source = case parseModules source of
+  Err e -> Err (NotParsed (Just name) e)
+  Ok (m :: _) -> Ok m
+  Ok [] -> Ok (Module Nothing [] [])
+
+-- Also gives everything that the module defines, not only what it exports.
+provide : String -> ([Import] -> ([Resolve.ScopeError], Resolve.InScope)) -> Module -> Result Problem (Provided, Resolve.Exports)
+provide name scopeFor flat@(Module _ is _) = case (scopeFor is, Resolve.exportsOf flat) of
+  ((importErrors, scope), (exportErrors, exports)) -> do
+    fixed <- mapErr (NotArranged (Just name)) (resolveFixities scope.fixities flat)
+    case Resolve.resolveNames scope fixed of
+      (errors, m) -> case importErrors ++ exportErrors ++ errors of
+        [] -> Ok (Provided m exports, Resolve.definitionsOf flat)
+        wrong -> Err (NotResolved name (Resolve.inOrder wrong))
+
+-- What comes with the compiler and is used, the prelude first; the modules of the program with what each of them
+-- imports; and all that is wrong with their names, in the order of the source.
+data Program = Program { provided : [Provided], modules : [(Module, Resolve.InScope)], errors : [Resolve.ScopeError] }
+
+load : Base -> String -> Result Problem Program
+load base source = do
+  flat <- mapErr (NotParsed Nothing) (parseModules source)
+  libs <- needed base.libraries (concatMap imports flat)
+  let
+    own = Map.fromList (map (\m -> (nameOfModule m, Resolve.exportsOf m)) flat)
+    exports = Map.union (Map.fromList (map (\(n, p) -> (n, p.exports)) libs)) (map (\(_, ex) -> ex) own)
+    scoped = map (\m@(Module _ is _) -> (m, Resolve.imported base.prelude.exports exports is)) flat
+  resolved <- each (\(m, (_, scope)) ->
+    map (\m2 -> (Resolve.resolveNames scope m2, scope)) (mapErr (NotArranged Nothing) (resolveFixities scope.fixities m))) scoped
+  pure (Program (base.prelude :: map (\(_, p) -> p) libs) (map (\((_, m), scope) -> (m, scope)) resolved)
+    (Resolve.inOrder (concat
+      [ concatMap (\(es, _) -> es) (Map.elems own)
+      , Resolve.importCycles flat
+      , misnamed (preludeModule :: map (\(Library n _ _) -> n) base.libraries) flat
+      , concatMap (\(_, (es, _)) -> es) scoped
+      , concatMap (\((es, _), _) -> es) resolved ])))
+
+-- The libraries that these imports need, in order. This looks at the last one first, because each can only
+-- import those before it.
+needed : [Library] -> [String] -> Result Problem [(String, Provided)]
+needed libraries wanted = go (Set.fromList wanted) [] (reverse libraries)
+  where
+    go _ found [] = Ok found
+    go names found (Library n flat loaded :: rest)
+      | Set.member n names = do
+          m <- flat
+          p <- loaded
+          go (foldl (\ns i -> Set.insert i ns) names (imports m)) ((n, p) :: found) rest
+      | otherwise = go names found rest
+
+-- Two modules can't have the same name, and none can have that of one that comes with the compiler.
+misnamed : [String] -> [Module] -> [Resolve.ScopeError]
+misnamed ours ms = go Set.empty ms
+  where
+    go _ [] = []
+    go seen (m@(Module header _ _) :: rest) = (case header of
+      Just (Header s n _) | Set.member n seen || elem n ours -> [Resolve.ScopeError s ("there is already a module '" <> n <> "'"
+        <> (if elem n ours then ", which comes with the compiler" else ""))]
+      _ -> []) ++ go (Set.insert (nameOfModule m) seen) rest
+
+-- For all in a list, up to the first problem.
+each : (a -> Result e b) -> [a] -> Result e [b]
+each f xs = go [] xs
+  where
+    go found [] = Ok (reverse found)
+    go found (x :: rest) = case f x of
+      Err e -> Err e
+      Ok y -> go (y :: found) rest
