@@ -485,7 +485,10 @@ unify sp expected actual = go expected actual
       case (Set.null onlyL, Set.null onlyM) of
         (True, True)   -> case (r, s) of
           (Nothing, Nothing) -> pass
-          _                  -> go (tyRow Set.empty r) (tyRow Set.empty s)
+          (Just x, Just y)   -> go x y
+          -- Only a variable that isn't rigid can be the empty row.
+          (Just _, Nothing)  -> grow Set.empty r Nothing
+          (Nothing, Just _)  -> grow Set.empty s Nothing
         (True, False)  -> grow onlyM r s
         (False, True)  -> grow onlyL s r
         (False, False)
@@ -498,6 +501,7 @@ unify sp expected actual = go expected actual
       Just (TyMeta i) -> bindOrGrow i (tyRow missing more)
       _               -> failWith (notAllowed (Set.toList missing))
     notAllowed ls = case ls of
+      []  -> "type mismatch"
       [l] -> "the effect " <> unName l <> " is not allowed here"
       _   -> "the effects " <> T.intercalate ", " (map unName ls) <> " are not allowed here"
     -- r = {A | r} holds for every row with an A.

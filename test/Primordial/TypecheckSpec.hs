@@ -195,6 +195,13 @@ spec_typecheck = do
         (rows "f : Int -> Eff {A} ()\nf x = bind (useA x) (\\_ -> useB x)\n") `shouldBe` True
       failsWith "the effect A is not allowed here" (rows "f : Int -> Eff {} ()\nf x = useA x\n") `shouldBe` True
       failsWith "the effect A is not allowed here" (rows "f : Int -> Eff r ()\nf x = useA x\n") `shouldBe` True
+    it "rejects a variable of a signature where there can't be any more effects" $ do
+      let mismatch src = (src, failsWith "type mismatch" (rows src)) `shouldBe` (src, True)
+      mismatch "f : Eff r () -> Eff {} ()\nf x = x\n"
+      mismatch "f : Eff {A | r} () -> Eff {A} ()\nf x = x\n"
+      mismatch "f : (Eff {} () -> Int) -> Eff r () -> Int\nf k x = k x\n"
+      mismatch "f : (Eff r () -> Int) -> Eff {} () -> Int\nf k = k\n"
+      typeIn "f" (rows "f : Eff {} () -> Eff r ()\nf x = x\n") `shouldBe` Right "forall r. Eff {} () -> Eff r ()"
     it "lets a signature allow more than is used" $
       typeIn "f" (rows "f : Eff {A, B} ()\nf = useA 1\n") `shouldBe` Right "Eff {A, B} ()"
     it "uses a computation where more is allowed, wherever its value is passed on" $ do

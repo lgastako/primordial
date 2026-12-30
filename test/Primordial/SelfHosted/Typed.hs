@@ -280,6 +280,7 @@ corners =
   , ["g x = x.one", "h x = (x.one, x.two)", "k x = x.name <+> x.one", "a <+> b = a"], ["g x = let y = x.one in fromOpt x (Some (Point 1 \"\"))"], ["g x = x { one = 1 }", "h = (g (Pair 1 2)).two"]
   , ["g = (same).one", "h = \\p -> (p.two, (fromOpt p None) { one = 'c' })"], ["g (Point { one = x }) = x", "h (Pair x _) = x"], ["g x = x x", "h = h 1", "k y = [y, [y]]"]
   , ["g : (a -> Int) -> Int", "g f = f 1"], ["g : a -> b -> a", "g x y = y"], ["g x = (\\y -> (y : a)) x"], ["g : Io r a -> Io {Con} a", "g m = m", "h : Io {Con | r} a -> Io {Db | r} a", "h m = m"]
+  , ["g : Io r a -> Io {} a", "g m = m", "h : Io {Con | r} a -> Io {Con} a", "h m = m", "k : (Io r a -> Int) -> Io {} a -> Int", "k f = f", "l : Io {} a -> Io r a", "l m = m"]
   , ["g m = chain (say 1) (\\_ -> chain m (\\_ -> query \"\"))", "h : Io {Con} ()", "h = g (say 2)"], ["g f = chain (f 1) (\\x -> chain (f x) (\\y -> f (x + y)))"]
   , ["g = \\case", "  Some y | y == 1 -> 1", "  None -> 2", "h = \\case", "  Point { one = x } -> x", "k y = \\case", "  1 -> y", "  x -> x + 1", "l = \\case", "  1 -> \\case", "    'c' -> 1", "    _ -> 2", "  _ -> \\_ -> 3"]
   , ["g x = \\case", "  'c' -> x", "  _ -> x + 1", "h x y z = \\case", "  Some _ -> (x, y, z)", "  None -> (x + 1, not y, [z, 1])"]
