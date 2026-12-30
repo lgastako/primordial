@@ -44,9 +44,7 @@ loudly = [on llmNextOp (\reply -> mapEff (mapOk louder) (call llmNextOp reply))]
       Writing text -> Writing (upperCase text)
 
 upperCase : String -> String
-upperCase text = pack (map upper (unpack text))
-  where
-    upper c = if c >= 'a' && c <= 'z' then chr (ord c - 32) else c
+upperCase text = pack (map toUpper (unpack text))
 
 -- The conversation
 

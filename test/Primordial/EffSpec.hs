@@ -267,6 +267,8 @@ spec_prelude = describe "the prelude" $ do
       [ "main : (Int, (Int, String))"
       , "main = (stringLength \"h\\u{e9}llo \\u{1F600}\", (stringLength \"\\u{e9}\\u{1F600}\", pack (unpack \"caf\\u{e9}\")))" ])
       "[0,7,[0,2,\"caf\233\"]]"
+  it "makes a to z upper case, and nothing else" $
+    shows' "main : String\nmain = pack (map toUpper (unpack \"`az{ @AZ[ 09 \\u{e9}\\u{1F600}\"))" "\"`AZ{ @AZ[ 09 \233\128512\""
   it "splits lines" $
     shows' "main : [String]\nmain = splitLines \"a\\nbc\\n\\nd\"" "[1,\"a\",[1,\"bc\",[1,\"\",[1,\"d\",[0]]]]]"
   it "has the usual list functions" $

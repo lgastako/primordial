@@ -24,7 +24,7 @@ module Prelude
   , Fold(..), makeFold, stepFold, foldResult, foldList, bothFolds, mapFold, mapFoldInput, mapMaybeFold
   , foldSum, foldCount, foldLast, foldText
     -- strings
-  , stringLength, unpack, pack, charToString, concatStrings, intercalate, showInt, splitLines, splitOn
+  , stringLength, unpack, pack, charToString, toUpper, concatStrings, intercalate, showInt, splitLines, splitOn
     -- effects
   , Wire(..), wireField, wireString, wireInt, Eff, bindEff, mapEff
     -- codecs and operations
@@ -548,6 +548,10 @@ encodeChar c
 
 charToString : Char -> String
 charToString c = pack [c]
+
+-- Only for a to z. Other characters stay as they are, also letters with accents.
+toUpper : Char -> Char
+toUpper c = if c >= 'a' && c <= 'z' then chr (ord c - 32) else c
 
 concatStrings : [String] -> String
 concatStrings = foldl (<>) ""
