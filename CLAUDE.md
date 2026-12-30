@@ -420,7 +420,7 @@ Until then, follow `app/Main.hs`:
 The pipeline is: source text → `Parser` → AST with flat operator sequences →
 `Fixity` → `Resolve` (which definition each name stands for) → `Scope` check → type checker
 (which infers `Deps.bindingGroups` in order) → exhaustiveness → code generation.
-`Primordial.Compile` runs all of it: up to the scope check for the prelude, `Handlers` (if it is imported)
+`Primordial.Compile` runs all of it: up to the scope check for the prelude, the libraries that are imported
 and each module of the program separately, and then for all together. `Primordial.Join` has made one text of the program's
 files before that.
 
@@ -560,11 +560,14 @@ files, and `examples/chat.prim` is the chat bot.
     `showLine`.
   - Headers have to start at the left margin, with the rest of the header indented. The approval screen
     and `merge` in the chat bot find modules by that, without parsing.
-- **Two modules come with the compiler**, in `prelude/`: the prelude and `Handlers` (`compilerModules` in
-  `AST`). They are embedded and never part of the program's text. `Handlers` is only compiled with
-  programs that import it, and it can use everything the prelude defines, also what is private. A
-  module of a program can't have one of these names, and a file with the name is an error where the
-  module is imported, because it would silently not be used.
+- **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Handlers`, `Map` and `Set`.
+  They are embedded and never part of the program's text. A library is only compiled with programs that
+  need it. A module of a program can't have one of these names, and a file with the name is an error where the
+  module is imported, because it would silently not be used. So a new library can break programs that have a module
+  of that name.
+  - A library is an ordinary module that sees only what the prelude exports. `Handlers` alone can use what is private there.
+  - To add one, list it in `compilerModules` (`AST`) and in `libraries` (`Compile`), after those that it imports, and
+    mention it in the chat bot's `guide`.
 - **The program is the first module of the text**, whatever it is called. Its `main` and `resume` count.
 - Every program is parsed twice, once to find its imports. This is some tens of milliseconds for the
   chat bot.
@@ -645,7 +648,7 @@ Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44) and the parser (23
   the scope will have to reject it where it isn't negated.
 - **`Syntax.prim`** is the tree, with the constructors of `Primordial.Syntax.AST` in the same order and with the same arguments. Keep it so: the
   tests compare v0's tree with what a derived `Show` prints (`Shown` in `ParserSpec`).
-- **`Parser.prim`**: `parseModules : String -> Result ParseError [Module]`, with flat operator sequences. Fixities come next, and need a map.
+- **`Parser.prim`**: `parseModules : String -> Result ParseError [Module]`, with flat operator sequences. Fixities come next.
   - Peek at the next token and `case` on it (`peek`). Only where that isn't enough, use `attempt` or `orElse`, and never around something
     that can contain itself, or nested input takes exponential time.
   - A token belongs to an item if it is to the right of the item's column, or is its first (`visible`). `peek` doesn't show others.
@@ -781,6 +784,15 @@ string primitives) is in `Syntax.Builtins` and `Codegen.Desugar.primTable`.
 - Strings are UTF-8 bytes. `unpack`/`pack`, `stringLength`, `showInt`, `splitLines`
   and friends are in the prelude, written over `primStrLen`/`primStrAt`/
   `primStrFromList`/`primStrSlice`/`primStrAppend`.
+
+### Maps and sets (`prelude/Map.prim`, `prelude/Set.prim`)
+
+Weight-balanced trees, written in the language, with nothing built in. The names and arguments are those of Haskell's `Data.Map`, except
+that `map` is the prelude's and that sets and maps meet in `Set` (`keysOf`, `toMap`, `restrictKeys`, `withoutKeys`). The design is in git-bug ca5ca9e.
+
+- **Values are evaluated when they are put in**, so counting doesn't build chains, but no value can depend on the map it is in.
+- Only `bin` may make a node, because it evaluates everything in it. `==` and `show` go by the contents, not the shape.
+- `MapSpec` compares random operations with `Data.Map` and checks the balance. A new function belongs in its `Step`.
 
 ## Code generation (`Primordial.Codegen.*`, `Primordial.Wasm.Encode`)
 

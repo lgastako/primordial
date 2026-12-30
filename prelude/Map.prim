@@ -1,0 +1,267 @@
+-- Maps from keys to values. Comes with the compiler, for programs that import it:
+--
+--   import Map (Map)
+--
+--   ages : Map String Int
+--   ages = Map.insert "Ann" 41 Map.empty
+--
+-- The prelude's map changes the values. Maps with the same keys and values are equal, however they
+-- were made.
+--
+-- Values are evaluated when they are put in, to the outermost constructor, as foldl does with its
+-- accumulator. So counting with insertWith doesn't pile up work, but no value can depend on
+-- the map that it is in.
+module Map
+  ( Map, empty, singleton, fromList, fromListWith
+  , null, size, lookup, findWithDefault, member, notMember, lookupLE
+  , insert, insertWith, delete
+  , union, unionWith, difference, intersection
+  , mapWithKey, mapKeys, mapMaybe, filter, filterWithKey
+  , toList, keys, elems
+  ) where
+
+import Prelude hiding (null, lookup, mapMaybe, filter)
+
+-- A search tree with the number of keys in it. Neither side of a node has more than three times as many
+-- keys as the other, unless both together have at most one. (Adams, "Efficient sets: a balancing act";
+-- the numbers are those of Haskell's containers.) So the functions here don't need a deep stack.
+--
+-- Everything in a node is evaluated. Only bin may make one, because it sees to that.
+data Map k v = Tip | Bin Int k v (Map k v) (Map k v)
+
+bin : k -> v -> Map k v -> Map k v -> Map k v
+bin k x l r = k `seq` x `seq` (Bin $! size l + size r + 1) k x l r
+
+instance (Eq k, Eq v) => Eq (Map k v) where
+  a == b = size a == size b && toList a == toList b
+
+instance (Show k, Show v) => Show (Map k v) where
+  show m = "Map.fromList " <> show (toList m)
+  showArg m = "(" <> show m <> ")"
+
+instance Functor (Map k) where
+  map f m = mapWithKey (\_ x -> f x) m
+
+-- Making maps
+
+empty : Map k v
+empty = Tip
+
+singleton : k -> v -> Map k v
+singleton k x = bin k x Tip Tip
+
+-- The last value counts if a key is there more than once.
+fromList : Ord k => [(k, v)] -> Map k v
+fromList kxs = foldl (\m (k, x) -> insert k x m) Tip kxs
+
+-- The function gets the later value first, as in insertWith.
+fromListWith : Ord k => (v -> v -> v) -> [(k, v)] -> Map k v
+fromListWith f kxs = foldl (\m (k, x) -> insertWith f k x m) Tip kxs
+
+-- Looking things up
+
+null : Map k v -> Bool
+null Tip = True
+null (Bin _ _ _ _ _) = False
+
+size : Map k v -> Int
+size Tip = 0
+size (Bin n _ _ _ _) = n
+
+lookup : Ord k => k -> Map k v -> Maybe v
+lookup _ Tip = Nothing
+lookup k (Bin _ k2 x l r) = case compare k k2 of
+  LT -> lookup k l
+  EQ -> Just x
+  GT -> lookup k r
+
+findWithDefault : Ord k => v -> k -> Map k v -> v
+findWithDefault x k m = fromMaybe x (lookup k m)
+
+member : Ord k => k -> Map k v -> Bool
+member k m = case lookup k m of
+  Nothing -> False
+  Just _ -> True
+
+notMember : Ord k => k -> Map k v -> Bool
+notMember k m = not (member k m)
+
+-- The largest key that isn't larger than this one, and its value.
+lookupLE : Ord k => k -> Map k v -> Maybe (k, v)
+lookupLE k m = go Nothing m
+  where
+    go best Tip = best
+    go best (Bin _ k2 x l r) = case compare k k2 of
+      LT -> go best l
+      EQ -> Just (k2, x)
+      GT -> go (Just (k2, x)) r
+
+-- Changing one key
+
+-- Replaces the value that is there.
+insert : Ord k => k -> v -> Map k v -> Map k v
+insert k x m = insertWith (\new _ -> new) k x m
+
+-- With f new old, if there is a value already.
+insertWith : Ord k => (v -> v -> v) -> k -> v -> Map k v -> Map k v
+insertWith f k x m = go m
+  where
+    go Tip = singleton k x
+    go (Bin _ k2 y l r) = case compare k k2 of
+      LT -> balance k2 y (go l) r
+      EQ -> bin k (f x y) l r
+      GT -> balance k2 y l (go r)
+
+delete : Ord k => k -> Map k v -> Map k v
+delete _ Tip = Tip
+delete k (Bin _ k2 x l r) = case compare k k2 of
+  LT -> balance k2 x (delete k l) r
+  EQ -> glue l r
+  GT -> balance k2 x l (delete k r)
+
+-- Combining maps
+
+-- The first map's value counts if a key is in both.
+union : Ord k => Map k v -> Map k v -> Map k v
+union a b = unionWith (\x _ -> x) a b
+
+unionWith : Ord k => (v -> v -> v) -> Map k v -> Map k v -> Map k v
+unionWith _ a Tip = a
+unionWith _ Tip b = b
+unionWith f (Bin _ k x l r) b = case split k b of
+  (l2, found, r2) -> link k (case found of
+    Nothing -> x
+    Just y -> f x y) (unionWith f l l2) (unionWith f r r2)
+
+-- What the first map has at keys that the second doesn't have.
+difference : Ord k => Map k a -> Map k b -> Map k a
+difference Tip _ = Tip
+difference a Tip = a
+difference a (Bin _ k _ l r) = case split k a of
+  (l2, _, r2) -> merge (difference l2 l) (difference r2 r)
+
+-- What the first map has at keys that the second has, too.
+intersection : Ord k => Map k a -> Map k b -> Map k a
+intersection Tip _ = Tip
+intersection _ Tip = Tip
+intersection (Bin _ k x l r) b = case split k b of
+  (l2, found, r2) -> case found of
+    Nothing -> merge (intersection l l2) (intersection r r2)
+    Just _ -> link k x (intersection l l2) (intersection r r2)
+
+-- Changing everything
+
+mapWithKey : (k -> a -> b) -> Map k a -> Map k b
+mapWithKey _ Tip = Tip
+mapWithKey f (Bin _ k x l r) = bin k (f k x) (mapWithKey f l) (mapWithKey f r)
+
+-- If two keys become the same, the value of the larger one counts.
+mapKeys : Ord k2 => (k1 -> k2) -> Map k1 v -> Map k2 v
+mapKeys f m = fromList (map (\(k, x) -> (f k, x)) (toList m))
+
+mapMaybe : (a -> Maybe b) -> Map k a -> Map k b
+mapMaybe _ Tip = Tip
+mapMaybe f (Bin _ k x l r) = case f x of
+  Nothing -> merge (mapMaybe f l) (mapMaybe f r)
+  Just y -> link k y (mapMaybe f l) (mapMaybe f r)
+
+filter : (v -> Bool) -> Map k v -> Map k v
+filter p m = filterWithKey (\_ x -> p x) m
+
+filterWithKey : (k -> v -> Bool) -> Map k v -> Map k v
+filterWithKey _ Tip = Tip
+filterWithKey p (Bin _ k x l r)
+  | p k x = link k x (filterWithKey p l) (filterWithKey p r)
+  | otherwise = merge (filterWithKey p l) (filterWithKey p r)
+
+-- Lists, in the order of the keys. They are made as they are read.
+
+toList : Map k v -> [(k, v)]
+toList m = entries (\k x -> (k, x)) m []
+
+keys : Map k v -> [k]
+keys m = entries (\k _ -> k) m []
+
+elems : Map k v -> [v]
+elems m = entries (\_ x -> x) m []
+
+-- In front of others.
+entries : (k -> v -> a) -> Map k v -> [a] -> [a]
+entries _ Tip others = others
+entries f (Bin _ k x l r) others = entries f l (f k x :: entries f r others)
+
+-- Trees. All keys of the one on the left are smaller than the key, or than all of those on the right.
+
+-- A node whose sides were balanced before one of them got or lost one key.
+balance : k -> v -> Map k v -> Map k v -> Map k v
+balance k x l r
+  | size l + size r <= 1 = bin k x l r
+  | size r > 3 * size l = rotateLeft k x l r
+  | size l > 3 * size r = rotateRight k x l r
+  | otherwise = bin k x l r
+
+rotateLeft : k -> v -> Map k v -> Map k v -> Map k v
+rotateLeft k x l (Bin _ k2 x2 (Bin _ k3 x3 l3 r3) r2)
+  | size l3 + size r3 + 1 >= 2 * size r2 = bin k3 x3 (bin k x l l3) (bin k2 x2 r3 r2)
+rotateLeft k x l (Bin _ k2 x2 l2 r2) = bin k2 x2 (bin k x l l2) r2
+rotateLeft k x l Tip = bin k x l Tip
+
+rotateRight : k -> v -> Map k v -> Map k v -> Map k v
+rotateRight k x (Bin _ k2 x2 l2 (Bin _ k3 x3 l3 r3)) r
+  | size l3 + size r3 + 1 >= 2 * size l2 = bin k3 x3 (bin k2 x2 l2 l3) (bin k x r3 r)
+rotateRight k x (Bin _ k2 x2 l2 r2) r = bin k2 x2 l2 (bin k x r2 r)
+rotateRight k x Tip r = bin k x Tip r
+
+-- A node of any two trees.
+link : k -> v -> Map k v -> Map k v -> Map k v
+link k x Tip r = insertFirst k x r
+link k x l Tip = insertLast k x l
+link k x l@(Bin n k1 x1 l1 r1) r@(Bin m k2 x2 l2 r2)
+  | 3 * n < m = balance k2 x2 (link k x l l2) r2
+  | 3 * m < n = balance k1 x1 l1 (link k x r1 r)
+  | otherwise = bin k x l r
+
+insertFirst, insertLast : k -> v -> Map k v -> Map k v
+insertFirst k x Tip = singleton k x
+insertFirst k x (Bin _ k2 y l r) = balance k2 y (insertFirst k x l) r
+insertLast k x Tip = singleton k x
+insertLast k x (Bin _ k2 y l r) = balance k2 y l (insertLast k x r)
+
+-- Any two trees, without a key between them.
+merge : Map k v -> Map k v -> Map k v
+merge Tip r = r
+merge l Tip = l
+merge l@(Bin n k1 x1 l1 r1) r@(Bin m k2 x2 l2 r2)
+  | 3 * n < m = balance k2 x2 (merge l l2) r2
+  | 3 * m < n = balance k1 x1 l1 (merge r1 r)
+  | otherwise = glue l r
+
+-- The same for two that are balanced with each other.
+glue : Map k v -> Map k v -> Map k v
+glue l r
+  | size l > size r = case takeLast l of
+      Nothing -> r
+      Just (k, x, l2) -> balance k x l2 r
+  | otherwise = case takeFirst r of
+      Nothing -> l
+      Just (k, x, r2) -> balance k x l r2
+
+takeFirst, takeLast : Map k v -> Maybe (k, v, Map k v)
+takeFirst Tip = Nothing
+takeFirst (Bin _ k x l r) = case takeFirst l of
+  Nothing -> Just (k, x, r)
+  Just (k2, y, l2) -> Just (k2, y, balance k x l2 r)
+takeLast Tip = Nothing
+takeLast (Bin _ k x l r) = case takeLast r of
+  Nothing -> Just (k, x, l)
+  Just (k2, y, r2) -> Just (k2, y, balance k x l r2)
+
+-- What is before a key, at it and after it.
+split : Ord k => k -> Map k v -> (Map k v, Maybe v, Map k v)
+split _ Tip = (Tip, Nothing, Tip)
+split k (Bin _ k2 x l r) = case compare k k2 of
+  LT -> case split k l of
+    (l1, found, l2) -> (l1, found, link k2 x l2 r)
+  EQ -> (l, Just x, r)
+  GT -> case split k r of
+    (r1, found, r2) -> (link k2 x l r1, found, r2)

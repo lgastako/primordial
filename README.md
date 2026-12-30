@@ -67,11 +67,14 @@ can make or take apart a `Shape`.
 | `import Prelude hiding (map)`    | the prelude without `map`                       |
 
 `Eff`, `Handle`, `Resolver`, `Task` and `Op` are abstract like that, too, so no program can see the
-tokens in them or make up a request to the host. The compiler brings one more module,
-`Handlers`, for programs that carry out operations themselves (`examples/handlers.prim`). A
+tokens in them or make up a request to the host. The module `Handlers` comes with
+the compiler, for programs that carry out operations themselves (`examples/handlers.prim`). A
 handler gets the handles in the requests it handles, so code that is given an effect and
 imports `Handlers` can use whatever the effect uses. Look for that import in code that you
 don't trust.
+
+`Map` and `Set` come with the compiler as well: `import Map (Map)` gives the type `Map k v`, and
+`Map.insert`, `Map.lookup` and so on, for keys of any type with an instance of `Ord`.
 
 A module `Shapes` is the file `Shapes.prim` next to the program. Because `Shapes.area` is a name,
 composing a constructor with a function needs spaces: `Just . f`.

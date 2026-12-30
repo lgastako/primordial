@@ -10,8 +10,8 @@
 -- exhaustiveness check and code generation. "Primordial.Join" makes the text of a
 -- program that has several files.
 --
--- Two modules come with the compiler: the prelude, which is part of every program, and
--- @Handlers@, which is part of those that import it. Neither is in the program's text.
+-- Some modules come with the compiler: the prelude, which is part of every program, and the
+-- 'libraries', which are part of those that import them. None of them is in the program's text.
 module Primordial.Compile
   ( Access(..)
   , Checked(..)
@@ -49,6 +49,7 @@ import Primordial.Syntax          ( SyntaxError
                                   )
 import Primordial.Syntax.AST
 import Primordial.Syntax.Files    ( Files
+                                  , oneFile
                                   , rootFile
                                   )
 import Primordial.Syntax.Resolve  ( Exports(..)
@@ -89,9 +90,17 @@ import Primordial.Typecheck       ( Old
 data Access = Exported | Everything
   deriving (Eq, Show)
 
-preludeSource, handlersSource :: Text
-preludeSource  = provided $(embedFile "prelude/Prelude.prim")
-handlersSource = provided $(embedFile "prelude/Handlers.prim")
+preludeSource :: Text
+preludeSource = provided $(embedFile "prelude/Prelude.prim")
+
+-- | The other modules that come with the compiler, each with what it can use of the prelude.
+-- They can import those before them. ('compilerModules' has the same names.)
+libraries :: [(Text, Access, Text)]
+libraries =
+  [ (handlersModule, Everything, provided $(embedFile "prelude/Handlers.prim"))
+  , ("Map", Exported, provided $(embedFile "prelude/Map.prim"))
+  , ("Set", Exported, provided $(embedFile "prelude/Set.prim"))
+  ]
 
 provided :: ByteString -> Text
 provided = either (panic . show) identity . decodeUtf8'
@@ -117,46 +126,66 @@ resolveModule others flat = do
 
 -- | A module that comes with the compiler: its definitions, and what it exports.
 data Provided = Provided
-  { providedDecls   :: [Decl]
+  { providedFile    :: Files
+  , providedDecls   :: [Decl]
   , providedExports :: Exports
   }
 
--- | Load a module that comes with the compiler, given what is in scope in it. Also gives
--- everything that it defines.
-loadModule :: Files -> Text -> InScope -> Either Text (Provided, Exports)
-loadModule file src scope = do
+-- | Load a module that comes with the compiler, given what is in scope in it because of its
+-- imports. Also gives everything that it defines.
+loadModule :: Files -> Text -> ([Import] -> ([ScopeError], InScope)) -> Either Text (Provided, Exports)
+loadModule file src scopeFor = do
   flat <- first (renderSyntaxError file) (parseFlat (rootFile file) src)
+  let (importErrors, scope)   = scopeFor (moduleImports flat)
+      (exportErrors, exports) = exportsOf flat
   (errs, m) <- first (renderSyntaxError file) (resolveModule scope flat)
-  let (exportErrors, exports) = exportsOf flat
-  case exportErrors <> errs of
-    []    -> pure (Provided (moduleDecls m) exports, definitionsOf flat)
+  case importErrors <> exportErrors <> errs of
+    []    -> pure (Provided file (moduleDecls m) exports, definitionsOf flat)
     wrong -> Left (renderScopeErrors file wrong)
 
 -- | The prelude, which exports what is built in as well, and all that can be used where
 -- nothing of it is private.
 loadPrelude :: Access -> Either Text (Provided, Exports)
 loadPrelude access = do
-  (prelude, definitions) <- loadModule preludeFile preludeSource (openly builtinExports)
+  (prelude, definitions) <- loadModule "Prelude.prim" preludeSource (const ([], openly builtinExports))
   let everything = definitions `overriding` builtinExports
       exports    = case access of
         Exported   -> providedExports prelude `overriding` builtinExports
         Everything -> everything
   pure (prelude { providedExports = withoutPrims exports }, everything)
 
--- | The module @Handlers@, given all that the prelude defines, which it can use.
-loadHandlers :: Exports -> Either Text Provided
-loadHandlers everything = fst <$> loadModule handlersFile handlersSource (onlyPrelude everything)
+-- | The libraries that these imports need, in order, given what the prelude exports and all that
+-- it defines.
+loadLibraries :: Exports -> Exports -> [Import] -> Either Text [(Text, Provided)]
+loadLibraries exported everything wanted = do
+  needed <- foldrM need (Set.fromList (names wanted), []) libraries
+  reverse <$> foldlM load [] (snd needed)
+  where
+    names is = [ n | Import _ n _ _ <- is ]
 
-preludeFile, handlersFile :: Files
-preludeFile  = "Prelude.prim"
-handlersFile = "Handlers.prim"
+    -- From the last to the first, because they only import those before them.
+    need lib@(n, _, src) (seen, found)
+      | n `Set.notMember` seen = pure (seen, found)
+      | otherwise = do
+          flat <- first (renderSyntaxError (fileOf n)) (parseFlat (rootFile (fileOf n)) src)
+          pure (Set.union seen (Set.fromList (names (moduleImports flat))), lib : found)
+
+    load loaded (n, access, src) = do
+      let prelude = case access of
+            Exported   -> exported
+            Everything -> everything
+      (lib, _) <- loadModule (fileOf n) src (imported prelude (Map.fromList (second providedExports <$> loaded)))
+      pure ((n, lib) : loaded)
+
+    fileOf :: Text -> Files
+    fileOf n = oneFile (cs n <> ".prim")
 
 -- | A program that has been parsed, before its names are resolved.
 data Parsed = Parsed
-  { parsedPrelude  :: Provided
-  , parsedHandlers :: Maybe Provided                 -- ^ if the program imports it
-  , parsedErrors   :: [ScopeError]                   -- ^ in what its modules import and export
-  , parsedModules  :: NonEmpty (Module, InScope)     -- ^ with what is in scope in each
+  { parsedPrelude   :: Provided
+  , parsedLibraries :: [Provided]                    -- ^ those that the program needs
+  , parsedErrors    :: [ScopeError]                  -- ^ in what its modules import and export
+  , parsedModules   :: NonEmpty (Module, InScope)    -- ^ with what is in scope in each
   }
 
 -- | Parse the text of a program, and load what it uses of what comes with the compiler.
@@ -164,17 +193,16 @@ parseModules :: Access -> Files -> Text -> Either Text Parsed
 parseModules access files src = do
   (prelude, everything) <- loadPrelude access
   ms <- first (renderSyntaxError files) (parseFlatModules (rootFile files) src)
-  let handled = or [ n == handlersModule | m <- toList ms, Import _ n _ _ <- moduleImports m ]
-  handlers <- if handled then Just <$> loadHandlers everything else pure Nothing
+  libs <- loadLibraries (providedExports prelude) everything (foldMap moduleImports ms)
   let own      = Map.fromList [ (nameOfModule m, exportsOf m) | m <- toList ms ]
-      exports  = maybe identity (Map.insert handlersModule . providedExports) handlers (snd <$> own)
+      exports  = Map.union (Map.fromList (second providedExports <$> libs)) (snd <$> own)
       scoped m = (,) m <$> imported (providedExports prelude) exports (moduleImports m)
       (importErrors, inScope) = traverse scoped ms
   pure Parsed
-    { parsedPrelude  = prelude
-    , parsedHandlers = handlers
-    , parsedErrors   = foldMap fst own <> importCycles (toList ms) <> misnamed Set.empty (toList ms) <> importErrors
-    , parsedModules  = inScope
+    { parsedPrelude   = prelude
+    , parsedLibraries = map snd libs
+    , parsedErrors    = foldMap fst own <> importCycles (toList ms) <> misnamed Set.empty (toList ms) <> importErrors
+    , parsedModules   = inScope
     }
   where
     misnamed seen = \case
@@ -221,15 +249,14 @@ checkProgramWith access files src = do
   case parsedErrors parsed <> scopeErrors of
     []   -> pass
     errs -> Left (renderScopeErrors files (sortOn (spanStart . errorSpan) errs))
-  let preDs     = providedDecls (parsedPrelude parsed)
-      handlerDs = foldMap providedDecls (parsedHandlers parsed)
-      m         = Module Nothing [] (preDs <> handlerDs <> foldMap moduleDecls ms)
+  let provideds = parsedPrelude parsed : parsedLibraries parsed
+      m         = Module Nothing [] (foldMap providedDecls provideds <> foldMap moduleDecls ms)
   -- What comes with the compiler doesn't depend on the program, so if all together has
   -- errors, those it has by itself come first, with its name.
   (types, elaborated) <- case checkTypes files m of
     Left errs -> do
-      void (checkTypes preludeFile (Module Nothing [] preDs))
-      void (checkTypes handlersFile (Module Nothing [] (preDs <> handlerDs)))
+      for_ (zip provideds (drop 1 (inits provideds))) $ \(p, upTo) ->
+        checkTypes (providedFile p) (Module Nothing [] (foldMap providedDecls upTo))
       Left errs
     ok        -> ok
   pure Checked
