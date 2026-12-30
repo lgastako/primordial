@@ -1,0 +1,185 @@
+-- The methods of derived instances, as if they had been written in the program (with resolved names), as in the Haskell
+-- compiler (Primordial.Typecheck.Deriving).
+module Deriving (derivable, derivedMethods, tidySpan) where
+
+import Helpers (each)
+import Lexer (Place(..))
+import Syntax
+  ( Span(..), noSpan, Name(..), unName, isOperatorName, preludeModule, Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..), Pat(..)
+  , Expr(..), CaseAlt(..), Literal(..) )
+
+-- The classes that can be derived.
+derivable : [Name]
+derivable = map (Global preludeModule) ["Eq", "Ord", "Show"]
+
+-- The methods of a class for a type with these constructors. All of it is where the class is named, but each node has a span
+-- of its own, because the type checker keeps what it finds out by span. See tidySpan.
+derivedMethods : Span -> Name -> [ConDecl] -> [Decl]
+derivedMethods (Span start _) cls cons = case run (each decl methods) 1 of
+  Counted ds _ -> ds
+  where
+    methods = case unName cls of
+      "Eq" -> [eqMethod cons]
+      "Ord" -> [compareMethod cons]
+      _ -> showMethods cons
+
+    fresh = Count (\k -> let next = k + 1 in next `seq` Counted (Span start (Place (negate k) 0)) next)
+
+    -- Gives every node that the functions below make a span.
+    decl d = case d of
+      DFun _ n clauses -> fresh >>= \s -> map (DFun s n) (each clause clauses)
+      _ -> pure d
+    clause (Clause _ ps r) = do
+      s <- fresh
+      new <- each pat ps
+      map (Clause s new) (rhs r)
+    rhs r = case r of
+      Rhs _ (Unguarded e) ds -> do
+        s <- fresh
+        map (\new -> Rhs s (Unguarded new) ds) (expr e)
+      _ -> pure r
+    pat p = case p of
+      PVar _ n -> map (\s -> PVar s n) fresh
+      PWild _ -> map PWild fresh
+      PCon _ c ps -> fresh >>= \s -> map (PCon s c) (each pat ps)
+      _ -> pure p
+    expr e = case e of
+      EVar _ n -> map (\s -> EVar s n) fresh
+      ECon _ n -> map (\s -> ECon s n) fresh
+      ELit _ l -> map (\s -> ELit s l) fresh
+      EApp _ f x -> do
+        s <- fresh
+        f2 <- expr f
+        map (EApp s f2) (expr x)
+      ECase _ x alts -> do
+        s <- fresh
+        x2 <- expr x
+        map (ECase s x2) (each alternative alts)
+      _ -> pure e
+    alternative (CaseAlt _ p r) = do
+      s <- fresh
+      p2 <- pat p
+      map (CaseAlt s p2) (rhs r)
+
+-- What numbers the nodes.
+data Count a = Count (Int -> Counted a)
+data Counted a = Counted a Int
+
+run : Count a -> Int -> Counted a
+run (Count f) = f
+
+instance Functor Count where
+  map f m = Count (\k -> case run m k of
+    Counted x next -> Counted (f x) next)
+
+instance Pointed Count where
+  pure x = Count (Counted x)
+
+instance Applicative Count where
+  mf <*> m = mf >>= \f -> map f m
+
+instance Monad Count where
+  m >>= f = Count (\k -> case run m k of
+    Counted x next -> run (f x) next)
+
+-- The spans of derived code are only good for telling things apart. This makes one to show.
+tidySpan : Span -> Span
+tidySpan s = case s of
+  Span start (Place l _) | l < 0 -> Span start start
+  _ -> s
+
+eqMethod : [ConDecl] -> Decl
+eqMethod cons = fun "==" (map same cons ++ (case cons of
+  [_] -> []
+  _ -> [equation [wild, wild] (ECon noSpan (Name (if null cons then "True" else "False")))]))
+  where
+    same (ConDecl _ c _ ts) = let as = vars "a" ts in let bs = vars "b" ts in
+      equation [con c as, con c bs] (allOf (map (\(a, b) -> op "==" (var a) (var b)) (zip as bs)))
+    allOf es = case es of
+      [] -> ECon noSpan (Name "True")
+      [e] -> e
+      e :: rest -> op "&&" e (allOf rest)
+
+-- Constructors are in the order in which they are declared.
+compareMethod : [ConDecl] -> Decl
+compareMethod cons = fun "compare" (concatMap sameConstructor cons ++ (case cons of
+  [] -> [equation [wild, wild] equal]
+  [ConDecl _ _ _ (_ :: _)] -> []
+  _ -> [equation [PVar noSpan (Name "a"), PVar noSpan (Name "b")] (op "compare" (tag (Name "a")) (tag (Name "b")))]))
+  where
+    sameConstructor (ConDecl _ c _ ts) = let as = vars "a" ts in let bs = vars "b" ts in
+      if null ts then [] else [equation [con c as, con c bs] (lexical (zip as bs))]
+    equal = ECon noSpan (Global preludeModule "EQ")
+    lexical ps = case ps of
+      [] -> equal
+      [(a, b)] -> op "compare" (var a) (var b)
+      (a, b) :: rest -> ECase noSpan (op "compare" (var a) (var b))
+        [ CaseAlt noSpan (PCon noSpan (Global preludeModule "EQ") []) (body (lexical rest))
+        , CaseAlt noSpan (PVar noSpan (Name "other")) (body (var (Name "other"))) ]
+    tag x = ECase noSpan (var x) (map (\(i, ConDecl _ c _ ts) -> CaseAlt noSpan (anyOf c ts) (body (ELit noSpan (LInt i)))) (numbered 0 cons))
+
+-- As it would be written in a program. In an argument, that needs parentheses if the constructor has arguments, but not if it is
+-- a record.
+showMethods : [ConDecl] -> [Decl]
+showMethods cons = fun "show" (if null cons then [equation [wild] (text "")] else map shown cons)
+  :: (if all atomic cons then [] else [fun "showArg" [equation [PVar noSpan x] (ECase noSpan (var x)
+    (concatMap (\c -> if atomic c then [plain c] else []) cons
+      ++ [CaseAlt noSpan wild (body (joined [text "(", apply "show" (var x), text ")"]))]))]])
+  where
+    x = Name "x"
+    atomic (ConDecl _ _ fs ts) = null ts || not (null fs)
+    plain (ConDecl _ c _ ts) = CaseAlt noSpan (anyOf c ts) (body (apply "show" (var x)))
+    shown (ConDecl _ c fs ts) = let as = vars "a" ts in equation [con c as] (joined (parts c fs as))
+    parts c fs as
+      | not (null fs) = text (unName c <> " { ")
+          :: between (text ", ") (map (\(f, a) -> [text (unName f <> " = "), apply "show" (var a)]) (zip fs as)) ++ [text " }"]
+      | isOperatorName c = between (text (" " <> unName c <> " ")) (map (\a -> [apply "showArg" (var a)]) as)
+      | otherwise = text (unName c) :: concatMap (\a -> [text " ", apply "showArg" (var a)]) as
+    joined es = case es of
+      [] -> text ""
+      [e] -> e
+      e :: rest -> op "<>" e (joined rest)
+    text t = ELit noSpan (LString t)
+    between : a -> [[a]] -> [a]
+    between sep groups = case groups of
+      [] -> []
+      [g] -> g
+      g :: rest -> g ++ (sep :: between sep rest)
+
+-- Making syntax
+
+equation : [Pat] -> Expr -> Clause
+equation ps e = Clause noSpan ps (body e)
+
+fun : String -> [Clause] -> Decl
+fun n = DFun noSpan (Name n)
+
+body : Expr -> Rhs
+body e = Rhs noSpan (Unguarded e) []
+
+wild : Pat
+wild = PWild noSpan
+
+con : Name -> [Name] -> Pat
+con c vs = PCon noSpan c (map (PVar noSpan) vs)
+
+-- Whatever the arguments are.
+anyOf : Name -> [a] -> Pat
+anyOf c ts = PCon noSpan c (map (\_ -> wild) ts)
+
+vars : String -> [a] -> [Name]
+vars prefix xs = map (\(i, _) -> Name (prefix <> showInt i)) (numbered 1 xs)
+
+numbered : Int -> [a] -> [(Int, a)]
+numbered _ [] = []
+numbered i (x :: rest) = (i, x) :: numbered (i + 1) rest
+
+var : Name -> Expr
+var = EVar noSpan
+
+-- A function of the prelude, applied.
+apply : String -> Expr -> Expr
+apply f = EApp noSpan (EVar noSpan (Global preludeModule f))
+
+op : String -> Expr -> Expr -> Expr
+op f a = EApp noSpan (apply f a)

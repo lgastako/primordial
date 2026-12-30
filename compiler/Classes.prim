@@ -1,0 +1,257 @@
+-- Classes and their instances, written and derived, as in the last part of Primordial.Typecheck.Infer in the Haskell compiler.
+module Classes (withClasses, Instance, withInstances, checkDefaults, checkInstance) where
+
+import Deps (components)
+import Deriving (derivable, derivedMethods)
+import Elaborate (Dict, DictType(..), InstanceDict(..), addDictType, addFunction, addInstance, parametersAt)
+import Helpers (each, each_, foldEach, when, distinct)
+import Infer
+  ( recording, poison, settle, TypeVars, schemeWith, typeWithVars, constraint, lookupClass, extendValues, checkSigned, withGivens
+  , splitFun, quoted )
+import Kinds (Kind(..), inferClassKinds, spine)
+import Map (Map)
+import Set (Set)
+import Syntax
+  ( Span, noSpan, Name(..), unName, moduleOf, Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..), Type(..), Pred(..), Pat(..)
+  , Expr(..), paramName, typeSpan )
+import Types (Ty(..), TyPred(..), Scheme(..), unwindApp)
+import Unify
+  ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Env(..), Infer, failWith, report, asks, local
+  , evidence, noted, place, want, inLevel, skolemize, replaceBound )
+
+typeError : Span -> String -> Infer a
+typeError s message = failWith (TypeError s message)
+
+-- Adds the classes that are declared, and their methods as values.
+withClasses : [Decl] -> Infer Env
+withClasses ds = do
+  env <- asks identity
+  let
+    kinds = inferClassKinds (map kindsOf env.types) ds
+    kindFor c = Map.findWithDefault KType c kinds
+    bare = Map.fromList (map (\(c, _, ctx) ->
+      (c, ClassInfo (kindFor c) (if elem c cyclic then [] else map (\(Pred _ s _) -> s) ctx) [] Set.empty)) declared)
+    env1 = env { classes = bare }
+  each_ (\(c, s, _) -> when (elem c cyclic) (report (TypeError s ("the class '" <> unName c <> "' is its own superclass")))) declared
+  local (\_ -> env1) (do
+    infos <- each (info bare) (concatMap (\d -> case d of
+      DClass _ ctx c v body -> [(ctx, c, v, body)]
+      _ -> []) ds)
+    let withAll = env1 { classes = Map.fromList infos }
+    pure (extendValues (Map.fromList (concatMap (\(_, i) -> i.methods) infos)) withAll))
+  where
+    declared = concatMap (\d -> case d of
+      DClass s ctx c _ _ -> [(c, s, ctx)]
+      _ -> []) ds
+    cyclic = concatMap (\(group, isCircle) -> if isCircle then group else [])
+      (components (map (\(c, _, ctx) -> (c, c, map (\(Pred _ s _) -> s) ctx)) declared))
+
+    info : Map Name ClassInfo -> ([Pred], Name, Name, [Decl]) -> Infer (Name, ClassInfo)
+    info bare (ctx, c, v, body) = do
+      each_ (\(Pred s super _) -> map (\_ -> ()) (recording (lookupClass s super))) ctx
+      ms <- each (\(m, t) -> map (\r -> (m, fromMaybe poison r)) (recording (method c v t))) (concatMap (\d -> case d of
+        DSig _ ns t -> map (\m -> (m, t)) ns
+        _ -> []) body)
+      let
+        known = Map.findWithDefault (ClassInfo KType [] [] Set.empty) c bare
+        supers = known.supers
+      evidence (addDictType (DictType c supers (map (\(m, _) -> m) ms)))
+      pure (c, ClassInfo known.kind supers ms (Set.fromList (concatMap (\d -> case d of
+        DFun _ m _ -> [m]
+        _ -> []) body)))
+
+    method : Name -> Name -> Type -> Infer Scheme
+    method c v t = do
+      k <- asks (\env -> case Map.lookup c env.classes of
+        Just i -> i.kind
+        Nothing -> KType)
+      when (k == KRow) (typeError (typeSpan t)
+        ("the variable of a class is a type or a type constructor, so '" <> unName v <> "' can't be a row of effects here"))
+      sch <- schemeWith [(v, k)] t
+      pure (case sch of
+        Forall vs ps t2 -> Forall vs (TyPred c (TyBound v) :: ps) t2)
+
+-- An instance to check: where it is, its module, class and the type constructor that it is for, that type, and the methods.
+data Instance = Instance Span String Name Name Ty [Decl]
+
+-- An instance before its context is known: that is what is known of it so far, with the class and, if it is derived, the
+-- types of the fields.
+data Entry = Entry InstInfo Name [Ty] deriving (Eq)
+
+-- Adds the instances that are declared or derived.
+withInstances : [Decl] -> Infer (Env, [Instance])
+withInstances ds = do
+  written <- each (\d -> case d of
+    DInstance s m ctx c t body -> map oneOrNone (recording (do
+      cls <- lookupClass s c
+      (vars, t2) <- instanceType s cls.kind t
+      ps <- each (constraint vars) ctx
+      case unwindApp t2 of
+        (h, args) -> pure (entry (Instance s m c (conOf h) t2 body) (boundIn args) ps [])))
+    _ -> pure []) ds
+  derived <- each (\d -> case d of
+    DData _ n ps cons classes -> map concat (each (\(s, c) -> map oneOrNone (recording (do
+      _ <- lookupClass s c
+      when (not (elem c derivable)) (typeError s
+        ("instances of '" <> unName c <> "' can't be derived, only those of " <> quoted derivable))
+      fields <- each (\(ConDecl _ k _ _) -> asks (\env -> case Map.lookup k env.cons of
+        Just info -> (case info.scheme of
+          Forall _ _ t -> (case splitFun info.arity t of
+            (ts, _) -> ts))
+        Nothing -> [])) cons
+      let
+        vs = map paramName ps
+        t = foldl TyApp (TyCon n) (map TyBound vs)
+      pure (entry (Instance s (moduleOf n) c n t (derivedMethods s c cons)) vs [] (concat fields))))) classes)
+    _ -> pure []) ds
+  let every = concat written ++ concat derived
+  -- Only the first instance for a type counts.
+  (_, kept) <- foldEach (\(seen, found) (i@(Instance s _ c n _ _), _) ->
+    if Set.member (c, n) seen
+      then do
+        report (TypeError s ("there is already an instance of '" <> unName c <> "' for the type '" <> unName n <> "'"))
+        pure (seen, found)
+      else (\all -> pure (all, i :: found)) $! Set.insert (c, n) seen) (Set.empty, []) every
+  let known = contexts (Map.fromListWith (\_ earlier -> earlier) (map (\(Instance _ _ c n _ _, e) -> ((c, n), e)) every))
+  env <- asks identity
+  pure (env { instances = known }, reverse kept)
+  where
+    oneOrNone found = case found of
+      Just x -> [x]
+      Nothing -> []
+    entry i@(Instance _ _ c _ _ _) vs ps fields = (i, Entry (InstInfo (instanceName i) vs ps) c fields)
+    conOf h = case h of
+      TyCon n -> n
+      _ -> Name "?"
+
+boundIn : [Ty] -> [Name]
+boundIn args = concatMap (\a -> case a of
+  TyBound v -> [v]
+  _ -> []) args
+
+-- What derived instances need for the variables of their types follows from the types of the fields. Those can have
+-- derived instances too, so this starts with nothing and repeats until nothing is added.
+contexts : Map (Name, Name) Entry -> Map (Name, Name) InstInfo
+contexts insts = if next == insts then map (\(Entry i _ _) -> i) insts else contexts next
+  where
+    next = map (\e -> case e of
+      Entry _ _ [] -> e
+      Entry i c fields ->
+        let needed = Set.fromList (concatMap (needs c) fields)
+        in Entry (i { context = map (\v -> TyPred c (TyBound v)) (filter (\v -> Set.member v needed) i.vars) }) c fields) insts
+    needs : Name -> Ty -> [Name]
+    needs c t = case unwindApp t of
+      (TyBound v, []) -> [v]
+      (TyCon n, args) -> case Map.lookup (c, n) insts of
+        Just (Entry i _ _) -> concatMap (\p -> case p of
+          TyPred c2 (TyBound v) -> concatMap (\(v2, a) -> if v2 == v then needs c2 a else []) (zip i.vars args)
+          _ -> []) i.context
+        Nothing -> []
+      _ -> []
+
+-- The type of an instance is a type constructor applied to different variables.
+instanceType : Span -> Kind -> Type -> Infer (TypeVars, Ty)
+instanceType s k t = do
+  isSynonym <- asks (\env -> case spine t of
+    (TCon _ n, _) -> (case Map.lookup n env.types of
+      Just (Synonym _ _ _) -> True
+      _ -> False)
+    _ -> False)
+  when isSynonym (typeError s "an instance can't be for a type synonym; name the type it stands for")
+  (vars, t2) <- typeWithVars Map.empty k t
+  let isRight = case unwindApp t2 of
+        (TyCon _, args) -> let vs = boundIn args in length vs == length args && length (distinct vs) == length vs
+        _ -> False
+  if isRight then pure (vars, t2)
+    else typeError s "an instance has to be for a type with a different variable for each parameter, as in Eq (Maybe a)"
+
+instanceName : Instance -> Name
+instanceName (Instance _ m c n _ _) = Global m (nameIn m c <> " " <> nameIn m n)
+
+-- A name as part of another one of a module, so that it can't be mixed up with others.
+nameIn : String -> Name -> String
+nameIn m n = case n of
+  Global m2 t | m2 /= m -> m2 <> "." <> t
+  _ -> unName n
+
+-- Checks the defaults of a class's methods.
+checkDefaults : Decl -> Infer ()
+checkDefaults d = case d of
+  DClass _ _ c _ body -> local (\env -> env { home = moduleOf c }) (do
+    ms <- asks (\env -> case Map.lookup c env.classes of
+      Just info -> Map.fromList info.methods
+      Nothing -> Map.empty)
+    each_ (\part -> case part of
+      DFun s m clauses -> (case Map.lookup m ms of
+        Just sch -> do
+          _ <- recording (checkSigned s sch clauses)
+          evidence (addFunction (DFun s (defaultName c m) clauses))
+        Nothing -> pure ())
+      _ -> pure ()) body)
+  _ -> pure ()
+
+defaultName : Name -> Name -> Name
+defaultName c m = Global (moduleOf c) (unName m <> " of " <> unName c <> " by default")
+
+checkInstance : Instance -> Infer ()
+checkInstance i@(Instance s m c n t body) = local (\env -> env { home = m }) (do
+  env <- asks identity
+  case (Map.lookup c env.classes, Map.lookup (c, n) env.instances) of
+    (Just cls, Just inst) -> checkMethods env cls inst
+    _ -> pure ())
+  where
+    self = instanceName i
+    given = Map.fromList (concatMap (\d -> case d of
+      DFun at f clauses -> [(unName f, (at, clauses))]
+      _ -> []) body)
+
+    checkMethods : Env -> ClassInfo -> InstInfo -> Infer ()
+    checkMethods env cls inst = do
+      let known = Set.fromList (map (\(f, _) -> unName f) cls.methods)
+      each_ (\d -> case d of
+        DFun at f _ | not (Set.member (unName f) known) ->
+          report (TypeError at ("the class '" <> unName c <> "' has no method '" <> unName f <> "'"))
+        _ -> pure ()) body
+      -- The superclasses, given the context.
+      supers <- recording (inLevel (do
+        (ps, t2) <- skolemize (Forall inst.vars inst.context t)
+        withGivens s ps (do
+          found <- each (\super -> want s (TyPred super t2)) cls.supers
+          _ <- settle False
+          pure found)))
+      at <- place s
+      names <- noted (parametersAt at)
+      let missing = filter (\f -> not (Map.member (unName f) given) && not (Set.member f cls.defaults)) (map (\(f, _) -> f) cls.methods)
+      when (not (null missing)) (report (TypeError s ("this instance needs a definition of " <> quoted missing)))
+      fs <- each (method env inst names) cls.methods
+      evidence (addInstance (InstanceDict self names c (fromMaybe [] supers) (map (\(_, g) -> g) fs)) fs)
+
+    -- The function for a method.
+    method : Env -> InstInfo -> [Name] -> (Name, Scheme) -> Infer (Name, Name)
+    method env inst names (f, sch) = case Map.lookup (unName f) given of
+      Just (at, clauses) -> do
+        _ <- recording (checkSigned at (methodAt inst sch) clauses)
+        evidence (addFunction (DFun at own clauses))
+        pure (f, fromMaybe own (standsFor env inst clauses))
+      Nothing -> do
+        let e = EApp noSpan (EVar noSpan (defaultName c f)) (foldl (EApp noSpan) (EVar noSpan self) (map (EVar noSpan) names))
+        evidence (addFunction (DFun noSpan own [Clause noSpan (map (PVar noSpan) names) (Rhs noSpan (Unguarded e) [])]))
+        pure (f, own)
+      where own = Global m (unName f <> " of " <> unName self)
+
+    -- A method that is just another function, like the primitives for Int. If it needs no dictionaries, it can be used
+    -- directly.
+    standsFor : Env -> InstInfo -> [Clause] -> Maybe Name
+    standsFor env inst clauses = case clauses of
+      [Clause _ [] (Rhs _ (Unguarded (EVar _ g@(Global _ _))) [])] | null inst.context -> case Map.lookup g env.values of
+        Just (Forall _ [] _) -> Just g
+        _ -> Nothing
+      _ -> Nothing
+
+    -- The type of a method in this instance. Its other variables may have the same names as those of the instance.
+    methodAt : InstInfo -> Scheme -> Scheme
+    methodAt inst (Forall vs ps mt) = Forall (inst.vars ++ map renamed others) (inst.context ++ map (\(TyPred c2 p) -> TyPred c2 (with p)) (drop 1 ps)) (with mt)
+      where
+        others = drop 1 vs
+        renamed v = if elem v inst.vars then Name (unName v <> "'") else v
+        with = replaceBound (Map.fromList (map (\v -> (v, t)) (take 1 vs) ++ map (\v -> (v, TyBound (renamed v))) others))

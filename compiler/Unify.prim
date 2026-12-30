@@ -9,7 +9,7 @@
 -- stand for a type with one of them in it, so it can't escape from the definition that has the signature.
 module Unify
   ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Given(..), Wanted(..), Env(..), emptyEnv
-  , Pending(..), Infer, runInfer, foundErrors, attempt, failWith, report, asks, local, evidence, place
+  , Pending(..), Infer, runInfer, foundErrors, attempt, failWith, report, asks, local, evidence, noted, place
   , postpone, takePending, want, wantAgain, takeWanted
   , freshId, freshMeta, inLevel, currentLevel, levelOf, lowerTo
   , followed, zonk, replaceBound, instantiate, skolemize, generalize
@@ -155,6 +155,10 @@ foundErrors = gets (\st -> not (null st.errors))
 
 evidence : (Evidence -> Evidence) -> Infer ()
 evidence f = modify (\st -> (\ev -> st { notes = ev }) $! f st.notes)
+
+-- What has been found out so far.
+noted : (Evidence -> a) -> Infer a
+noted f = gets (\st -> f st.notes)
 
 place : Span -> Infer At
 place s = asks (\env -> (env.home, s))

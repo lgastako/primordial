@@ -8,6 +8,7 @@ module Primordial.SelfHosted.Run
   , examplesIn
   , frontEnd
   , ourPrograms
+  , ourRoots
   , preparedBase
   , quoted
   , usingAll
@@ -78,6 +79,17 @@ ourPrograms = allFiles >>= traverse (\path -> do
         exists <- doesFileExist file
         if exists then Just . (,) file <$> readFile file else pure Nothing
   either (const src) snd <$> joinProgram locate path src)
+
+-- | Without those that are modules of another one, which has all of them in it, and without what comes with the compiler.
+ourRoots :: IO [Text]
+ourRoots = ourPrograms <&> \programs ->
+  let modules = map headers programs
+      elsewhere i n = or [ n `elem` ns | (j, ns) <- zip [0 :: Int ..] modules, j /= i ]
+  in [ p | (i, p, ns) <- L.zip3 [0 ..] programs modules, not (maybe False (\n -> n `elem` compilerModules || elsewhere i n) (own p ns)) ]
+  where
+    headers p = [ T.takeWhile C.isAlphaNum n | l <- T.lines p, Just n <- [T.stripPrefix "module " l] ]
+    -- The name of the first module, if the program has a header.
+    own p ns = if any ("module " `T.isPrefixOf`) (take 1 (dropWhile (\l -> T.null l || "--" `T.isPrefixOf` l) (T.lines p))) then head ns else Nothing
 
 -- | The programs in one of our own specs: its strings with several lines, and its lists of strings, whose elements are the
 -- lines. What isn't a literal is left out, so some of them are no programs.

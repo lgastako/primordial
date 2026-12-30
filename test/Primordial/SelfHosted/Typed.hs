@@ -6,7 +6,8 @@
 -- | Programs for testing type checkers. Every expression is made for a type, so most programs are right, and
 -- 'spoiled' then makes a mistake in one.
 module Primordial.SelfHosted.Typed
-  ( cornerPrograms
+  ( classBasis
+  , cornerPrograms
   , genTyped
   , spoiled
   ) where
@@ -74,12 +75,26 @@ written = \case
       Row [] (Just (_, v)) -> v
       Row ls v             -> "{" <> T.intercalate ", " ls <> maybe "" ((" | " <>) . snd) v <> "}"
 
+-- | Whether there is an instance. These variables come with a constraint: s for @Show@, e for @Eq@ and o for @Ord@.
+satisfies :: Text -> Ty -> Bool
+satisfies cls = \case
+  Con c ts -> c `elem` ["Int", "Char", "String", "Bool", "()", "[]", "(,)", "Opt", "Tree", "Pair", "Point", "Order"] && all (satisfies cls) ts
+  Var v    -> cls `elem` classesOf v
+  _        -> False
+
+classesOf :: Text -> [Text]
+classesOf = \case
+  "s" -> ["Show"]
+  "e" -> ["Eq"]
+  "o" -> ["Ord", "Eq"]
+  _   -> []
+
 -- | What the variables of a type have to be for it to be another one.
 matching :: Ty -> Ty -> Maybe (Map Text (Either Row Ty))
 matching = \this that -> execStateT (go this that) Map.empty
   where
     go this that = case (this, that) of
-      (Any v, t)                -> bind v (Right t)
+      (Any v, t) | all (`satisfies` t) (classesOf v) -> bind v (Right t)
       (a :-> b, c :-> d)        -> go a c >> go b d
       (Con c ts, Con d us) | c == d, length ts == length us -> traverse_ (uncurry go) (zip ts us)
       (Io r a, Io q b)          -> rows r q >> go a b
@@ -124,7 +139,64 @@ genTy vs n
 -- | What can be used, with its type.
 type Known = [(Text, Ty)]
 
+-- | Classes, with the names that they have in the prelude, so that deriving and @do@ work.
+classes :: ([Text], Known)
+classes =
+  ( [ "module Prelude (Opt) where"
+    , "class Eq a where", "  (==), (/=) : a -> a -> Bool", "  a /= b = not (a == b)"
+    , "data Ordering = LT | EQ | GT deriving (Eq, Show)"
+    , "class Eq a => Ord a where", "  compare : a -> a -> Ordering", "  (<) : a -> a -> Bool", "  a < b = compare a b == LT"
+    , "class Show a where", "  show, showArg : a -> String", "  showArg = show"
+    , "class Semigroup a where", "  (<>) : a -> a -> a"
+    , "class Functor f where", "  map : (a -> b) -> f a -> f b"
+    , "class Functor f => Pointed f where", "  pure : a -> f a"
+    , "class Pointed f => Applicative f where", "  (<*>) : f (a -> b) -> f a -> f b"
+    , "class Applicative m => Monad m where", "  (>>=) : m a -> (a -> m b) -> m b"
+    , "instance Eq Int where", "  (==) = primEq", "  (/=) = primNe", "instance Ord Int where", "  compare a b = if primLt a b then LT else if primEq a b then EQ else GT"
+    , "  (<) = primLt", "instance Show Int where", "  show _ = \"1\""
+    , "instance Eq Char where", "  (==) = primEq", "instance Ord Char where", "  compare a b = compare (ord a) (ord b)", "instance Show Char where", "  show _ = \"c\""
+    , "instance Eq String where", "  (==) = primEq", "instance Ord String where", "  compare a b = LT", "instance Show String where", "  show s = s"
+    , "instance Semigroup String where", "  (<>) = primStrAppend"
+    , "instance Eq Bool where", "  (==) = primEq", "instance Ord Bool where", "  compare a b = EQ", "instance Show Bool where", "  show b = if b then \"y\" else \"n\""
+    , "instance Eq () where", "  _ == _ = True", "instance Ord () where", "  compare _ _ = EQ", "instance Show () where", "  show _ = \"\""
+    , "instance (Eq a, Eq b) => Eq (a, b) where", "  (a, b) == (c, d) = a == c && b == d", "instance (Ord a, Ord b) => Ord (a, b) where", "  compare (a, b) (c, d) = if a == c then compare b d else compare a c"
+    , "instance (Show a, Show b) => Show (a, b) where", "  show (a, b) = show a <> show b"
+    , "instance Eq a => Eq [a] where", "  [] == [] = True", "  (x :: xs) == (y :: ys) = x == y && xs == ys", "  _ == _ = False"
+    , "instance Ord a => Ord [a] where", "  compare (x :: xs) (y :: ys) = if x == y then compare xs ys else compare x y", "  compare _ _ = EQ"
+    , "instance Show a => Show [a] where", "  show xs = case xs of", "    [] -> \"\"", "    x :: rest -> showArg x <> show rest"
+    , "(&&) : Bool -> Bool -> Bool", "a && b = if a then b else False", "f $ x = f x", "otherwise = True", "not b = if b then False else True"
+    , "instance Functor Opt where", "  map f o = case o of", "    None -> None", "    Some x -> Some (f x)", "instance Pointed Opt where", "  pure = Some"
+    , "instance Applicative Opt where", "  f <*> x = f >>= \\g -> map g x", "instance Monad Opt where", "  o >>= f = case o of", "    None -> None", "    Some x -> f x"
+    , "instance Functor (Io r) where", "  map f m = chain m (\\x -> Ret (f x))", "instance Pointed (Io r) where", "  pure = Ret"
+    , "instance Applicative (Io r) where", "  f <*> x = f >>= \\g -> map g x", "instance Monad (Io r) where", "  (>>=) = chain"
+    , "forAll f xs = case xs of", "  [] -> pure []", "  x :: rest -> do", "    y <- f x", "    ys <- forAll f rest", "    pure (y :: ys)"
+    , "forAll2 : Monad m => (a -> m b) -> [a] -> m ()", "forAll2 f xs = case xs of", "  [] -> pure ()", "  x :: rest -> do", "    _ <- f x", "    forAll2 f rest"
+    , "infix 4 ==, <, /=", "infixr 6 <>", "infixr 3 &&", "infixl 1 >>=", "infixl 4 <*>", "infixr 0 $" ]
+  , [ ("show", s :-> string), ("show", s :-> string), ("showArg", s :-> string), ("(<>)", string :-> string :-> string), ("(==)", e :-> e :-> bool), ("(/=)", e :-> e :-> bool)
+    , ("(<)", o :-> o :-> bool), ("compare", o :-> o :-> Con "Ordering" []), ("compare", o :-> o :-> Con "Ordering" []), ("LT", Con "Ordering" [])
+    , ("map", (a :-> b) :-> Con "Opt" [a] :-> Con "Opt" [b]), ("map", (a :-> b) :-> Io r a :-> Io r b), ("pure", a :-> Con "Opt" [a]), ("pure", a :-> Io r a)
+    , ("(<*>)", Io r (a :-> b) :-> Io r a :-> Io r b), ("(>>=)", Con "Opt" [a] :-> (a :-> Con "Opt" [b]) :-> Con "Opt" [b])
+    , ("forAll", (a :-> Io r b) :-> list a :-> Io r (list b)), ("forAll", (a :-> Con "Opt" [b]) :-> list a :-> Con "Opt" [list b])
+    , ("forAll2", (a :-> Io r b) :-> list a :-> Io r (Con "()" [])) ] )
+  where
+    (a, b)    = (Any "a", Any "b")
+    (s, e, o) = (Any "s", Any "e", Any "o")
+    r         = Row [] (Just (True, "r"))
+
+-- | What programs with classes begin with.
+classBasis :: Text
+classBasis = T.unlines (fst (basisWith True))
+
 -- | What every program begins with, and its types.
+basisWith :: Bool -> ([Text], Known)
+basisWith withClasses
+  | withClasses = (fst classes <> map derived (fst basis), snd classes <> snd basis)
+  | otherwise   = basis
+  where
+    derived l
+      | any (`T.isPrefixOf` l) ["data Opt", "data Tree", "data Pair", "data Point"] = l <> " deriving (Eq, Ord, Show)"
+      | otherwise = l
+
 basis :: ([Text], Known)
 basis =
   ( [ "data Opt a = None | Some a"
@@ -158,23 +230,33 @@ basis =
 
 -- | Each of the 'corners' as a program.
 cornerPrograms :: [Text]
-cornerPrograms = map (T.unlines . (fst basis <>)) corners
+cornerPrograms = map (T.unlines . (fst basis <>)) corners <> map (T.unlines . (fst (basisWith True) <>)) (corners <> classCorners)
 
--- | A program with some definitions.
-genTyped :: Gen Text
-genTyped = do
+-- | A program with some definitions, perhaps with type classes.
+genTyped :: Bool -> Gen Text
+genTyped withClasses = do
   n    <- choose (1, 4 :: Int)
   sigs <- for [1 .. n] $ \i -> do
-    vs     <- sublistOf ["a", "b"]
+    vs     <- sublistOf (["a", "b"] <> (if withClasses then ["s", "e", "o"] else []))
     t      <- choose (0, 2) >>= \k -> foldr (:->) <$> genTy vs 2 <*> vectorOf k (genTy vs 2)
     signed <- frequency [(2, pure True), (1, pure False)]
     pure ("f" <> show i, t, signed)
-  let known = [ (f, open t) | (f, t, _) <- sigs ] <> snd basis
+  let known = [ (f, open t) | (f, t, _) <- sigs ] <> snd (basisWith withClasses)
   defs <- for sigs $ \(f, t, signed) ->
-    ([ f <> " : " <> written t | signed ] <>) <$> genDefinition 3 "" known f t
-  more <- frequency [(3, pure []), (1, elements corners)]
-  pure (T.unlines (fst basis <> concat defs <> more))
+    ([ f <> " : " <> context t <> written t | signed ] <>) <$> genDefinition 3 "" known f t
+  more <- frequency [(3, pure []), (1, elements corners), (if withClasses then 2 else 0, elements classCorners)]
+  pure (blocks (T.unlines (fst (basisWith withClasses) <> concat defs <> more)))
   where
+    context t = case [ c <> " " <> v | (v, c) <- [("s", "Show"), ("e", "Eq"), ("o", "Ord")], v `elem` variables t ] of
+      []  -> ""
+      [c] -> c <> " => "
+      several -> "(" <> T.intercalate ", " several <> ") => "
+    variables = \case
+      Var v    -> [v]
+      s :-> t  -> variables s <> variables t
+      Con _ ts -> concatMap variables ts
+      Io _ t   -> variables t
+      Any _    -> []
     open = \case
       Var v    -> Any v
       s :-> t  -> open s :-> open t
@@ -227,6 +309,47 @@ corners =
   where
     several between = T.intercalate between [ "x" <> show i | i <- [1 .. 30 :: Int] ]
     store        = "store : Io {Db} ()"
+
+-- | Definitions for programs with classes, in which something is unusual or wrong.
+classCorners :: [[Text]]
+classCorners =
+  -- Classes
+  [ ["class Up a => Down a where", "  down : a", "class Down a => Up a where", "  up : a", "instance Up Int where", "  up = 1", "instance Down Int where", "  down = 2", "g : Up a => a", "g = up"]
+  , ["class C a where", "  c : a -> Int", "  d : Functor b => a -> b", "  d = 1"], ["class C r where", "  c : Io r ()"]
+  , ["class C f where", "  c : f a -> Int", "  d : f -> Int"], ["class C f where", "  c : f a -> Int", "instance C Opt where", "  c _ = 1", "instance C Int where", "  c _ = 1", "instance C Pair where", "  c _ = 1", "instance C (Pair a) where", "  c _ = 2", "g x = c (Pair 1 x)"]
+  , ["class C a where", "  c : a -> Int", "  c x = 'c'", "  e : a -> Int", "  e x = c x + d x", "  d : a -> Int", "instance C Int where", "  e = c", "instance C Char where", "  d _ = 1"]
+  , ["class C a where", "  c : Show b => b -> a -> String", "  c b _ = show b", "  c2 : b -> a -> String", "  c2 b _ = show b", "instance C Int where", "  c b n = show b <> show n", "instance C Char where", "  c b n = show (n < 'c')", "instance C a => C [a] where", "  c b (x :: _) = c b x <> show b"]
+  , ["class C a where", "  c : b -> a -> b", "instance C (Opt b) where", "  c x _ = x", "instance C (Pair b a) where", "  c x (Pair y _) = y", "g = (c 1 None, c 'c' (Some 1))"]
+  , ["class (Eq a, Show a) => C a where", "  c : a", "instance C Int where", "  c = 1", "instance C (Int -> Int) where", "  c = same", "instance Show a => C [a] where", "  c = []", "g : C a => a -> String", "g x = if x == c then show x else \"\"", "h x = if x == c then show x else \"\""]
+  , ["class C a where", "  c, d : a", "instance C Int where", "  c = d", "  f = 1", "  d = 'c'", "  g = 1", "instance C Char where", "  h = 1"]
+  , ["class C a where", "  c : a", "instance C Int where", "  c = one2", "one2 = 1", "g : Int", "g = c", "h = c", "k = (c : a)", "l = (c : Int)", "m : C a => a", "m = c"]
+  -- Instances
+  , ["instance Eq Point where", "  a == b = True", "instance Eq (Opt Int) where", "  a == b = True", "instance Eq (Pair a a) where", "  a == b = True", "instance Eq Pair where", "  a == b = True"]
+  , ["instance Show (Int -> a) where", "  show _ = \"\"", "instance Show (Both a) where", "  show _ = \"\"", "instance Show a where", "  show _ = \"\"", "instance Show (a, b, c) where", "  show (a, _, _) = show a"]
+  , ["instance Eq Con where", "  a == b = True", "instance Ord Db where", "  compare a b = EQ", "instance Eq Con where", "  a == b = False", "g = Con < Con"]
+  , ["instance Show b => Show (Wrap a b) where", "  show _ = \"\"", "instance Functor a => Show (Io a b) where", "  show _ = \"\"", "g = show (Wrap (Some 1) 1)", "instance Eq a => Show (Tree a) where", "  show _ = \"\""]
+  , ["instance Functor (Pair a) where", "  map f (Pair x y) = Pair x (f y)", "instance Functor Pair where", "  map f x = x", "instance Functor (Wrap Opt) where", "  map f x = x", "g = map not (Pair 1 True)", "h = (map not (Pair True 1)).two"]
+  -- Deriving
+  , ["data D1 a = D1 (D2 a) | D1b deriving (Show, Eq)", "data D2 a = D2 a (D1 a) deriving (Eq, Show)", "g = show (D1 (D2 1 D1b))", "h = show (D1 (D2 same D1b))"]
+  , ["data D3 a b = D3 a deriving (Eq, Ord, Show)", "g = D3 1 == D3 1", "h x = show (D3 x)", "k : D3 Int b -> String", "k x = show x"], ["data D5 = D5 (Int -> Int) deriving (Eq, Show)", "data D6 = D6 | D6b | D6c deriving (Ord)"]
+  , ["data D7 f = D7 (f Int) deriving (Eq)"], ["data D8 = Int :+: Int | D8b Int D8 | D8c deriving (Eq, Ord, Show)", "data D8d = D8d { up : Int, down : Opt D8 } deriving (Ord, Show, Eq)", "data D9 = D9 Con deriving (Show)", "g = show (D9 Con)"], ["data D10 a = D10 (Pair a (Opt (Tree a))) deriving (Functor, Show, Monad)"]
+  , ["data D11 a b = D11 (D12 b a) deriving (Show)", "data D12 a b = D12 a (D11 a Int) deriving (Show)", "g x y = show (D12 x (D11 y))"]
+  , ["data D13 a b = D13 a deriving (Show)", "data D14 a b = D14 (D13 a b) deriving (Show)", "g x = show (D14 (D13 x))", "h : D14 Int (Int -> Int) -> String", "h x = show x"]
+  -- Constraints
+  , ["g x y = if x < y then show x else if x == y then \"\" else show (x, y)", "h : (Show a, Eq a) => a -> String", "h x = g x x"], ["g : Eq a => a -> a -> Bool", "g x y = x < y", "h : Ord a => a -> a -> Bool", "h x y = x == y", "k : a -> String", "k x = show [x]"]
+  , ["g n x = if n == 0 then show x else h (n - 1) x x", "h n x y = if x == y then g n x else g n y", "k = (g 1 2, h 1 'c' 'd', h 1 same same)"], ["g = show", "h = g 1"], ["g = show"], ["g = show", "h = (g 1, g 'c')"], ["g x = show (x : a)", "h x = (show : Int -> String) x", "k = (\\x -> x == x : Eq a => a -> Bool) 'c'"]
+  , ["g x = show None", "h = show []", "k x = [] == []"], ["g x = count 0 where", "  count n = if x == x then show n else show x", "  other y = (x == y, show n2)", "  n2 = 1"], ["g : Show (Opt a) => a -> String", "g x = \"\""], ["g : Opt a => a", "g = g", "h : Eq b => a -> a", "h x = x", "k : Eq m => m Int -> Int", "k _ = 1", "l : Functor a => a -> a", "l x = x"]
+  , ["g : Io Eq ()", "g = g", "h : Eq", "h = h", "k : Opt (Show Int)", "k = None"], ["g : Monad m => m a -> m (a, a)", "g m = do", "  x <- m", "  y <- m", "  pure (x, y)", "h = (g (Some 1), g (Pair 1 2), g [1])", "k m = g m == Some (1, 2)"], ["g x y = compare x.one y"], ["g f = map f (say 1) == same (say 1)", "h x = show (\\y -> x)"]
+  , ["g : (Show a, Show a) => a -> String", "g x = show x", "h : (Eq a, Ord a) => a -> Bool", "h x = x == x"], ["g x = if show x == \"\" then x + 1 else 2", "h m = m >>= pure", "k m = map show (m <*> pure 1)"]
+  , ["g f x = show (map f x)"], ["g x = show (pure x)"]
+  -- do
+  , ["g = do", "  say 1", "  _ <- do", "    x <- Some 1", "    Some x", "  say 2"]
+  , ["g = do", "  say 1", "  query \"\"", "  say 2"], ["g = do", "  say 1", "  x <- query \"\"", "  let y = each say x", "  _ <- forAll same y", "  pure (y, x)"], ["g : Opt Int", "g = do", "  x <- Some 1", "  say x", "  y <- Some 'c'", "  pure y"]
+  , ["g = do", "  let x = 1", "  let y = x", "  'c'"], ["g : Io {Con} ()", "g = do", "  say 1", "  _ <- query \"\"", "  say 2"], ["g = do", "  x <- 1", "  pure x", "h = do", "  Some x <- pure None", "  Some (x == 1)"], ["g m = do", "  m", "  pure 1", "h m f = do", "  x <- m", "  f x", "  pure (x == x)"]
+  , ["g : a -> Io {Con} a", "g x = do", "  say 1", "  say 1", "  Some x", "h : Int", "h = do", "  say 1", "  say 1"], ["g : Monad m => (Int -> m a) -> m ()", "g f = do", "  _ <- f 1", "  say 1", "  pure ()"], ["g f = do", "  a <- f 1", "  b <- say a", "  h b", "h _ = query \"\""]
+  , ["g = fromOpt (do", "  say 1", "  say 2) (Some (say 3))"], ["g x = do", "  _ <- x.one", "  y <- x.two", "  pure (y.one, (\\(Pair _ _) -> 1) x)"], ["type P = Io {Con, Db}", "g : P ()", "g = do", "  say 1", "  xs <- query \"\"", "  forAll2 say xs", "  forAll2 query [1]"]
+  -- Names of the prelude that aren't there as they should be
+  , ["g = (>>=)", "h = g (Some 1) Some"], ["g x = x <> x", "h = g 1", "k = g \"\"", "l = g [1]"] ]
 
 -- | The equations of a function of a type, each line with something in front of it.
 genDefinition :: Int -> Text -> Known -> Text -> Ty -> Gen [Text]
@@ -309,7 +432,9 @@ expr n known t
           a  <- expr (n - 1) known (Io r v)
           (ps, vars) <- patterns [v]
           b  <- expr (n - 1) (vars <> known) (Io r u)
-          pure ("(chain " <> a <> " (\\" <> T.concat ps <> " -> " <> b <> "))"))]
+          -- Without classes there is no do.
+          pure (if any ((== "pure") . fst) known then "(do \1" <> T.concat ps <> " <- " <> a <> "\2" <> b <> "\3)"
+            else "(chain " <> a <> " (\\" <> T.concat ps <> " -> " <> b <> "))"))]
         _                -> []
   where
     sub u = expr (n - 1) known u
@@ -363,9 +488,10 @@ expr n known t
       pure ("(let " <> T.unwords (x : ps) <> " = " <> d <> " in " <> e <> ")")
     conditional = (\c a b -> "(if " <> c <> " then " <> a <> " else " <> b <> ")") <$> sub bool <*> sub t <*> sub t
     caseOf = do
-      u <- genTy [] 2
-      (ps, vars) <- patterns [u]
-      (\x a -> "(case " <> x <> " of " <> T.concat ps <> " -> " <> a <> ")") <$> sub u <*> expr (n - 1) (vars <> known) t
+      u  <- genTy [] 2
+      k  <- choose (1, 2)
+      as <- vectorOf k (patterns [u] >>= \(ps, vars) -> (\a -> T.concat ps <> " -> " <> a) <$> expr (n - 1) (vars <> known) t)
+      (\x -> "(case " <> x <> " of \1" <> T.intercalate "\2" as <> "\3)") <$> sub u
     projection = elements [True, False] >>= \isFirst -> do
       u <- genTy [] 1
       let pair  = Con "Pair" (if isFirst then [t, u] else [u, t])
@@ -374,6 +500,18 @@ expr n known t
       if closed t || not isFirst
         then (\p -> "(" <> p <> noted <> ")" <> (if isFirst then ".one" else ".two")) <$> sub pair
         else simple
+
+-- | Lays out blocks: \1 is where the first of its items begins, \2 is between two of them, and \3 is its end.
+blocks :: Text -> Text
+blocks = T.concat . go (0 :: Int) []
+  where
+    go column open t = case T.span (`notElem` ("\1\2\3\n" :: [Char])) t of
+      (plain, rest) -> plain : (let here = column + T.length plain in case (T.uncons rest, open) of
+        (Nothing, _)                -> []
+        (Just ('\1', more), _)      -> go here (here : open) more
+        (Just ('\2', more), c : _)  -> "\n" : T.replicate c " " : go c open more
+        (Just ('\3', more), _)      -> go here (drop 1 open) more
+        (Just (_, more), _)         -> "\n" : go 0 open more)
 
 -- * Mistakes
 

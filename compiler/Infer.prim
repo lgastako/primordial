@@ -7,13 +7,14 @@
 -- An error ends the inference of the group that it is in. Its names then get a type that fits anywhere, so that one
 -- mistake doesn't lead to more errors in the rest of the program.
 module Infer
-  ( builtinEnv, extendDecls, inferBlock, recording, settle
+  ( builtinEnv, extendDecls, inferBlock, recording, poison, settle
   , TypeVars, schemeWith, typeWithVars, constraint, lookupClass, extendValues, checkSigned, withGivens, splitFun, quoted
   ) where
 
 import Builtins (primitiveTypes, dataTypes, signatures)
 import Deps (bindingGroups)
-import Elaborate (Dict(..), Use(..), Record(..), addRecord, addUse, addParameters, addGroup, addFound)
+import Deriving (derivable)
+import Elaborate (Dict(..), Use(..), Record(..), addRecord, addUse, addParameters, addGroup, addFound, bindName, superName)
 import Helpers (each, each_, foldEach, when, distinct, count)
 import Kinds (Kind(..), KindSig(..), arityOf, inferKinds, varKinds, spine)
 import Map (Map)
@@ -21,7 +22,7 @@ import Set (Set)
 import Syntax
   ( Span, Name(..), unName, isConName, isOperatorName, moduleOf, compilerModules, preludeModule
   , Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..), Guard(..), Type(..), TypeParam, Pred(..), Pat(..), Expr(..)
-  , CaseAlt(..), Field(..), Literal(..), paramName, typeVars, typeSpan, patSpan, exprSpan )
+  , Stmt(..), CaseAlt(..), Field(..), Literal(..), paramName, typeVars, typeSpan, patSpan, exprSpan )
 import Types
   ( Ty(..), TyPred(..), Scheme(..), monoScheme, tyInt, tyChar, tyString, tyBool, tyFun, tyList, tyRow, tyTuple
   , unwindApp, metasOf, renderTys, renderTy )
@@ -405,10 +406,6 @@ withSupers c t d = do
   more <- each (\s -> withSupers s t (DictSuper (superName c s) d)) supers
   pure (Given c t d :: concat more)
 
--- The function that takes the dictionary of a superclass out of that of a class.
-superName : Name -> Name -> Name
-superName c s = Global (moduleOf c) (moduleOf s <> "." <> unName s <> " of " <> unName c)
-
 -- Infers definitions without signatures that refer to each other, and generalises them together. They all get the same
 -- constraints.
 inferUnsigned : [(Span, Name, [Clause])] -> Infer [(Name, Scheme)]
@@ -560,8 +557,71 @@ inferFor expected whole = case whole of
       tr <- local (extendValues (monoBinds binds)) (inferRhs expected r)
       unify s result tr) alts
     pure result
-  EDo s _ -> typeError s "do is not supported yet"
+  EDo s stmts -> inferDo expected s stmts
   _ -> infer whole
+
+-- All statements of a do block are in the same monad, m, which has the effects of all of them. If the type that the block
+-- should have is known, so is m, and a statement that doesn't fit is reported by itself. Only the last statement and those
+-- with a <- can have a result other than ().
+inferDo : Maybe Ty -> Span -> [Stmt] -> Infer Ty
+inferDo expected s stmts = if nothingToSequence then only stmts else do
+    bind <- valueType s bindName >>= zonk
+    m <- case unwindApp bind of
+      (TyCon (Name "->"), TyApp m _ :: _) -> pure m
+      _ -> typeError s "internal error: the type of >>="
+    case expected of
+      Just t -> zonk t >>= \t2 -> case t2 of
+        TyApp m2 _ -> unify s m2 m
+        _ -> pure ()
+      Nothing -> pure ()
+    go m stmts
+  where
+    -- Then it can be of any type.
+    nothingToSequence = case filter (\stmt -> case stmt of
+        SLet _ _ -> False
+        _ -> True) stmts of
+      [SExpr _ _] -> True
+      _ -> False
+    only rest = case rest of
+      SLet _ ds :: more -> do
+        schemes <- inferBlock ds
+        local (extendValues schemes) (only more)
+      SExpr _ e :: _ -> inferFor expected e
+      _ -> freshMeta
+
+    go : Ty -> [Stmt] -> Infer Ty
+    go m rest = case rest of
+      [SExpr _ e] -> statement m e expected
+      SExpr _ e :: more -> do
+        a <- statement m e Nothing >>= resultOf
+        nothingLost (exprSpan e) a
+        go m more
+      SBind _ p e :: more -> do
+        a <- statement m e Nothing >>= resultOf
+        (tp, binds) <- inferPat p
+        unify (patSpan p) a tp
+        local (extendValues (monoBinds binds)) (go m more)
+      SLet _ ds :: more -> do
+        schemes <- inferBlock ds
+        local (extendValues schemes) (go m more)
+      [] -> freshMeta
+    resultOf t = zonk t >>= \t2 -> case t2 of
+      TyApp _ a -> pure a
+      _ -> freshMeta
+    -- A result that nobody looks at may be an error, so dropping one has to be written down.
+    nothingLost : Span -> Ty -> Infer ()
+    nothingLost at a = if a == unit then pure () else case a of
+      TyMeta _ -> unify at unit a
+      _ -> typeError at ("this statement throws away its result, of the type " <> renderTy a
+        <> "\n(write '_ <- ' in front of it if you don't need that)")
+    unit = tyTuple []
+    -- What the last statement should be is known if that of the block is.
+    statement : Ty -> Expr -> Maybe Ty -> Infer Ty
+    statement m e hint = do
+      wanted <- map (TyApp m) freshMeta
+      te <- inferFor (Just (fromMaybe wanted hint)) e >>= openFor wanted
+      unify (exprSpan e) wanted te
+      pure wanted
 
 infer : Expr -> Infer Ty
 infer whole = case whole of
@@ -773,10 +833,6 @@ settle canAbstract = do
         <> quoted p.candidates <> "\n(say which one it is with a type signature or an annotation)"))
       each_ (\(_, t2) -> lowerTo l t2) p.wanted
       postpone p
-
--- The classes that can be derived.
-derivable : [Name]
-derivable = map (Global preludeModule) ["Eq", "Ord", "Show"]
 
 -- A constraint on a type that nothing says anything about.
 undetermined : Wanted -> Infer a

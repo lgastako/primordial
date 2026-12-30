@@ -673,9 +673,11 @@ resolution (5090432) and the scope check (bc40e00). The type checker (f1591b9) i
   - If a synonym is defined twice and is in a circle, the first definition counts, in both.
 - **`Types.prim`** and **`Kinds.prim`** are ports of the modules of the same names in `Primordial.Typecheck`. `Helpers.prim` has loops for
   monads (`each`, `each_`, `foldEach`) and other small things that several passes need.
-- **`Unify.prim`** (v0's `Typecheck.Monad`) and **`Infer.prim`** are the inference, and **`Typecheck.prim`** runs it. The monad is a function of an
+- **`Unify.prim`** (v0's `Typecheck.Monad`), **`Infer.prim`** and **`Classes.prim`** are the inference (v0's `Typecheck.Infer`), `Deriving.prim` makes the
+  methods of derived instances, and **`Typecheck.prim`** runs it all. The monad is a function of an
   environment and a state, and every change of the state evaluates it. What is long (definitions, equations, alternatives) is a loop
   that carries the environment along; only nesting uses the stack. `Elaborate.prim` has the `Evidence`.
+  - Its test compares whole programs with the prelude, which takes some 60 ms for each, and many more with a small prelude of their own (`classes` in `Typed`).
   - `test/Primordial/SelfHosted/Typed.hs` makes expressions for given types, and then exchanges a name or a literal for another. What random programs
     hardly ever have in them is in its `corners`: add to those when a deliberate mistake in the port isn't noticed.
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.

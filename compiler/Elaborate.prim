@@ -1,11 +1,12 @@
 -- What the type checker finds out, for the passes after it, as in the Haskell compiler (Primordial.Typecheck.Elaborate).
 module Elaborate
-  ( Dict(..), Use(..), At, Record(..), Evidence, noEvidence
-  , addRecord, addUse, addParameters, addGroup, addFound
+  ( Dict(..), Use(..), At, Record(..), DictType(..), InstanceDict(..), Evidence, noEvidence
+  , addRecord, addUse, addParameters, addGroup, addFound, addDictType, addInstance, addFunction, parametersAt
+  , bindName, superName
   ) where
 
 import Map (Map)
-import Syntax (Span, Name)
+import Syntax (Span, Name(..), unName, moduleOf, preludeModule, Decl)
 
 -- Where something is: the module of the definition, because positions in different modules can be the same,
 -- and the span.
@@ -33,6 +34,13 @@ data Use
   | UseGroup Int
   deriving (Eq, Show)
 
+-- A class: its superclasses and methods, in the order that they have in dictionaries.
+data DictType = DictType Name [Name] [Name] deriving (Eq, Show)
+
+-- An instance: what its dictionary is called, the parameters of that, the class, the dictionaries of the superclasses and the
+-- functions for the methods.
+data InstanceDict = InstanceDict Name [Name] Name [Dict] [Name] deriving (Eq, Show)
+
 data Evidence = Evidence
   { -- Which record an access or update is about
     records : Map At Record
@@ -43,10 +51,17 @@ data Evidence = Evidence
   , groups : Map Int [Name]
     -- See DictRef
   , found : Map Int Dict
+    -- These three have the latest first
+  , dictTypes : [DictType]
+  , instances : [InstanceDict]
+    -- Those for the methods of instances, and the defaults
+  , functions : [Decl]
+    -- The function for a method in an instance
+  , methods : Map (Name, Name) Name
   }
 
 noEvidence : Evidence
-noEvidence = Evidence Map.empty Map.empty Map.empty Map.empty Map.empty
+noEvidence = Evidence Map.empty Map.empty Map.empty Map.empty Map.empty [] [] [] Map.empty
 
 -- The maps are evaluated, because this happens thousands of times before anything looks at them.
 
@@ -64,3 +79,25 @@ addGroup i names ev = (\m -> ev { groups = m }) $! Map.insert i names ev.groups
 
 addFound : Int -> Dict -> Evidence -> Evidence
 addFound i d ev = (\m -> ev { found = m }) $! Map.insert i d ev.found
+
+addDictType : DictType -> Evidence -> Evidence
+addDictType t ev = (\ts -> ev { dictTypes = t :: ts }) $! ev.dictTypes
+
+-- Also given the methods with their functions.
+addInstance : InstanceDict -> [(Name, Name)] -> Evidence -> Evidence
+addInstance i@(InstanceDict n _ _ _ _) fs ev = (\m -> (\is -> ev { instances = i :: is, methods = m }) $! ev.instances)
+  $! foldl (\found (f, g) -> Map.insert (n, f) g found) ev.methods fs
+
+addFunction : Decl -> Evidence -> Evidence
+addFunction d ev = (\ds -> ev { functions = d :: ds }) $! ev.functions
+
+parametersAt : At -> Evidence -> [Name]
+parametersAt at ev = Map.findWithDefault [] at ev.abstracts
+
+-- What sequences the statements of a do block, whatever the program calls so.
+bindName : Name
+bindName = Global preludeModule ">>="
+
+-- The function that takes the dictionary of a superclass out of that of a class.
+superName : Name -> Name -> Name
+superName c s = Global (moduleOf c) (moduleOf s <> "." <> unName s <> " of " <> unName c)

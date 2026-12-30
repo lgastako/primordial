@@ -2,13 +2,15 @@
 -- (Primordial.Typecheck). The names have to be resolved and the scope checked.
 module Typecheck (typeCheck) where
 
-import Helpers (each, distinct)
-import Infer (builtinEnv, extendDecls, inferBlock, recording, settle)
+import Classes (withClasses, withInstances, checkDefaults, checkInstance)
+import Deriving (tidySpan)
+import Helpers (each, each_, distinct)
+import Infer (builtinEnv, extendDecls, inferBlock, extendValues, recording, settle)
 import List (sortOn)
 import Map (Map)
 import Syntax (Span(..), Name, Module(..))
 import Types (Scheme(..))
-import Unify (TypeError(..), Infer, runInfer, local, zonk)
+import Unify (TypeError(..), Env(..), ClassInfo(..), Infer, runInfer, asks, local, zonk)
 
 -- The errors are in the order of the source.
 typeCheck : Module -> Result [TypeError] (Map Name Scheme)
@@ -18,14 +20,23 @@ typeCheck m = case runInfer (inferModule m) of
   (Err e, errors, _) -> Err (sorted (errors ++ [e]))
   where
     -- A mistake in a synonym is found again wherever the synonym is used.
-    sorted es = sortOn (\(TypeError (Span start _) _) -> start) (distinct es)
+    sorted es = sortOn (\(TypeError (Span start _) _) -> start) (distinct (map (\(TypeError s message) -> TypeError (tidySpan s) message) es))
 
 inferModule : Module -> Infer (Map Name Scheme)
 inferModule (Module _ _ ds) = do
   env0 <- builtinEnv
   env1 <- extendDecls env0 ds
-  local (\_ -> env1) (do
+  env2 <- local (\_ -> env1) (withClasses ds)
+  (env3, instances) <- local (\_ -> env2) (withInstances ds)
+  local (\_ -> env3) (do
     types <- inferBlock ds
+    local (extendValues types) (do
+      each_ checkDefaults ds
+      each_ checkInstance instances)
     -- The types of definitions that weren't generalised can depend on all of the module.
     _ <- recording (settle False)
-    map Map.fromList (each (\(n, Forall vs ps t) -> map (\t2 -> (n, Forall vs ps t2)) (zonk t)) (Map.toList types)))
+    map Map.fromList (each (\(n, Forall vs ps t) -> map (\t2 -> (n, Forall vs ps t2)) (zonk t))
+      (Map.toList (Map.union types (methodTypes env3)))))
+  where
+    methodTypes : Env -> Map Name Scheme
+    methodTypes env = Map.fromList (concatMap (\info -> info.methods) (Map.elems env.classes))
