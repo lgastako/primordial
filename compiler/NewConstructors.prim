@@ -1,0 +1,127 @@
+-- Catch-alls that take in constructors which are new, as in the Haskell compiler (Primordial.Typecheck.NewConstructors).
+--
+-- A catch-all covers whatever constructors are left, so when one is added to a type, every catch-all over that type handles it
+-- from then on, and nobody is asked whether that is right. So when a program is a new version of another, the matches that both
+-- have must name the constructors that the old version didn't have. Naming one is also how to say that it should be treated
+-- like the rest. In the version after that it isn't new any more.
+--
+-- Of the old version only the declarations matter, so it is enough if it can be parsed.
+--
+-- Types are the same if their names and modules are. Only constructors in patterns count, and not what guards compare. A match
+-- in a top-level definition or an instance that the old version didn't have was written for the type as it is now, so it is
+-- left alone.
+module NewConstructors (Old, oldVersion, checkNewConstructors) where
+
+import Exhaustive (ExhaustiveError(..), sorted, SPat(..), Cons, consOf, siblingsOf, simplify, specialise)
+import Helpers (distinct)
+import Map (Map)
+import Parts (Part(..), partsOf, push)
+import Set (Set)
+import Syntax
+  ( Span, Name(..), unName, moduleOf, mainModule, nameOfModule, Module(..), Decl(..), ConDecl(..), Clause(..), Type(..), Expr(..)
+  , CaseAlt(..), patSpan )
+
+-- What there is to know about the old version: the constructors of the types, and the definitions, see definitionName. Both by
+-- module and name.
+data Old = Old { types : Map (String, String) (Set String), definitions : Set (String, String) }
+
+-- From the modules of the old version, as they were parsed.
+oldVersion : [Module] -> Old
+oldVersion ms = Old
+  (Map.fromList (concatMap (\(m, d) -> case d of
+    DData _ n _ cons _ -> [((m, unName n), Set.fromList (map (\(ConDecl _ c _ _) -> unName c) cons))]
+    _ -> []) all))
+  (Set.fromList (concatMap (\(m, d) -> case definitionName d of
+    Just n -> [(m, n)]
+    Nothing -> []) all))
+  where
+    all = concatMap (\m@(Module _ _ ds) -> map (\d -> (nameOfModule m, d)) ds) ms
+
+-- A name for what can have matches in it, among those of its module.
+definitionName : Decl -> Maybe String
+definitionName d = case d of
+  DFun _ n _ -> Just (unName n)
+  DClass _ _ c _ _ -> Just ("class " <> unName c)
+  DInstance _ _ _ c t _ -> Just ("instance " <> unName c <> " " <> headOf t)
+  _ -> Nothing
+  where
+    headOf t = case t of
+      TCon _ n -> unName n
+      TApp _ f _ -> headOf f
+      TList _ _ -> "[]"
+      TTuple _ ts -> "(" <> concatStrings (replicate (length ts - 1) ",") <> ")"
+      _ -> ""
+
+-- The catch-alls in resolved definitions that take in a new constructor, in the order of the source.
+checkNewConstructors : Old -> Module -> [ExhaustiveError]
+checkNewConstructors old (Module _ _ ds) =
+    if Map.null added then [] else sorted (go [] (map PartDecl (filter isOld ds)))
+  where
+    known = consOf ds
+
+    -- The new constructors, with their types.
+    added : Map Name Name
+    added = Map.fromList (concatMap (\d -> case d of
+      DData _ t@(Global m n) _ cons _ -> (case Map.lookup (m, n) old.types of
+        Just before -> concatMap (\(ConDecl _ c _ _) -> if Set.member (unName c) before then [] else [(c, t)]) cons
+        Nothing -> [])
+      _ -> []) ds)
+
+    isOld d = case definitionName d of
+      Just n -> Set.member (homeOf d, n) old.definitions
+      Nothing -> False
+    homeOf d = case d of
+      DFun _ n _ -> moduleOf n
+      DClass _ _ c _ _ -> moduleOf c
+      DInstance _ m _ _ _ _ -> m
+      _ -> mainModule
+
+    go : [ExhaustiveError] -> [Part] -> [ExhaustiveError]
+    go found [] = reverse found
+    go found (part :: rest) = go (foldl (\es e -> e :: es) found (matches part)) (push (partsOf part) rest)
+
+    matches part = case part of
+      PartDecl (DFun _ _ clauses) -> match (map (\(Clause s ps _) -> (s, ps)) clauses)
+      PartExpr (ECase _ _ alts) -> match (map (\(CaseAlt _ p _) -> (patSpan p, [p])) alts)
+      _ -> []
+
+    match rows = map (\((s, t), cs) -> ExhaustiveError s (message t (Set.toList cs))) (Map.toList (Map.fromListWith Set.union
+      (concatMap (\(s, c) -> case Map.lookup c added of
+        Just t -> [((s, t), Set.singleton c)]
+        Nothing -> []) (takenIn known (map (\(s, ps) -> (s, map simplify ps)) rows)))))
+
+    message t cs = case map (\c -> "'" <> unName c <> "'") cs of
+      [c] -> c <> " is new in the type " <> unName t <> ", and this catch-all takes it in\n  (write a case for "
+        <> c <> " before it, also if that does the same)"
+      several -> intercalate ", " several <> " are new in the type " <> unName t
+        <> ", and this catch-all takes them in\n  (write a case for each before it, also if that does the same)"
+
+-- Which constructors the rows of a match take in without naming them, new or not. A column counts only if some row takes its
+-- values apart, with a constructor of the same type.
+takenIn : Cons -> [(Span, [SPat])] -> [(Span, Name)]
+takenIn known rows = if null firsts then [] else concat
+    [ concatMap (\(s, _) -> map (\c -> (s, c)) left) (take 1 rest)
+    , concatMap (\(c, k) -> takenIn known (narrow (specialise c k))) used
+    , concatMap (\l -> takenIn known (narrow (withLiteral l))) literals
+    , if null used || not (null left) then takenIn known rest else [] ]
+  where
+    firsts = concatMap (\(_, ps) -> take 1 ps) rows
+    used = distinct (concatMap (\p -> case p of
+      SCon c ps -> [(c, length ps)]
+      _ -> []) firsts)
+    literals = distinct (concatMap (\p -> case p of
+      SLit l -> [l]
+      _ -> []) firsts)
+    -- The rows that take whatever is left.
+    rest = narrow (\ps -> case ps of
+      SWild :: more -> Just more
+      _ -> Nothing)
+    left = case used of
+      (c, k) :: _ -> let named = Set.fromList (map (\(c2, _) -> c2) used) in
+        filter (\c2 -> not (Set.member c2 named)) (map (\(c2, _) -> c2) (siblingsOf known c k))
+      [] -> []
+    withLiteral l ps = case ps of
+      SWild :: more -> Just more
+      SLit l2 :: more | l2 == l -> Just more
+      _ -> Nothing
+    narrow f = mapMaybe (\(s, ps) -> map (\new -> (s, new)) (f ps)) rows

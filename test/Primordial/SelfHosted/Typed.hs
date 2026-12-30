@@ -9,7 +9,9 @@ module Primordial.SelfHosted.Typed
   ( classBasis
   , cornerPrograms
   , genTyped
+  , newConstructors
   , spoiled
+  , withOlder
   ) where
 
 import Primordial.Prelude hiding ( Any, bool, list )
@@ -305,6 +307,10 @@ corners =
   -- Which types are covariant
   , ["data U a = U (a -> Int)", "data V a = V (U a)", "g : V (Io {Con} ())", "g = anything", "h : V (Io {Con, Db} ()) -> Int", "h _ = 1", "k = h g"]
   , ["data U a = U ((a -> Int) -> Int) (Opt a, [a])", "g : U (Io {Con} ())", "g = anything", "h : U (Io {Con, Db} ()) -> Int", "h _ = 1", "k = h g"]
+  -- Matches that don't cover everything
+  , ["g x | x == 1 = 1", "g2 b | b = 1", "h x", "  | x == 1 = 1", "  | x == 2 = 2", "k x | True = 1", "l x = case x of", "  Some y | y == 1 -> 1", "  None -> 2", "m x | x = 1", "    | otherwise = 2", "    | x = 3"]
+  , ["data Q = Q1 | Q2 | Q3 Q", "g x y = case (x, y) of", "  (Q1, Q1) -> 1", "  (Q2, Q1) -> 1", "  (Q3 _, Q1) -> 1", "h xs = case xs of", "  [] -> 1", "  None :: _ -> 2", "k Q1 (Q3 Q1) 1 = 1", "l (Q3 (Q3 _)) = 1", "l Q2 = 1", "l (Q3 Q1) = 1"]
+  , ["g : Con -> Tree Con -> Int", "g x (Node Leaf y t) = 1", "g x Leaf = 1", "h (Point { one = 1 }) = 1", "k = \\[x, y] (Some z) -> x + z", "l = [\\1 -> 1, \\x@None -> 2]"]
   ]
   where
     several between = T.intercalate between [ "x" <> show i | i <- [1 .. 30 :: Int] ]
@@ -354,6 +360,8 @@ classCorners =
   , ["class C a where", "  c : Eq b => b -> a -> String", "instance C Int where", "  c b n = if b == b then show n else \"\"", "instance (C a, Show a) => C [a] where", "  c b (x :: _) = c b x <> show x"
       , "g = c 'c' [1]", "h x = c [x] [[1]]", "k : (C a, Show a, Eq b) => a -> b -> String", "k x y = c y [x]"]
   , ["class C a where", "  c, d : a -> String", "one1 x = \"1\"", "instance C Int where", "  c = one1", "  d = show", "instance C a => C [a] where", "  c = one1", "  d = one1", "g = c 1 <> d 1 <> c [1] <> d [1]"]
+  -- Several methods that don't cover everything, whose functions aren't in the order of the source
+  , ["data Q = Q1 | Q2", "instance Show Q where", "  show Q1 = \"\"", "instance Eq Q where", "  Q1 == _ = True", "instance Ord Q where", "  compare Q1 Q2 = EQ", "g = do", "  Some x <- Some None", "  [y] <- Some [x]", "  Some y"]
   -- Names of the prelude that aren't there as they should be
   , ["g = (>>=)", "h = g (Some 1) Some"], ["g x = x <> x", "h = g 1", "k = g \"\"", "l = g [1]"] ]
 
@@ -518,6 +526,51 @@ blocks = T.concat . go (0 :: Int) []
         (Just ('\2', more), c : _)  -> "\n" : T.replicate c " " : go c open more
         (Just ('\3', more), _)      -> go here (drop 1 open) more
         (Just (_, more), _)         -> "\n" : go 0 open more)
+
+-- * Older versions
+
+-- | A program with an older version of it behind it, in which some of its constructors weren't there yet, and perhaps not
+-- all of its definitions.
+withOlder :: Text -> Gen Text
+withOlder src = do
+  ls   <- catMaybes <$> traverse older (T.lines src)
+  gone <- frequency [(1, pure ""), (2, elements ("" : [ n | l <- T.lines src, n : _ <- [T.words l], T.take 1 l /= " ", T.all C.isAlphaNum n, n `notElem` ["data", "type", "class", "instance", "module", "import"] ]))]
+  pure (src <> "\1" <> T.unlines [ if take 1 (T.words l) == [gone] then "was_" <> l else l | l <- ls ])
+  where
+    older l
+      | "data " `T.isPrefixOf` l, not (T.any (== '{') l), c : cs' <- T.splitOn " | " l = do
+          kept <- traverse (\x -> (\k -> [ x | k > 0 ]) <$> choose (0, 2 :: Int)) cs'
+          pure (Just (T.intercalate " | " (c : concat kept)))
+      | Just rest <- T.stripPrefix "| " (T.stripStart l), T.any C.isAsciiUpper (T.take 1 rest) =
+          (\k -> if k > 0 then Just l else Nothing) <$> choose (0, 2 :: Int)
+      | otherwise = pure (Just l)
+
+-- | Programs with their older versions: those with catch-alls to report, and others.
+newConstructors :: ([(Text, Text)], [(Text, Text)])
+newConstructors =
+  ( [ (before <> f, after <> f)
+    | f <- canLogin : map T.unlines
+        [ ["f : S -> Int -> Int", "f Active 1 = 1", "f other _ = 2"], ["f a b = case (a, b) of", "  (Active, Active) -> 1", "  (Gone, _) -> 2", "  _ -> 3"]
+        , ["f m = case m of", "  None -> 0", "  Some Active -> 1", "  Some _ -> 2"], ["f xs = case xs of", "  Active :: _ -> 1", "  _ -> 2"], ["f xs = case xs of", "  [_, Active] -> 1", "  [Gone] -> 3", "  _ -> 2"]
+        , ["f p = case p of", "  (1, Active) -> 1", "  (1, _) -> 2", "  _ -> 3"], ["f p = case p of", "  (1, Active) -> 1", "  (2, Gone) -> 1", "  (_, Gone) -> 2", "  _ -> 3"]
+        , ["f x = g x", "  where", "    g Active = 1", "    g _ = 2"], ["f m = [\\s -> case s of", "    Active | True -> 1", "    x@y -> 2]"], ["class C a where", "  c : a -> S -> Int", "  c _ Gone = 1", "  c _ _ = 2"]
+        , ["class C a where", "  c : a -> Int", "instance C S where", "  c Active = 1", "  c _ = 2", "instance C Int where", "  c _ = 2", "instance C [a] where", "  c _ = case Active of", "    Gone -> 1", "    _ -> 2"]
+        , ["f a b = case (a, b) of", "  (Active, On) -> 1", "  _ -> 2"], ["f a b = case (a, b) of", "  (_, On) -> 1", "  (Trial _, _) -> 1", "  (_, _) -> 2"], ["f s = if True then case s of", "    Active -> 1", "    _ -> 2", "  else 0", "g s = case s of", "  Trial 1 -> 1", "  _ -> 2"]
+        , ["f p = case p of", "  (Active, Off) -> 1", "  (Trial _, Off) -> 1", "  (Gone, Off) -> 1", "  (Paused, Off) -> 1", "  (_, On) -> 2", "  _ -> 3"], ["f p = case p of", "  (1, Active) -> 1", "  _ -> 3"]
+        , ["f r s = (case s of", "  Active -> r", "  _ -> r).one"], ["f s = (case s of", "  Active -> R 1", "  _ -> R 2) { one = 2 }"], ["f s = -(case s of", "  Active -> 1", "  _ -> 2)"] ] ]
+    <> [ (classBasis <> parts "data S = Active | Gone\n", classBasis <> parts "data S = Active | Trial Int | Gone | Paused\n") ]
+  , [ (after <> canLogin, after <> canLogin), (before, after <> canLogin)
+    , (before <> inst "Int", after <> inst "Int" <> instS), (before <> inst "(Opt a)", after <> inst "(Opt a)" <> instS)
+    , (before <> T.unlines ["f p = case p of", "  (1, Active) -> 1", "  (2, _) -> 2"], after <> T.unlines ["f p = case p of", "  (1, Active) -> 1", "  (2, _) -> 2"])
+    , ("data L a = L a", "data L a = L a | M\n" <> inst "Int" <> "instance C (L a) where\n  c (L _) = 1\n  c _ = 2\n"), ("data L a = L a\ndata K a = K a\n" <> inst "(K a)", "data L a = L a | M\ndata K a = K a | N\n" <> inst "(K a)" <> "instance C (L a) where\n  c (L _) = 1\n  c _ = 2\n") ] )
+  where
+    inst t   = "class C a where\n  c : a -> Int\ninstance C " <> t <> " where\n  c _ = 1\n"
+    instS    = "instance C S where\n  c Active = 1\n  c _ = 2\n"
+    before   = "data S = Active | Gone\ndata W = On\ndata Opt a = None | Some a\ndata R = R { one : Int }\n"
+    after    = "data S = Active | Trial Int | Gone | Paused\ndata W = On | Off | Dim\ndata Opt a = None | Some a\ndata R = R { one : Int }\ndata New = A | B\nnew A = 1\nnew _ = 2\nnew2 Active = 1\nnew2 _ = 2\n"
+    parts d  = d <> T.unlines
+      ["f = do", "  x <- case Active of", "    Active -> Some 1", "    _ -> None", "  let y = case Active of", "        Active -> 1", "        _ -> 2", "  case Gone of", "    Gone -> Some x", "    _ -> Some y"]
+    canLogin = "canLogin s = case s of\n  Active -> True\n  _ -> False\n"
 
 -- * Mistakes
 

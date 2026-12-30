@@ -635,7 +635,7 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 ## The compiler in the language itself (`compiler/`)
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
-resolution (5090432) and the scope check (bc40e00). The type checker (f1591b9) is under way. Nothing uses them yet but their tests.
+resolution (5090432), the scope check (bc40e00) and the type checker (f1591b9). What is missing is code generation. Nothing uses them yet but their tests.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -679,7 +679,12 @@ resolution (5090432) and the scope check (bc40e00). The type checker (f1591b9) i
   that carries the environment along; only nesting uses the stack.
 - **`Elaborate.prim`** has the `Evidence` and `elaborate`. Its result is lazy, so a long `do`, which becomes a deep nesting of lambdas, needs no stack until
   something walks it.
-  - `TypecheckSpec` compares types, errors and elaborated modules: of whole programs with the prelude, and of many more with a small prelude of their own (`classes` in `Typed`).
+- **`Exhaustive.prim`** and **`NewConstructors.prim`** go through the program with an explicit list of what is left (`Parts.prim`), because a long `do` is a
+  deep nesting by then. `Exhaustive` only takes elaborated modules.
+- **`Check.prim`** is `checkProgramWith` of v0: from a text to a checked program, or the errors of the first pass that finds any (`Wrong`). They aren't
+  rendered yet, and the types of `main` and `resume` aren't checked; both belong to what comes next.
+  - A small program takes some 0.12 s in Node, almost all of it for the prelude, the chat bot 0.27 s and the compiler itself (240 KB) 2.7 s.
+  - `SelfHosted/TypecheckSpec` compares types, errors and elaborated modules: of whole programs with the prelude, and of many more with a small prelude of their own (`classes` in `Typed`).
     The numbers in the names of dictionary parameters can differ from v0's, so it numbers them again.
   - `test/Primordial/SelfHosted/Typed.hs` makes expressions for given types, and then exchanges a name or a literal for another. What random programs
     hardly ever have in them is in its `corners`: add to those when a deliberate mistake in the port isn't noticed.

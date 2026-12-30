@@ -1,0 +1,48 @@
+-- Going through all definitions and expressions of a program, for checks that look at them one by one.
+module Parts (Part(..), partsOf, push) where
+
+import Syntax
+  ( Decl(..), Clause(..), Rhs(..), Body(..), Guard(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..) )
+
+data Part = PartDecl Decl | PartExpr Expr
+
+-- The outermost definitions and expressions in one.
+partsOf : Part -> [Part]
+partsOf part = case part of
+  PartDecl d -> (case d of
+    DFun _ _ clauses -> concatMap (\(Clause _ _ r) -> inRhs r) clauses
+    DClass _ _ _ _ ds -> map PartDecl ds
+    DInstance _ _ _ _ _ ds -> map PartDecl ds
+    _ -> [])
+  PartExpr e -> (case e of
+    EApp _ f x -> [PartExpr f, PartExpr x]
+    ERecord _ _ fs -> map (\(Field _ _ x) -> PartExpr x) fs
+    EField _ x _ _ -> [PartExpr x]
+    EUpdate _ x fs _ -> PartExpr x :: map (\(Field _ _ v) -> PartExpr v) fs
+    ELam _ _ b -> [PartExpr b]
+    ELet _ ds b -> map PartDecl ds ++ [PartExpr b]
+    EIf _ c t f -> [PartExpr c, PartExpr t, PartExpr f]
+    ECase _ x alts -> PartExpr x :: concatMap (\(CaseAlt _ _ r) -> inRhs r) alts
+    EDo _ stmts -> concatMap inStmt stmts
+    ETuple _ es -> map PartExpr es
+    EList _ es -> map PartExpr es
+    EAnn _ x _ -> [PartExpr x]
+    ENeg _ x -> [PartExpr x]
+    EOp _ _ l r -> [PartExpr l, PartExpr r]
+    EOpSeq _ items -> concatMap (\i -> case i of
+      OpOperand x -> [PartExpr x]
+      _ -> []) items
+    _ -> [])
+  where
+    inRhs (Rhs _ body ds) = (case body of
+      Unguarded e -> [PartExpr e]
+      Guarded gs -> concatMap (\(Guard _ c e) -> [PartExpr c, PartExpr e]) gs) ++ map PartDecl ds
+    inStmt stmt = case stmt of
+      SBind _ _ e -> [PartExpr e]
+      SLet _ ds -> map PartDecl ds
+      SExpr _ e -> [PartExpr e]
+
+-- In front of what is still to be looked at, a list that is always evaluated. With such a list instead of recursion, a long do
+-- block, which has become a deep nesting of functions by now, doesn't need a deep stack.
+push : [a] -> [a] -> [a]
+push xs rest = foldl (\below x -> x :: below) rest (reverse xs)

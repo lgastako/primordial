@@ -1,0 +1,170 @@
+-- Every case analysis has to be exhaustive: case expressions, functions with several equations, patterns of functions, and
+-- guards. As in the Haskell compiler (Primordial.Typecheck.Exhaustive).
+--
+-- This needs the constructors of the data types, but not the types of expressions, so it runs after type checking, on a
+-- program whose patterns are known to fit their values, and which has no do blocks any more (see Elaborate). It is the usual algorithm on a matrix of patterns (Maranget, "Warnings
+-- for pattern matching"): it looks for a value that no row matches, and shows that in the error.
+--
+-- An equation or alternative only covers something if its guards end in a catch-all, which is otherwise or True. There is no
+-- attempt to prove that x < 0 and x >= 0 cover everything.
+module Exhaustive
+  ( ExhaustiveError(..), checkExhaustive, sorted
+  , SPat(..), Cons, consOf, siblingsOf, simplify, specialise ) where
+
+import Builtins (dataTypes)
+import Helpers (distinct)
+import List (sortOn)
+import Map (Map)
+import Parts (Part(..), partsOf, push)
+import Set (Set)
+import Syntax
+  ( Span(..), Name(..), unName, preludeModule, Module(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..), Guard(..), Pat(..)
+  , Expr(..), CaseAlt(..), Literal(..), patSpan )
+import Types (tupleName, isTupleName)
+
+data ExhaustiveError = ExhaustiveError Span String deriving (Eq, Show)
+
+sorted : [ExhaustiveError] -> [ExhaustiveError]
+sorted es = sortOn (\(ExhaustiveError (Span start _) _) -> start) es
+
+-- Constructors
+
+-- For each constructor, all of its type, with the numbers of their arguments.
+type Cons = Map Name [(Name, Int)]
+
+consOf : [Decl] -> Cons
+consOf ds = Map.fromList (concatMap (\d -> case d of
+  DData _ _ _ cons _ -> let all = map (\(ConDecl _ c _ ts) -> (c, length ts)) cons in map (\(c, _) -> (c, all)) all
+  _ -> []) ds)
+
+-- One that isn't known is alone, as those of tuples are.
+siblingsOf : Cons -> Name -> Int -> [(Name, Int)]
+siblingsOf known c k = Map.findWithDefault [(c, k)] c known
+
+-- Patterns in which tuples and lists are constructors.
+data SPat = SWild | SCon Name [SPat] | SLit Literal deriving (Eq, Show)
+
+simplify : Pat -> SPat
+simplify p = case p of
+  PAs _ _ q -> simplify q
+  PLit _ l -> SLit l
+  PCon _ c ps -> SCon c (map simplify ps)
+  PTuple _ ps -> SCon (tupleName (length ps)) (map simplify ps)
+  PList _ ps -> foldr (\q rest -> SCon (Name "::") [simplify q, rest]) (SCon (Name "[]") []) ps
+  PVar _ _ -> SWild
+  PWild _ -> SWild
+  -- Earlier passes have replaced these.
+  PRecord _ _ _ -> SWild
+  POpSeq _ _ -> SWild
+
+-- The algorithm
+
+-- A value for each of the n columns, so that no row matches them, if there is one.
+uncovered : Cons -> Int -> [[SPat]] -> Maybe [SPat]
+uncovered known n rows = if n == 0 then (if null rows then Just [] else Nothing) else case complete of
+    Just all -> firstOf all
+    Nothing -> map (\rest -> missing :: rest) (uncovered known (n - 1) (concatMap (\row -> case row of
+      SWild :: rest -> [rest]
+      _ -> []) rows))
+  where
+    -- The constructors in the first column, with the numbers of their arguments.
+    used = distinct (concatMap (\row -> case row of
+      SCon c ps :: _ -> [(c, length ps)]
+      _ -> []) rows)
+    names = Set.fromList (map (\(c, _) -> c) used)
+    siblings = case used of
+      (c, k) :: _ -> siblingsOf known c k
+      [] -> []
+    -- All constructors of the type of the first column, if all of them are in it.
+    complete = if not (null used) && all (\(c, _) -> Set.member c names) siblings then Just siblings else Nothing
+    firstOf all = case all of
+      [] -> Nothing
+      (c, k) :: rest -> case uncovered known (k + n - 1) (mapMaybe (specialise c k) rows) of
+        Just found -> Just (SCon c (take k found) :: drop k found)
+        Nothing -> firstOf rest
+    -- A value of the first column's type that isn't in it.
+    missing = case filter (\(c, _) -> not (Set.member c names)) siblings of
+      (c, k) :: _ -> SCon c (replicate k SWild)
+      [] -> SWild
+
+-- The rest of a row if its first pattern matches this constructor, with k arguments, which come first.
+specialise : Name -> Int -> [SPat] -> Maybe [SPat]
+specialise c k row = case row of
+  SCon c2 ps :: rest -> if c2 == c then Just (ps ++ rest) else Nothing
+  SWild :: rest -> Just (replicate k SWild ++ rest)
+  _ -> Nothing
+
+-- Shows a pattern, with parentheses if it is an argument and needs them.
+showPat : Bool -> SPat -> String
+showPat isArgument p = case p of
+    SWild -> "_"
+    -- What isn't matched never has a literal in it.
+    SLit _ -> "_"
+    SCon (Name "[]") [] -> "[]"
+    SCon (Name "::") [x, xs] -> parens (showPat True x <> " :: " <> showPat False xs)
+    SCon c ps
+      | isTupleName c -> "(" <> intercalate ", " (map (showPat False) ps) <> ")"
+      | null ps -> unName c
+      | otherwise -> parens (intercalate " " (unName c :: map (showPat True) ps))
+  where
+    parens s = if isArgument then "(" <> s <> ")" else s
+
+-- Finding the matches
+
+-- The matches that don't cover every case, in the order of the source, given the name that otherwise has.
+checkExhaustive : Name -> Module -> [ExhaustiveError]
+checkExhaustive otherwiseName (Module _ _ ds) = sorted (go [] (map PartDecl ds))
+  where
+    known = Map.union (consOf ds) (consOf dataTypes)
+
+    go : [ExhaustiveError] -> [Part] -> [ExhaustiveError]
+    go found [] = reverse found
+    go found (part :: rest) = go (foldl (\es e -> e :: es) found (matches part)) (push (partsOf part) rest)
+
+    matches : Part -> [ExhaustiveError]
+    matches part = case part of
+      PartDecl (DFun s n clauses) ->
+        let live = filter (\(Clause _ _ r) -> isTotal r) clauses in
+        match s ("'" <> unName n <> "'") (case clauses of
+            Clause _ ps _ :: _ -> length ps
+            [] -> 0)
+          (map (\(Clause _ ps _) -> ps) live) (length live /= length clauses)
+      PartExpr (ELam s ps _)
+        | isBind s ps -> map ofBind (match s "a '<-' of a do block" 1 [ps] False)
+        | otherwise -> match s "lambda" (length ps) [ps] False
+      PartExpr (ECase s _ alts) ->
+        let live = filter (\(CaseAlt _ _ r) -> isTotal r) alts in
+        match s "case expression" 1 (map (\(CaseAlt _ p _) -> [p]) live) (length live /= length alts)
+      _ -> []
+
+    -- The function for a <- in a do block has the span of its pattern. One that was written begins before that.
+    isBind s ps = case ps of
+      [p] -> patSpan p == s
+      _ -> False
+    ofBind (ExhaustiveError s message) =
+      ExhaustiveError s (message <> "\n  (give the result a name, and use 'case' to tell its forms apart)")
+
+    -- Whether there is always a result once the patterns match.
+    isTotal (Rhs _ body _) = case body of
+      Unguarded _ -> True
+      Guarded gs -> any (\(Guard _ c _) -> isCatchAll c) gs
+    isCatchAll e = case e of
+      EVar _ n -> n == otherwiseName
+      ECon _ (Name "True") -> True
+      _ -> False
+
+    -- Checks one match: the patterns of the rows that always have a result, and the number of columns.
+    match : Span -> String -> Int -> [[Pat]] -> Bool -> [ExhaustiveError]
+    match s what n rows guardedAway = case uncovered known n (map (map simplify) rows) of
+      Nothing -> []
+      -- The name of a method in an instance can have the prelude's name in it.
+      Just ps -> [ExhaustiveError s ("non-exhaustive patterns in " <> without (unpack (preludeModule <> ".")) what
+        <> (if n == 0 then "" else ": not matched: " <> intercalate " " (map (showPat (n > 1)) ps))
+        <> (if guardedAway then "\n  (an equation with guards only counts if its last guard is 'otherwise')" else ""))]
+
+-- A text without the places where this is in it.
+without : [Char] -> String -> String
+without part text = pack (go [] (unpack text))
+  where
+    go found [] = reverse found
+    go found rest@(c :: more) = if isPrefixOf part rest then go found (drop (length part) rest) else go (c :: found) more

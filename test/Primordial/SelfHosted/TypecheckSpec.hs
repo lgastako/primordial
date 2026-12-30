@@ -8,6 +8,7 @@ module Primordial.SelfHosted.TypecheckSpec
   ( prop_selfHostedInference
   , prop_selfHostedMistakes
   , spec_selfHostedTypecheck
+  , spec_selfHostedTypecheckClasses
   , spec_selfHostedTypecheckLong
   , spec_selfHostedTypecheckOurs
   , spec_selfHostedTypecheckSpecs
@@ -41,6 +42,7 @@ import qualified Data.Text as T
 import Primordial.Compile          ( Access( Exported )
                                    , Provided(..)
                                    , Resolved(..)
+                                   , parseOld
                                    , resolveProgram
                                    )
 import Primordial.SelfHosted.Run   ( applied
@@ -56,15 +58,19 @@ import Primordial.SelfHosted.Shown ( Shown(..)
 import Primordial.SelfHosted.Typed ( classBasis
                                    , cornerPrograms
                                    , genTyped
+                                   , newConstructors
                                    , spoiled
+                                   , withOlder
                                    )
 import Primordial.Syntax           ( fixProgram
                                    , parseFlat
                                    )
 import Primordial.Syntax.AST       ( Decl( DData, DFun )
                                    , Module(..)
-                                   , Name
+                                   , Name( Global )
+                                   , Span
                                    , compilerModules
+                                   , preludeModule
                                    )
 import Primordial.Syntax.Resolve   ( InScope( inFixities )
                                    , builtinExports
@@ -73,14 +79,17 @@ import Primordial.Syntax.Resolve   ( InScope( inFixities )
                                    , scopeOf
                                    )
 import Primordial.Syntax.Scope     ( checkModule )
-import Primordial.Typecheck        ( Scheme
+import Primordial.Typecheck        ( ExhaustiveError( ExhaustiveError )
+                                   , Old
                                    , TypeError( TypeError )
+                                   , checkExhaustive
+                                   , checkNewConstructors
                                    , typeCheckModule
                                    )
 import Primordial.Typecheck.Elaborate ( moduleOf )
 
 typeChecker :: [Text]
-typeChecker = frontEnd <> ["Helpers", "Types", "Kinds", "Elaborate", "Deriving", "Unify", "Infer", "Classes", "Typecheck"]
+typeChecker = frontEnd <> ["Helpers", "Types", "Kinds", "Elaborate", "Deriving", "Unify", "Infer", "Classes", "Typecheck", "Parts", "Exhaustive", "NewConstructors", "Check"]
 
 -- * Programs with all that they use
 
@@ -90,19 +99,26 @@ whole :: [Text] -> IO (Either Text [Text])
 whole programs = do
   base  <- preparedBase
   flip inParts programs $ applied typeChecker
-    [ "import Load", "import Map (Map)", "import Syntax (Name(..), Module(..), Decl(..), compilerModules, noSpan)", "import Typecheck", "import Types (Scheme)", "import Unify (TypeError(..))"
+    [ "import Check (Checked(..), Wrong(..))", "import Exhaustive (ExhaustiveError(..))", "import Load", "import Map (Map)", "import NewConstructors", "import Parser"
+    , "import Syntax (Name(..), Module(..), Decl(..), compilerModules)", "import Unify (TypeError(..))"
     , "base = " <> base
     , "outcome : String -> String"
-    , "outcome s = case base >>= (\\b -> Load.load b s) of"
-    , "  Err _ -> \"no parse\""
-    , "  Ok p -> if null p.errors"
-    , "    then checked (take 6 (unpack s) == unpack \"-- all\") (Module Nothing [] (concatMap (\\q -> decls q.contents) p.provided ++ concatMap decls p.modules))"
-    , "    else \"not in scope\""
+    , "outcome text = case (base, splitOn '\\u{1}' (unpack text)) of"
+    , "  (Ok b, [s]) -> outcomeOf (pack s) (Check.check b Nothing (pack s))"
+    , "  (Ok b, s :: old :: _) -> outcomeOf (pack s) (Check.check b (mapOld (Parser.parseModules (pack old))) (pack s))"
+    , "  _ -> \"no base\""
+    , "mapOld r = case r of"
+    , "  Ok ms -> Just (NewConstructors.oldVersion ms)"
+    , "  Err _ -> Nothing"
+    , "outcomeOf s r = let everything = take 6 (unpack s) == unpack \"-- all\" in case r of"
+    , "  Ok c -> \"right \" <> show (if everything then c.types else Map.filterWithKey (\\n _ -> isOwn n) c.types) <> show (filter (\\d -> everything || isOwnDecl d) (decls c.elaborated))"
+    , "  Err (NotLoaded _) -> \"no parse\""
+    , "  Err (NotInScope _) -> \"not in scope\""
+    , "  Err (NotTyped m es) -> \"wrong \" <> ours m <> show (map (\\(TypeError at message) -> (at, message)) es)"
+    , "  Err (NotExhaustive m es) -> \"partial \" <> ours m <> show (map (\\(ExhaustiveError at message) -> (at, message)) es)"
+    , "  Err (NotNamed es) -> \"unnamed \" <> show (map (\\(ExhaustiveError at message) -> (at, message)) es)"
+    , "ours m = if m == Nothing then \"\" else show m"
     , "decls (Module _ _ ds) = ds"
-    , "checked : Bool -> Module -> String"
-    , "checked everything m = case Typecheck.typeCheckModule m of"
-    , "  Ok (types, m2) -> \"right \" <> show (if everything then types else Map.filterWithKey (\\n _ -> isOwn n) types) <> show (filter (\\d -> everything || isOwnDecl d) (decls m2))"
-    , "  Err es -> \"wrong \" <> show (map (\\(TypeError s message) -> (s, message)) es)"
     , "isOwnDecl d = case d of"
     , "  DFun _ n _ -> isOwn n"
     , "  DData _ n _ _ _ -> isOwn n"
@@ -129,25 +145,36 @@ inParts run sources = do
 builtinOnly :: [Text] -> IO (Either Text [Text])
 builtinOnly = inParts $ applied typeChecker
   [ "import Fixity", "import Parser", "import Resolve", "import Scope", "import Typecheck", "import Unify (TypeError(..))"
-  , "import Map (Map)", "import Syntax (Name, Module)", "import Types (Scheme)"
+  , "import Map (Map)", "import Syntax (Name(..), Module)", "import Types (Scheme)"
+  , "import Exhaustive (ExhaustiveError(..), checkExhaustive)", "import NewConstructors"
   , "outcome : String -> String"
-  , "outcome s = case Parser.parseModules s of"
+  , "outcome text = case splitOn '\\u{1}' (unpack text) of"
+  , "  [s] -> outcomeOf (pack s) \"\""
+  , "  s :: old :: _ -> outcomeOf (pack s) (pack old)"
+  , "  [] -> \"\""
+  , "outcomeOf s old = case Parser.parseModules s of"
   , "  Ok [m] -> case Fixity.resolveFixities scope.fixities m of"
   , "    Ok fixed -> case Resolve.resolveNames scope fixed of"
-  , "      (errors, m2) -> if null (errors ++ Scope.checkModule (Scope.scopeOf scope) m2) then checked (take 8 (unpack s) == unpack \"-- types\") (Typecheck.typeCheckModule m2) else \"not in scope\""
+  , "      (errors, m2) -> if null (errors ++ Scope.checkModule (Scope.scopeOf scope) m2) then checked (take 8 (unpack s) == unpack \"-- types\") old m2 else \"not in scope\""
   , "    Err _ -> \"no parse\""
   , "  _ -> \"no parse\""
   , "scope : Resolve.InScope"
   , "scope = Resolve.openly Resolve.builtinExports"
-  , "checked : Bool -> Result [TypeError] (Map Name Scheme, Module) -> String"
-  , "checked onlyTypes r = case r of"
-  , "  Ok (types, m) -> \"right \" <> (if onlyTypes then show types else show (types, m))"
-  , "  Err es -> \"wrong \" <> show (map (\\(TypeError s message) -> (s, message)) es)" ]
+  , "checked : Bool -> String -> Module -> String"
+  , "checked onlyTypes old m = case Typecheck.typeCheckModule m of"
+  , "  Err es -> \"wrong \" <> show (map (\\(TypeError s message) -> (s, message)) es)"
+  , "  Ok (types, m2) -> case (map plain (checkExhaustive (Global \"Prelude\" \"otherwise\") m2), map plain (since old m)) of"
+  , "    (missing, new) -> (if not (null missing) then \"partial \" else if not (null new) then \"unnamed \" else \"right \")"
+  , "      <> (if onlyTypes then show types else show (types, m2)) <> show missing <> show new"
+  , "plain (ExhaustiveError s message) = (s, message)"
+  , "since old m = case Parser.parseModules old of"
+  , "  Ok ms -> NewConstructors.checkNewConstructors (NewConstructors.oldVersion ms) m"
+  , "  Err _ -> []" ]
   "outcome"
 
 resolvedAlone :: Text -> Either Text Module
-resolvedAlone src = do
-  flat  <- first (const "no parse") (parseFlat "t" src)
+resolvedAlone source = do
+  flat  <- first (const "no parse") (parseFlat "t" (fst (versions source)))
   fixed <- first (const "no parse") (fixProgram (inFixities scope) flat)
   case resolveNames scope fixed of
     (errs, m) | null errs, null (checkModule (scopeOf scope) m) -> Right m
@@ -156,25 +183,49 @@ resolvedAlone src = do
     scope = openly builtinExports
 
 expectedAlone :: Text -> Text
-expectedAlone src = either identity (if "-- types" `T.isPrefixOf` src then checked . map fst else checked) (typeCheckModule <$> resolvedAlone src)
+expectedAlone source = either identity outcome (resolvedAlone source)
+  where
+    outcome m = case typeCheckModule m of
+      Left es           -> wrong es
+      Right (types, m') ->
+        let missing = partial (checkExhaustive (Global preludeModule "otherwise") m')
+            new     = partial (foldMap (`checkNewConstructors` m) (snd (versions source)))
+        in (if not (null missing) then "partial " else if not (null new) then "unnamed " else "right ")
+             <> renumbered (if "-- types" `T.isPrefixOf` source then shown types else shown (types, m')) <> shown missing <> shown new
+
+-- | A source can have an older version of itself after it.
+versions :: Text -> (Text, Maybe Old)
+versions source = case T.splitOn "\1" source of
+  s : old : _ -> (s, rightToMaybe (parseOld "old" old))
+  _           -> (source, Nothing)
+
+wrong :: [TypeError] -> Text
+wrong es = "wrong " <> shown [ (s, message) | TypeError s message <- es ]
+
+partial :: [ExhaustiveError] -> [(Span, Text)]
+partial es = [ (s, message) | ExhaustiveError s message <- es ]
 
 prop_selfHostedInference :: Property
 prop_selfHostedInference = withMaxSuccess 1 . forAll (vectorOf 300 genProgram) $ \programs ->
   agreeing (builtinOnly programs) programs (map expectedAlone programs)
   where
-    genProgram = elements [False, True] >>= genTyped >>= \p -> join (elements [pure p, mistaken 0 p, mistaken 30 p])
+    genProgram = elements [False, True] >>= genTyped >>= \p -> join (elements [pure p, withOlder p, mistaken 0 p, mistaken 30 p])
     -- Most mistakes should be ones that get as far as the type checker.
     mistaken start p = vectorOf 5 (spoiled start p) <&> \ps -> headDef p (filter (isRight . resolvedAlone) ps)
 
 -- | Our own programs with a name or literal exchanged for another one of the same program.
 prop_selfHostedMistakes :: Property
 prop_selfHostedMistakes = withMaxSuccess 1 . ioProperty $ ourRoots <&> \programs ->
-  forAll (vectorOf 32 (elements (map code programs) >>= spoiled 0)) $ \spoilt ->
-    let wrong = [ (p, w) | p <- spoilt, let w = expectedWhole p, T.take 5 w `elem` ["right", "wrong"] ]
-    in agreeing (whole (map fst wrong)) (map fst wrong) (map snd wrong)
+  forAll (vectorOf 32 (elements (map code programs) >>= \p -> join (elements [spoiled 0 p, spoiled 0 p, withOlder p]))) $ \spoilt ->
+    let programs' = [ (p, w) | p <- spoilt, let w = expectedWhole p, isChecked w ]
+    in agreeing (whole (map fst programs')) (map fst programs') (map snd programs')
   where
     -- An exchange in a comment is none.
     code = T.unlines . filter (not . T.isPrefixOf "--" . T.stripStart) . T.lines
+
+-- | Whether a program got as far as the type checker.
+isChecked :: Text -> Bool
+isChecked w = T.takeWhile (/= ' ') w `elem` ["right", "wrong", "partial", "unnamed"]
 
 -- | Whether all results are what they should be, with the kinds of results and errors.
 agreeing :: IO (Either Text [Text]) -> [Text] -> [Text] -> Property
@@ -185,34 +236,27 @@ agreeing run programs wanted = ioProperty $ run <&> \case
     [ counterexample (cs (s <> "\n" <> difference f w)) (f == w) | (s, f, w) <- L.zip3 programs fs wanted ]
   where
     -- The first words of each, without the names.
-    messages w = ordNub [ T.unpack (T.unwords (take 7 (filter (T.all (/= '\'')) (T.words (T.takeWhile (`notElem` ("\"\\" :: [Char])) m))))) | m <- drop 1 (T.splitOn "), \"" w), "wrong" `T.isPrefixOf` w ]
-
-checked :: Shown a => Either [TypeError] a -> Text
-checked = \r -> case r of
-  Right types -> "right " <> renumbered (shown types)
-  Left es     -> "wrong " <> shown [ (s, message) | TypeError s message <- es ]
+    messages w = ordNub [ T.unpack (T.unwords (take 7 (filter (T.all (/= '\'')) (T.words (T.takeWhile (`notElem` ("\"\\" :: [Char])) m))))) | m <- drop 1 (T.splitOn "), \"" w), not ("right" `T.isPrefixOf` w) ]
 
 expectedWhole :: Text -> Text
-expectedWhole src = case resolveProgram Exported "t" src of
+expectedWhole source = case resolveProgram Exported "t" src of
   Left _ -> "no parse"
   Right r
     | not (null (resolvedErrors r)) -> "not in scope"
-    | otherwise -> checked . map own . typeCheckModule . Module Nothing [] $
-        foldMap providedDecls (resolvedProvided r) <> foldMap moduleDecls (resolvedModules r)
+    | otherwise -> outcome . Module Nothing [] $ foldMap providedDecls (resolvedProvided r) <> foldMap moduleDecls (resolvedModules r)
   where
-    own (types, m) = Joined (Map.filterWithKey (\n _ -> isOwn n) types) (filter ownDecl (moduleDecls m))
+    (src, old) = versions source
+    outcome m = case typeCheckModule m of
+      Left es -> wrong es
+      Right (types, m')
+        | es@(_ : _) <- partial (checkExhaustive (Global preludeModule "otherwise") m') -> "partial " <> shown es
+        | es@(_ : _) <- partial (foldMap (`checkNewConstructors` m) old)                -> "unnamed " <> shown es
+        | otherwise -> "right " <> renumbered (shown (Map.filterWithKey (\n _ -> isOwn n) types) <> shown (filter ownDecl (moduleDecls m')))
     isOwn n = "-- all" `T.isPrefixOf` src || moduleOf n `notElem` compilerModules
     ownDecl = \case
       DFun _ n _      -> isOwn n
       DData _ n _ _ _ -> isOwn n
       _               -> "-- all" `T.isPrefixOf` src
-
--- | The types and declarations of a program.
-data Joined = Joined (Map Name Scheme) [Decl]
-
-instance Shown Joined where
-  shown (Joined types ds) = shown types <> shown ds
-  shownArg                = shown
 
 -- These are separate, so that they can run at the same time.
 
@@ -226,20 +270,52 @@ spec_selfHostedTypecheckOurs = describe "the type checker in the language itself
 
 spec_selfHostedTypecheck :: Spec
 spec_selfHostedTypecheck = describe "the type checker in the language itself" $ do
+  it "finds the same catch-alls that take in what is new" $ do
+    let programs = judged expectedAlone . map (\(old, new) -> new <> "\1" <> old)
+        (some', none') = bimap programs programs newConstructors
+    agree builtinOnly (some' <> none')
+    [ p | p@(_, w) <- some', not ("unnamed" `T.isPrefixOf` w) ] `shouldBe` []
+    [ p | p@(_, w) <- none', "unnamed" `T.isPrefixOf` w || not (isChecked w) ] `shouldBe` []
+
   it "makes the same of modules without a prelude" $ do
     programs <- judged expectedAlone . (cornerPrograms <>) . filter (\s -> isRight (resolvedAlone s) && not (any (`T.isInfixOf` s) ["do\n"])) . concat <$>
       traverse examplesIn ["test/Primordial/TypecheckSpec.hs", "test/Primordial/RecordsSpec.hs", "test/Primordial/ClassesSpec.hs"]
     length programs `shouldSatisfy` (> 150)
-    [ (e, T.unlines (reverse (take 8 (reverse (T.lines s))))) | (s, e) <- programs, T.take 5 e `notElem` ["right", "wrong"] ] `shouldBe` []
+    [ (e, T.unlines (reverse (take 8 (reverse (T.lines s))))) | (s, e) <- programs, not (isChecked e) ] `shouldBe` []
     agree builtinOnly programs
 
 spec_selfHostedTypecheckSpecs :: Spec
 spec_selfHostedTypecheckSpecs = describe "the type checker in the language itself" $
-  it "makes the same of programs with classes, and of wrong ones" $ do
-    programs <- filter ((`elem` ["right", "wrong"]) . T.take 5 . snd) . judged expectedWhole . (["data T = T\nf = T <> T\ng = T == T\nh = show f"] <>) . concat <$> traverse examplesIn
-      [ "test/Primordial/" <> f <> "Spec.hs" | f <- ["Classes", "Typecheck", "Records", "Eff", "Typecheck/Exhaustive"] ]
+  it "makes the same of programs with records, wrong types and missing cases" $ do
+    programs <- filter (isChecked . snd) . judged expectedWhole . concat <$> traverse examplesIn
+      [ "test/Primordial/" <> f <> "Spec.hs" | f <- ["Typecheck", "Records", "Eff", "Typecheck/Exhaustive"] ]
     length programs `shouldSatisfy` (> 100)
     agree whole programs
+
+spec_selfHostedTypecheckClasses :: Spec
+spec_selfHostedTypecheckClasses = describe "the type checker in the language itself" $ do
+  it "says if something is wrong with what comes with the compiler, whatever is wrong with the program" $ do
+    found <- applied typeChecker
+      [ "import Check (Wrong(..))", "import Load"
+      , "outcome : String -> String"
+      , "outcome library = case Load.prepare \"module Prelude (yes) where\\nyes = 1\" [(\"List\", library)] of"
+      , "  Err e -> show e"
+      , "  Ok b -> case Check.check b Nothing \"import List\\nmain = 'c' + 1\" of"
+      , "    Ok _ -> \"right\""
+      , "    Err (NotTyped m es) -> \"wrong \" <> show (m, length es)"
+      , "    Err (NotExhaustive m es) -> \"partial \" <> show (m, length es)"
+      , "    Err e -> show e" ]
+      "outcome"
+      [ "module List (one) where\none = 1 + " <> x | x <- ["1", "'c'", "(\\1 -> 2) 1"] ]
+    found `shouldBe` Right [ "wrong (Nothing, 1)", "wrong (Just \"List\", 1)", "partial (Just \"List\", 1)" ]
+  it "makes the same of programs with classes, and of wrong ones" $ do
+    programs <- filter (isChecked . snd) . judged expectedWhole . (["data T = T\nf = T <> T\ng = T == T\nh = show f", "data T = A | B\ninstance Show T where\n  show A = \"\"", derived <> "\1" <> derived, derived <> "\1data T = A | B", derived <> "\1data T = A | B\nf A = 1", "data T = A | B | C" <> shows' <> "\1data T = A | B" <> shows'] <>) . concat <$> traverse examplesIn
+      ["test/Primordial/ClassesSpec.hs"]
+    length programs `shouldSatisfy` (> 50)
+    agree whole programs
+  where
+    shows'  = "\ninstance Show T where\n  show A = \"a\"\n  show _ = \"b\"\n"
+    derived = "data T = A | B | C deriving (Eq, Ord, Show)\nf A = 1\nf _ = 2"
 
 spec_selfHostedTypecheckLong :: Spec
 spec_selfHostedTypecheckLong = describe "the type checker in the language itself" $

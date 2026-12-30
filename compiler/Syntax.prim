@@ -189,7 +189,7 @@ data OpItem a = OpOperand a | OpOperator Span Name | OpNegate Span deriving (Eq,
 
 -- The number 9223372036854775808 is the smallest Int here (see Lexer). Checking the scope
 -- rejects it where it isn't negated.
-data Literal = LInt Int | LChar Char | LString String deriving (Eq, Show)
+data Literal = LInt Int | LChar Char | LString String deriving (Eq, Ord, Show)
 
 paramName : TypeParam -> Name
 paramName p = case p of

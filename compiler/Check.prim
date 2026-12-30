@@ -1,0 +1,67 @@
+-- From the text of a program to a checked one, or what is wrong with it: all that Primordial.Compile does in the Haskell
+-- compiler before it generates code.
+module Check (Checked(..), Wrong(..), check) where
+
+import Errors (ScopeError)
+import Exhaustive (ExhaustiveError, checkExhaustive)
+import Load
+import Map (Map)
+import NewConstructors (Old, checkNewConstructors)
+import Syntax (Name(..), Module(..), nameOfModule, preludeModule, mainModule)
+import Typecheck (typeCheckModule)
+import Types (Scheme)
+import Unify (TypeError)
+
+-- The program together with what it uses of what comes with the compiler.
+data Checked = Checked
+  { -- What code is generated from (see Elaborate)
+    elaborated : Module
+    -- As it was before the types were checked, with resolved names
+  , source : Module
+    -- The first module, whose main counts
+  , program : String
+  , types : Map Name Scheme
+  }
+
+-- What the first pass with an error found. The names are those of modules that come with the compiler, if it is in one of them.
+data Wrong
+  = NotLoaded Load.Problem
+  | NotInScope [ScopeError]
+  | NotTyped (Maybe String) [TypeError]
+  | NotExhaustive (Maybe String) [ExhaustiveError]
+  -- Catch-alls that take in what is new since the old version
+  | NotNamed [ExhaustiveError]
+  deriving (Eq, Show)
+
+-- Given what comes with the compiler, and the version that the program was made from, if there is one.
+check : Load.Base -> Maybe Old -> String -> Result Wrong Checked
+check base old text = do
+  p <- mapErr NotLoaded (Load.load base text)
+  if null p.errors then pure () else Err (NotInScope p.errors)
+  let whole = Module Nothing [] (concatMap (\q -> declsOf q.contents) p.provided ++ concatMap declsOf p.modules)
+  c <- case checkTypes Nothing whole of
+    -- What comes with the compiler doesn't depend on the program, so if there are errors in that, they come first.
+    Err e -> providedAlone [] p.provided >>= \_ -> Err e
+    Ok (types, m) -> Ok (Checked m whole (case p.modules of
+      m2 :: _ -> nameOfModule m2
+      [] -> mainModule) types)
+  case old of
+    Nothing -> pure c
+    Just o -> case checkNewConstructors o whole of
+      [] -> pure c
+      es -> Err (NotNamed es)
+
+declsOf (Module _ _ ds) = ds
+
+-- Each module that comes with the compiler, with those before it, which are the ones that it can use.
+providedAlone before ps = case ps of
+  [] -> Ok ()
+  p :: rest -> let ds = before ++ declsOf p.contents in
+    checkTypes (Just (nameOfModule p.contents)) (Module Nothing [] ds) >>= \_ -> providedAlone ds rest
+
+checkTypes : Maybe String -> Module -> Result Wrong (Map Name Scheme, Module)
+checkTypes name m = case typeCheckModule m of
+  Err es -> Err (NotTyped name es)
+  Ok (types, m2) -> case checkExhaustive (Global preludeModule "otherwise") m2 of
+    [] -> Ok (types, m2)
+    es -> Err (NotExhaustive name es)
