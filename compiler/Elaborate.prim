@@ -1,12 +1,24 @@
--- What the type checker finds out, for the passes after it, as in the Haskell compiler (Primordial.Typecheck.Elaborate).
+-- What the type checker finds out, and writing it into the program, so that no later pass has to know about types, as in the
+-- Haskell compiler (Primordial.Typecheck.Elaborate).
+--
+-- Which record m.text and m { text = x } mean depends on the type of m. They become a case with the record's constructor.
+--
+-- A do block becomes applications of >>=, for the monad that it turned out to be in.
+--
+-- An instance of a class becomes a value, its dictionary: a constructor with the dictionaries of the superclasses and the
+-- methods. A function whose type has constraints gets a parameter for each of them, and whoever uses it passes the
+-- dictionaries. A method takes its implementation out of a dictionary, but where the instance is known, its function is
+-- called directly.
 module Elaborate
   ( Dict(..), Use(..), At, Record(..), DictType(..), InstanceDict(..), Evidence, noEvidence
   , addRecord, addUse, addParameters, addGroup, addFound, addDictType, addInstance, addFunction, parametersAt
-  , bindName, superName
+  , bindName, superName, elaborate
   ) where
 
 import Map (Map)
-import Syntax (Span, Name(..), unName, moduleOf, preludeModule, Decl)
+import Syntax
+  ( Span, noSpan, Name(..), unName, isConName, moduleOf, preludeModule, Module(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
+  , Guard(..), Type(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), patSpan )
 
 -- Where something is: the module of the definition, because positions in different modules can be the same,
 -- and the span.
@@ -101,3 +113,128 @@ bindName = Global preludeModule ">>="
 -- The function that takes the dictionary of a superclass out of that of a class.
 superName : Name -> Name -> Name
 superName c s = Global (moduleOf c) (moduleOf s <> "." <> unName s <> " of " <> unName c)
+
+-- The constructor of a class's dictionaries. No program can write such a name.
+dictName : Name -> Name
+dictName c = Global (moduleOf c) ("dictionary of " <> unName c)
+
+-- The result is only computed as far as it is needed.
+elaborate : Evidence -> Module -> Module
+elaborate ev (Module header is ds) = Module header is (concat
+    [ map top (filter (\d -> not (isClassDecl d)) (ds ++ ev.functions))
+    , concatMap classDecls ev.dictTypes
+    , map instanceDecl ev.instances ])
+  where
+    isClassDecl d = case d of
+      DClass _ _ _ _ _ -> True
+      DInstance _ _ _ _ _ _ -> True
+      _ -> False
+
+    top d = case d of
+      DFun _ n _ -> decl (moduleOf n) d
+      _ -> d
+
+    decl : String -> Decl -> Decl
+    decl m d = case d of
+      DFun s n clauses -> DFun s n (map (clause m (parametersAt (m, s) ev)) clauses)
+      _ -> d
+    clause m params (Clause s ps r) = Clause s (map (PVar s) params ++ ps) (rhs m r)
+
+    rhs : String -> Rhs -> Rhs
+    rhs m (Rhs s body ds2) = Rhs s (case body of
+      Unguarded e -> Unguarded (expr m e)
+      Guarded gs -> Guarded (map (\(Guard s2 c e) -> Guard s2 (expr m c) (expr m e)) gs)) (map (decl m) ds2)
+
+    expr : String -> Expr -> Expr
+    expr m whole = case whole of
+      EVar s n -> used m s n
+      EApp s f x -> EApp s (expr m f) (expr m x)
+      EField s x f cons -> case Map.lookup (m, s) ev.records of
+        Just (Record c fs) -> match s (expr m x) c (map (\g -> if g == f then PVar s (old f) else PWild s) fs) (EVar s (old f))
+        Nothing -> EField s (expr m x) f cons
+      EUpdate s x new cons -> let changed = map (\(Field s2 f v) -> Field s2 f (expr m v)) new in case Map.lookup (m, s) ev.records of
+        Just (Record c fs) -> let given = Map.fromList (map (\(Field _ f v) -> (f, v)) changed) in
+          match s (expr m x) c (map (\f -> if Map.member f given then PWild s else PVar s (old f)) fs)
+            (apply s (ECon s c) (map (\f -> Map.findWithDefault (EVar s (old f)) f given) fs))
+        Nothing -> EUpdate s (expr m x) changed cons
+      ELam s ps b -> ELam s ps (expr m b)
+      ELet s ds2 b -> ELet s (map (decl m) ds2) (expr m b)
+      EIf s c t e -> EIf s (expr m c) (expr m t) (expr m e)
+      ECase s x alts -> ECase s (expr m x) (map (\(CaseAlt s2 p r) -> CaseAlt s2 p (rhs m r)) alts)
+      EDo s stmts -> sequenced m s stmts
+      ETuple s es -> ETuple s (map (expr m) es)
+      EList s es -> EList s (map (expr m) es)
+      EAnn s x t ->
+        let
+          params = parametersAt (m, s) ev
+          x2 = if null params then expr m x else ELam s (map (PVar s) params) (expr m x)
+        in apply s (EAnn s x2 t) (map (dict s) (dictsAt m s))
+      ENeg s x -> ENeg s (expr m x)
+      EOp s n l r -> if not (isConName n) && Map.member (m, s) ev.uses then apply s (used m s n) [expr m l, expr m r]
+        else EOp s n (expr m l) (expr m r)
+      _ -> whole
+
+    -- A do block without the sugar. e; rest is e >>= \_ -> rest, p <- e; rest is e >>= \p -> rest, and let ds; rest is
+    -- let ds in rest. The function for a <- has the span of its pattern, by which the exhaustiveness check knows it.
+    sequenced : String -> Span -> [Stmt] -> Expr
+    sequenced m at stmts = case stmts of
+      [SExpr _ e] -> expr m e
+      SExpr s e :: rest -> apply s (used m at bindName) [expr m e, ELam s [PWild s] (sequenced m at rest)]
+      SBind s p e :: rest -> apply s (used m at bindName) [expr m e, ELam (patSpan p) [p] (sequenced m at rest)]
+      SLet s ds2 :: rest -> ELet s (map (decl m) ds2) (sequenced m at rest)
+      -- The parser makes no block without a result.
+      [] -> EDo at []
+
+    dictsAt : String -> Span -> [Dict]
+    dictsAt m s = case Map.lookup (m, s) ev.uses of
+      Nothing -> []
+      Just (UseDicts all) -> all
+      Just (UseGroup i) -> map DictParam (Map.findWithDefault [] i ev.groups)
+
+    -- A name with its dictionaries.
+    used : String -> Span -> Name -> Expr
+    used m s n = case dictsAt m s of
+      [] -> EVar s n
+      d :: more -> case methodOf n (follow d) of
+        Just (f, args) -> apply s (EVar s f) (map (dict s) (args ++ more))
+        Nothing -> apply s (EVar s n) (map (dict s) (d :: more))
+    -- The function for a method, and the dictionaries for the context of the instance, if it is known which one that is.
+    methodOf n d = case d of
+      DictInst i args -> map (\f -> (f, args)) (Map.lookup (i, n) ev.methods)
+      _ -> Nothing
+
+    follow : Dict -> Dict
+    follow d = case d of
+      DictRef i -> (case Map.lookup i ev.found of
+        Just d2 -> follow d2
+        Nothing -> d)
+      _ -> d
+
+    dict : Span -> Dict -> Expr
+    dict s d = case follow d of
+      -- Can't happen: inference ends with an error if something has no instance. There is no variable of this name.
+      DictRef _ -> EVar s (Name "a constraint without an instance")
+      DictParam n -> EVar s n
+      DictInst n args -> apply s (EVar s n) (map (dict s) args)
+      DictSuper n d2 -> EApp s (EVar s n) (dict s d2)
+
+    match s x c ps e = ECase s x [CaseAlt s (PCon s c ps) (Rhs s (Unguarded e) [])]
+
+    -- No program can write this name, so it hides none of the variables in the new values.
+    old f = Name ("." <> unName f)
+
+    classDecls (DictType c supers ms) =
+      let
+        parts = map (superName c) supers ++ ms
+        x = Name "x"
+        part n = function n [PCon noSpan (dictName c) (map (\n2 -> if n2 == n then PVar noSpan x else PWild noSpan) parts)] (EVar noSpan x)
+      in DData noSpan (dictName c) [] [ConDecl noSpan (dictName c) [] (map (\_ -> TTuple noSpan []) parts)] [] :: map part parts
+
+    instanceDecl (InstanceDict n params c supers fs) = function n (map (PVar noSpan) params)
+      (apply noSpan (ECon noSpan (dictName c))
+        (map (dict noSpan) supers ++ map (\f -> apply noSpan (EVar noSpan f) (map (EVar noSpan) params)) fs))
+
+    function n ps e = DFun noSpan n [Clause noSpan ps (Rhs noSpan (Unguarded e) [])]
+
+apply : Span -> Expr -> [Expr] -> Expr
+apply s f xs = foldl (EApp s) f xs

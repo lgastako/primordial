@@ -103,12 +103,12 @@ instance Shown a => Shown (Set a) where
   shownArg s = "(" <> shown s <> ")"
 
 instance Shown Pos where
-  shown (Pos l k)  = "Place " <> show l <> " " <> show k
+  shown (Pos l k)  = "Place " <> shownArg l <> " " <> shownArg k
   shownArg p       = "(" <> shown p <> ")"
 
 instance Shown Int where
-  shown    = show
-  shownArg = shown
+  shown      = show
+  shownArg n = if n < 0 then "(" <> shown n <> ")" else shown n
 
 -- | The smallest 'Int' stands for the number that is only allowed after a minus sign.
 instance Shown Integer where

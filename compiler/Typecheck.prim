@@ -1,9 +1,10 @@
 -- The types of all definitions of a program, or what is wrong with them, as in the Haskell compiler
 -- (Primordial.Typecheck). The names have to be resolved and the scope checked.
-module Typecheck (typeCheck) where
+module Typecheck (typeCheck, typeCheckModule) where
 
 import Classes (withClasses, withInstances, checkDefaults, checkInstance)
 import Deriving (tidySpan)
+import Elaborate (elaborate)
 import Helpers (each, each_, distinct)
 import Infer (builtinEnv, extendDecls, inferBlock, extendValues, recording, settle)
 import List (sortOn)
@@ -14,8 +15,12 @@ import Unify (TypeError(..), Env(..), ClassInfo(..), Infer, runInfer, asks, loca
 
 -- The errors are in the order of the source.
 typeCheck : Module -> Result [TypeError] (Map Name Scheme)
-typeCheck m = case runInfer (inferModule m) of
-  (Ok types, [], _) -> Ok types
+typeCheck m = mapOk (\(types, _) -> types) (typeCheckModule m)
+
+-- Also gives the module with what depends on types made explicit, which the passes after this need (see Elaborate).
+typeCheckModule : Module -> Result [TypeError] (Map Name Scheme, Module)
+typeCheckModule m = case runInfer (inferModule m) of
+  (Ok types, [], found) -> Ok (types, elaborate found m)
   (Ok _, errors, _) -> Err (sorted errors)
   (Err e, errors, _) -> Err (sorted (errors ++ [e]))
   where

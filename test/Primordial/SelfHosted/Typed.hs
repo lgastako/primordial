@@ -348,6 +348,12 @@ classCorners =
   , ["g = do", "  let x = 1", "  let y = x", "  'c'"], ["g : Io {Con} ()", "g = do", "  say 1", "  _ <- query \"\"", "  say 2"], ["g = do", "  x <- 1", "  pure x", "h = do", "  Some x <- pure None", "  Some (x == 1)"], ["g m = do", "  m", "  pure 1", "h m f = do", "  x <- m", "  f x", "  pure (x == x)"]
   , ["g : a -> Io {Con} a", "g x = do", "  say 1", "  say 1", "  Some x", "h : Int", "h = do", "  say 1", "  say 1"], ["g : Monad m => (Int -> m a) -> m ()", "g f = do", "  _ <- f 1", "  say 1", "  pure ()"], ["g f = do", "  a <- f 1", "  b <- say a", "  h b", "h _ = query \"\""]
   , ["g = fromOpt (do", "  say 1", "  say 2) (Some (say 3))"], ["g x = do", "  _ <- x.one", "  y <- x.two", "  pure (y.one, (\\(Pair _ _) -> 1) x)"], ["type P = Io {Con, Db}", "g : P ()", "g = do", "  say 1", "  xs <- query \"\"", "  forAll2 say xs", "  forAll2 query [1]"]
+  -- Right ones, for what becomes of them
+  , ["g = ((\\x -> x == x) : Eq a => a -> Bool) 'c'", "h y = ((\\x -> (x < y, show x)) : Int -> (Bool, String)) 1"]
+  , ["g : (Bool, String)", "g = (((\\x -> x == x) : Eq a => a -> Bool) 'c', ((\\x y -> show x <> show y) : (Show a, Show b) => a -> b -> String) [1] 'c')"]
+  , ["class C a where", "  c : Eq b => b -> a -> String", "instance C Int where", "  c b n = if b == b then show n else \"\"", "instance (C a, Show a) => C [a] where", "  c b (x :: _) = c b x <> show x"
+      , "g = c 'c' [1]", "h x = c [x] [[1]]", "k : (C a, Show a, Eq b) => a -> b -> String", "k x y = c y [x]"]
+  , ["class C a where", "  c, d : a -> String", "one1 x = \"1\"", "instance C Int where", "  c = one1", "  d = show", "instance C a => C [a] where", "  c = one1", "  d = one1", "g = c 1 <> d 1 <> c [1] <> d [1]"]
   -- Names of the prelude that aren't there as they should be
   , ["g = (>>=)", "h = g (Some 1) Some"], ["g x = x <> x", "h = g 1", "k = g \"\"", "l = g [1]"] ]
 
