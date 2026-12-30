@@ -560,7 +560,7 @@ files, and `examples/chat.prim` is the chat bot.
     `showLine`.
   - Headers have to start at the left margin, with the rest of the header indented. The approval screen
     and `merge` in the chat bot find modules by that, without parsing.
-- **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Handlers`, `Map` and `Set`.
+- **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Handlers`, `List` (`sort`, `sortOn`), `Map` and `Set`.
   They are embedded and never part of the program's text. A library is only compiled with programs that
   need it. A module of a program can't have one of these names, and a file with the name is an error where the
   module is imported, because it would silently not be used. So a new library can break programs that have a module

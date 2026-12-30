@@ -117,6 +117,7 @@ test-suite primordial-test
       Primordial.ForkSpec
       Primordial.HandlerSpec
       Primordial.LazinessSpec
+      Primordial.ListSpec
       Primordial.MapSpec
       Primordial.ModulesSpec
       Primordial.RecordsSpec

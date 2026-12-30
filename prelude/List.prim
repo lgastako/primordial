@@ -1,0 +1,30 @@
+-- More functions for lists. Comes with the compiler, for programs that import it:
+--
+--   import List (sort, sortOn)
+module List (sort, sortOn) where
+
+-- Smallest first. What is equal stays in the order that it was in.
+sort : Ord a => [a] -> [a]
+sort xs = sortWith (\x y -> x <= y) xs
+
+-- By what the function gives for each value, which is computed once for each.
+sortOn : Ord k => (a -> k) -> [a] -> [a]
+sortOn f xs = map (\(_, x) -> x) (sortWith (\(j, _) (k, _) -> j <= k) (map (\x -> (f x, x)) xs))
+
+-- Merges neighbours until one list is left. The merging is lazy, so it doesn't need a deep stack, and
+-- the first few values cost less than all of them.
+sortWith : (a -> a -> Bool) -> [a] -> [a]
+sortWith before xs = go (map (\x -> [x]) xs)
+  where
+    go [] = []
+    go [ys] = ys
+    go lists = go (pairs lists)
+
+    pairs (as :: bs :: rest) = merge as bs :: pairs rest
+    pairs lists = lists
+
+    merge [] bs = bs
+    merge as [] = as
+    merge (a :: as) (b :: bs)
+      | before a b = a :: merge as (b :: bs)
+      | otherwise = b :: merge (a :: as) bs

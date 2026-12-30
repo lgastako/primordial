@@ -98,6 +98,7 @@ preludeSource = provided $(embedFile "prelude/Prelude.prim")
 libraries :: [(Text, Access, Text)]
 libraries =
   [ (handlersModule, Everything, provided $(embedFile "prelude/Handlers.prim"))
+  , ("List", Exported, provided $(embedFile "prelude/List.prim"))
   , ("Map", Exported, provided $(embedFile "prelude/Map.prim"))
   , ("Set", Exported, provided $(embedFile "prelude/Set.prim"))
   ]
