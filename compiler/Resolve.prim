@@ -7,16 +7,15 @@
 -- What is in scope is kept by the way it is written: an import of Shapes gives the names Shapes.area
 -- and, if its list says so, area. If a name can stand for several definitions, it is an error to use it.
 module Resolve
-  ( ScopeError(..), inOrder
-  , Exports, builtinExports, withoutPrims, definitionsOf, exportsOf, overriding
-  , InScope(..), openly, imported, importCycles
+  ( Exports, builtinExports, withoutPrims, definitionsOf, exportsOf, overriding
+  , InScope(..), ConShape(..), openly, imported, importCycles
   , resolveNames
   ) where
 
 import Builtins (primitiveTypes, dataTypes, signatures, onlyForPrelude)
 import Deps (components, declBinders, patBinders)
+import Errors (ScopeError(..), inOrder, Errors, noErrors, oneError, allErrors, errorList)
 import Fixity (Fixities, defaultFixities)
-import Lexer (Place(..))
 import List (sort, sortOn)
 import Map (Map)
 import Set (Set)
@@ -25,31 +24,6 @@ import Syntax
   , Module(..), Header(..), Import(..), ImportList(..), Entity(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
   , Guard(..), Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..) )
 
--- Errors
-
-data ScopeError = ScopeError Span String deriving (Eq, Show)
-
--- In the order of the source.
-inOrder : [ScopeError] -> [ScopeError]
-inOrder es = sortOn (\(ScopeError (Span start _) _) -> start) es
-
--- As they are put together, which is often and mostly without any.
-data Errors = None | One ScopeError | Both Errors Errors
-
-instance Semigroup Errors where
-  None <> b = b
-  a <> None = a
-  a <> b = Both a b
-
-errorList : Errors -> [ScopeError]
-errorList errors = go [] [errors]
-  where
-    go found [] = found
-    go found (e :: rest) = case e of
-      None -> go found rest
-      One x -> go (x :: found) rest
-      Both a b -> go found (b :: a :: rest)
-
 -- A result, and the errors on the way to it.
 data Resolved a = Resolved Errors a
 
@@ -57,7 +31,7 @@ instance Functor Resolved where
   map f (Resolved e x) = Resolved e (f x)
 
 instance Pointed Resolved where
-  pure x = Resolved None x
+  pure x = Resolved noErrors x
 
 instance Applicative Resolved where
   Resolved e1 f <*> Resolved e2 x = Resolved (e1 <> e2) (f x)
@@ -67,14 +41,14 @@ instance Monad Resolved where
     Resolved e2 y -> Resolved (e1 <> e2) y
 
 wrong : Span -> String -> Resolved ()
-wrong s message = Resolved (One (ScopeError s message)) ()
+wrong s message = Resolved (oneError (ScopeError s message)) ()
 
 complain : [ScopeError] -> Resolved ()
-complain es = Resolved (foldl (\found e -> found <> One e) None es) ()
+complain es = Resolved (allErrors es) ()
 
 -- For all in a list. A loop, because lists can be long.
 each : (a -> Resolved b) -> [a] -> Resolved [b]
-each f xs = go None [] xs
+each f xs = go noErrors [] xs
   where
     go errors found [] = Resolved errors (reverse found)
     go errors found (x :: rest) = case f x of
@@ -307,8 +281,11 @@ resolveNames others m@(Module header is ds) = case each (topLevel here) ds of
   where
     names = openly (definitionsOf m) <> others
     here = Here (nameOfModule m) names (foldl (\found shapes -> foldl record found (Map.toList shapes)) Map.empty (Map.elems names.cons))
+    messageOf e = case e of
+      ScopeError _ message -> message
+      Repeated _ message _ -> message
     record found (c, ConShape _ fs) = if null fs || Map.member c found then found else Map.insert c fs found
-    firstOfEach es = Map.elems (Map.fromListWith (\_ old -> old) (map (\e@(ScopeError _ message) -> (message, e)) (inOrder es)))
+    firstOfEach es = Map.elems (Map.fromListWith (\_ old -> old) (map (\e -> (messageOf e, e)) (inOrder es)))
 
 value, constructor, typeName : Here -> Span -> Name -> Resolved Name
 value here s n = choose here s n (maybeAll Set.toList (Map.lookup n here.names.values))
@@ -501,7 +478,7 @@ expression here vars = go
         in map (ELet s) (each (local here inner) ds) <*> expression here inner b
       EIf s c t f -> map (EIf s) (go c) <*> go t <*> go f
       ECase s x alts -> map (ECase s) (go x) <*> each alternative alts
-      EDo s ss -> map (EDo s) (statements here None vars [] ss)
+      EDo s ss -> map (EDo s) (statements here noErrors vars [] ss)
       ETuple s es -> map (ETuple s) (each go es)
       EList s es -> map (EList s) (each go es)
       EAnn s x t -> map (EAnn s) (go x) <*> type_ here t

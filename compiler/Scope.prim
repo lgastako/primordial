@@ -1,0 +1,315 @@
+-- Checking the scope and the form of the declarations of a module, as in the Haskell compiler
+-- (Primordial.Syntax.Scope, which says more about it). This finds what the type checker would otherwise have
+-- to cope with, all of it at once, and doesn't change the tree:
+--
+-- * names that aren't in scope;
+-- * what is there twice: types, constructors, fields, definitions, signatures, variables of patterns;
+-- * equations and constructor patterns with the wrong number of arguments;
+-- * signatures without a definition;
+-- * the number 9223372036854775808 without a minus sign (the lexer rejects larger ones);
+-- * type synonyms that refer to themselves;
+-- * classes and instances with something in them that can't be there.
+--
+-- The names have to be resolved, so that those of definitions are Global and all others are local.
+module Scope (Scope(..), scopeOf, checkModule) where
+
+import Deps (components, declBinders, patBinders, typeCons)
+import Errors (ScopeError(..), Errors, noErrors, oneError, oneIf, errorsOf, errorList, inOrder)
+import Lexer (Place)
+import List (sortOn)
+import Map (Map)
+import Resolve (InScope(..), ConShape(..))
+import Set (Set)
+import Syntax
+  ( Span(..), Name(..), unName, isConName, isOperatorName, Module(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
+  , Guard(..), Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), Literal(..)
+  , declSpan, paramName, typeVars )
+
+-- Variables and operators, constructors with their numbers of arguments, and types.
+data Scope = Scope { values : Set Name, arities : Map Name Int, types : Set Name }
+
+-- What imports give a module.
+scopeOf : InScope -> Scope
+scopeOf names = Scope
+  (foldl Set.union Set.empty (Map.elems names.values))
+  (map (\(ConShape k _) -> k) (foldl Map.union Map.empty (Map.elems names.cons)))
+  (foldl Set.union Set.empty (Map.elems names.types))
+
+-- Given what the module imports.
+checkModule : Scope -> Module -> [ScopeError]
+checkModule others (Module _ _ ds) = inOrder (errorList (
+  repeated "multiple declarations of type" typeDecls
+    <> repeated "multiple declarations of data constructor" (map (\(ConDecl s n _ _) -> (s, n)) conDecls)
+    <> errorsOf (typeDecl scope) ds
+    <> errorsOf (classDecl scope) ds
+    <> repeated "multiple definitions of" (sortOn (\(Span start _, _) -> start)
+        (methods ++ filter (\(_, n) -> Set.member n methodNames) (declBinders ds)))
+    <> synonymCycles ds
+    <> declarations scope ds))
+  where
+    conDecls = concat (mapMaybe (\d -> case d of
+      DData _ _ _ cs _ -> Just cs
+      _ -> Nothing) ds)
+    methods = concat (mapMaybe (\d -> case d of
+      DClass _ _ _ _ body -> Just (signed body)
+      _ -> Nothing) ds)
+    methodNames = Set.fromList (map (\(_, m) -> m) methods)
+    typeDecls = mapMaybe (\d -> case d of
+      DData s n _ _ _ -> Just (s, n)
+      _ -> Nothing) ds ++ mapMaybe (\d -> case d of
+      DClass s _ n _ _ -> Just (s, n)
+      _ -> Nothing) ds ++ mapMaybe (\d -> case d of
+      DType s n _ _ -> Just (s, n)
+      _ -> Nothing) ds
+    scope = Scope
+      (bind methods (bind (declBinders ds) others.values))
+      (foldl (\found (ConDecl _ n _ ts) -> Map.insert n (length ts) found) others.arities conDecls)
+      (bind typeDecls others.types)
+
+-- Declarations
+
+-- The names that signatures are for.
+signed : [Decl] -> [(Span, Name)]
+signed ds = concat (mapMaybe (\d -> case d of
+  DSig s ns _ -> Just (map (\n -> (s, n)) ns)
+  _ -> Nothing) ds)
+
+-- Data types and synonyms can only mention types in scope and their own variables.
+typeDecl : Scope -> Decl -> Errors
+typeDecl scope d = case d of
+  DData s _ ps cs classes ->
+    let
+      vars = map paramName ps
+      own = Just (Set.fromList vars)
+      several = length cs > 1
+    in distinct s vars
+      <> errorsOf (\(ConDecl _ _ _ ts) -> errorsOf (type_ scope own) ts) cs
+      <> errorsOf (\(ConDecl s2 _ fs _) -> repeated "multiple declarations of field" (map (\f -> (s2, f)) fs)) cs
+      <> errorsOf (\(ConDecl s2 _ fs _) ->
+          oneIf (several && not (null fs)) s2 "only a type with one constructor can have names for its fields") cs
+      <> errorsOf (\(s2, c) -> className scope s2 c) classes
+  DType s _ ps t -> let vars = map paramName ps in distinct s vars <> type_ scope (Just (Set.fromList vars)) t
+  _ -> noErrors
+
+-- Whether an instance has the right methods is up to the type checker, which knows the classes of all modules.
+classDecl : Scope -> Decl -> Errors
+classDecl scope d = case d of
+  DClass s ctx n v body ->
+    let methods = Set.fromList (map (\(_, m) -> m) (signed body))
+    in errorsOf (constraint scope (Just (Set.singleton v))) ctx
+      <> errorsOf (\(Pred s2 _ t) ->
+          oneIf (not (isVar v t)) s2 ("the constraints of a class are about its variable '" <> unName v <> "'")) ctx
+      <> onlyFunctions "a class" (filter (\b -> not (isSig b)) body)
+      <> signatures body
+      <> errorsOf (\b -> case b of
+          DSig s2 _ t -> oneIf (not (elem v (typeVars t))) s2 ("the type of a method has to mention '" <> unName v <> "'")
+          _ -> noErrors) body
+      <> errorsOf (\(s2, m) ->
+          oneIf (not (Set.member m methods)) s2 ("'" <> unName m <> "' has no signature in the class '" <> unName n <> "'"))
+          (declBinders body)
+      <> oneIf (null body && null ctx) s ("the class '" <> unName n <> "' has no methods and no superclasses")
+      <> definitions body
+  DInstance s _ ctx c t body ->
+    className scope s c
+      <> type_ scope Nothing t
+      <> errorsOf (constraint scope (Just (Set.fromList (typeVars t)))) ctx
+      <> onlyFunctions "an instance" body
+      <> definitions body
+  _ -> noErrors
+  where
+    isVar v t = case t of
+      TVar _ v2 -> v == v2
+      _ -> False
+    isSig b = case b of
+      DSig _ _ _ -> True
+      _ -> False
+    onlyFunctions what body = errorsOf (\b -> oneIf (null (declBinders [b])) (declSpan b) (what <> " can't contain this")) body
+    definitions body = repeated "multiple definitions of" (declBinders body) <> functions scope body
+    signatures body = errorsOf (\b -> case b of
+      DSig _ _ t -> type_ scope Nothing t
+      _ -> noErrors) body
+
+className : Scope -> Span -> Name -> Errors
+className scope s c = oneIf (missing c (Set.member c scope.types)) s ("class not in scope: '" <> unName c <> "'")
+
+constraint : Scope -> Maybe (Set Name) -> Pred -> Errors
+constraint scope vars (Pred s c t) = className scope s c <> type_ scope vars t
+
+distinct : Span -> [Name] -> Errors
+distinct s vars = errorsOf (\v -> oneError (ScopeError s ("type variable '" <> unName v <> "' is bound more than once")))
+  (Map.keys (Map.filter (\k -> k > 1) (Map.fromListWith (\x y -> x + y) (map (\v -> (v, 1)) vars))))
+
+-- Synonyms can't refer to themselves, not even through others. If there are several with the same name, which is an
+-- error of its own, only the first counts.
+synonymCycles : [Decl] -> Errors
+synonymCycles ds = errorsOf (\(group, circle) -> if circle then cycleError group else noErrors) (components nodes)
+  where
+    synonyms = foldl (\found d -> case d of
+      DType s n _ t | not (Map.member n found) -> Map.insert n (s, t) found
+      _ -> found) Map.empty ds
+    nodes = map (\(n, (s, t)) -> ((s, n), n, filter (\c -> Map.member c synonyms) (typeCons t))) (Map.toList synonyms)
+    cycleError group = case sortOn (\(Span start _, _) -> start) group of
+      [] -> noErrors
+      sorted@((s, _) :: _) -> oneError (ScopeError s
+        ("cyclic type synonym declarations: " <> intercalate ", " (map (\(_, n) -> "'" <> unName n <> "'") sorted)))
+
+-- A block of declarations, a module or that of a let or where. What it defines is already in scope.
+declarations : Scope -> [Decl] -> Errors
+declarations scope ds =
+  repeated "multiple definitions of" binders
+    <> repeated "multiple type signatures for" signatures
+    <> errorsOf (\(s, n) ->
+        oneIf (not (Set.member n bound)) s ("type signature for '" <> unName n <> "' lacks an accompanying binding")) signatures
+    <> functions scope ds
+    <> errorsOf (\d -> case d of
+        DSig _ _ t -> type_ scope Nothing t
+        _ -> noErrors) ds
+  where
+    binders = declBinders ds
+    signatures = signed ds
+    bound = bind binders Set.empty
+
+functions : Scope -> [Decl] -> Errors
+functions scope ds = errorsOf (\d -> case d of
+  DFun _ n clauses -> function scope n clauses
+  _ -> noErrors) ds
+
+-- All equations of a function have the same number of arguments. Only the first that is different is reported.
+function : Scope -> Name -> [Clause] -> Errors
+function scope n clauses = arguments <> errorsOf (clause scope) clauses
+  where
+    arguments = case clauses of
+      [] -> noErrors
+      Clause _ ps _ :: others -> let k = length ps in
+        case filter (\(Clause _ qs _) -> length qs /= k) others of
+          [] -> noErrors
+          Clause s _ _ :: _ -> oneError (ScopeError s ("equations for '" <> unName n <> "' have different numbers of arguments"))
+
+clause : Scope -> Clause -> Errors
+clause scope (Clause _ ps r) = patterns scope ps <> rhs (withPatterns ps scope) r
+
+-- What where defines is in scope in all guards and what they lead to.
+rhs : Scope -> Rhs -> Errors
+rhs outer (Rhs _ body ds) = declarations scope ds <> (case body of
+  Unguarded e -> expression scope e
+  Guarded gs -> errorsOf (\(Guard _ c e) -> expression scope c <> expression scope e) gs)
+  where
+    scope = withValues (declBinders ds) outer
+
+-- Expressions
+
+expression : Scope -> Expr -> Errors
+expression scope = go
+  where
+    go e = case e of
+      EVar s n -> variable s n
+      ECon s n -> constructor scope s n
+      ELit s l -> literal s l
+      EApp _ f x -> go f <> go x
+      ERecord s n fs -> constructor scope s n <> errorsOf (\(Field _ _ x) -> go x) fs
+      EField _ x _ _ -> go x
+      EUpdate _ x fs _ -> go x <> errorsOf (\(Field _ _ y) -> go y) fs
+      ELam _ ps b -> patterns scope ps <> expression (withPatterns ps scope) b
+      ELet _ ds b -> let inner = withValues (declBinders ds) scope in declarations inner ds <> expression inner b
+      EIf _ c t f -> go c <> go t <> go f
+      ECase _ x alts -> go x <> errorsOf (\(CaseAlt _ p r) -> patterns scope [p] <> rhs (withPatterns [p] scope) r) alts
+      EDo _ ss -> statements noErrors scope ss
+      ETuple _ es -> errorsOf go es
+      EList _ es -> errorsOf go es
+      EAnn _ x t -> go x <> type_ scope Nothing t
+      -- 9223372036854775808 is the only number that is negative here, and it is right after a minus sign.
+      ENeg _ (ELit _ (LInt _)) -> noErrors
+      ENeg _ x -> go x
+      EOp s n l r -> (if isConName n then constructor scope s n else variable s n) <> go l <> go r
+      -- There are none after fixities have been taken into account.
+      EOpSeq _ _ -> noErrors
+    variable s n = oneIf (missing n (Set.member n scope.values)) s
+      ((if isOperatorName n then "operator" else "variable") <> " not in scope: '" <> unName n <> "'")
+
+-- What a statement binds is in scope in those after it.
+statements : Errors -> Scope -> [Stmt] -> Errors
+statements found _ [] = found
+statements found scope (stmt :: rest) = case stmt of
+  SExpr _ e -> next (expression scope e) scope
+  SBind _ p e -> next (expression scope e <> patterns scope [p]) (withPatterns [p] scope)
+  SLet _ ds -> let inner = withValues (declBinders ds) scope in next (declarations inner ds) inner
+  where
+    next more inner = (statements $! found <> more) inner rest
+
+constructor : Scope -> Span -> Name -> Errors
+constructor scope s n = oneIf (missing n (Map.member n scope.arities)) s ("data constructor not in scope: '" <> unName n <> "'")
+
+literal : Span -> Literal -> Errors
+literal s l = case l of
+  LInt n -> oneIf (n < 0) s "this number is too large for an Int, which goes up to 9223372036854775807"
+  _ -> noErrors
+
+-- Patterns
+
+-- Those of one equation, lambda or alternative, which can't bind a variable twice.
+patterns : Scope -> [Pat] -> Errors
+patterns scope ps = errorsOf go ps <> repeated "conflicting definitions of" (concatMap patBinders ps)
+  where
+    go p = case p of
+      PVar _ _ -> noErrors
+      PWild _ -> noErrors
+      PAs _ _ q -> go q
+      PLit s l -> literal s l
+      PCon s n qs -> arguments s n (length qs) <> errorsOf go qs
+      PRecord s n fs -> constructor scope s n <> errorsOf (\(Field _ _ q) -> go q) fs
+      PTuple _ qs -> errorsOf go qs
+      PList _ qs -> errorsOf go qs
+      POpSeq _ _ -> noErrors
+    arguments s n k = case Map.lookup n scope.arities of
+      Nothing -> constructor scope s n
+      Just a -> oneIf (a /= k) s ("constructor '" <> unName n <> "' should have " <> showInt a
+        <> (if a == 1 then " argument" else " arguments") <> ", but has " <> showInt k)
+
+-- Types
+
+-- With the type variables that are in scope. In signatures and annotations any can be used.
+type_ : Scope -> Maybe (Set Name) -> Type -> Errors
+type_ scope vars = go
+  where
+    go t = case t of
+      TVar s n -> case vars of
+        Just vs -> oneIf (not (Set.member n vs)) s ("type variable not in scope: '" <> unName n <> "'")
+        Nothing -> noErrors
+      TCon s n -> oneIf (missing n (Set.member n scope.types)) s ("type not in scope: '" <> unName n <> "'")
+      TApp _ f x -> go f <> go x
+      TFun _ a b -> go a <> go b
+      TTuple _ ts -> errorsOf go ts
+      TList _ a -> go a
+      TRow _ ls r -> errorsOf go ls <> (case r of
+        Nothing -> noErrors
+        Just a -> go a)
+      TQual _ ctx a -> errorsOf (constraint scope vars) ctx <> go a
+
+-- Helpers
+
+-- Whether a name has to be reported, given whether it is in scope. Resolving names has reported the qualified
+-- ones that are left.
+missing : Name -> Bool -> Bool
+missing n isKnown = case n of
+  Qualified _ _ -> False
+  _ -> not isKnown
+
+bind : [(Span, Name)] -> Set Name -> Set Name
+bind binders names = foldl (\found (_, n) -> Set.insert n found) names binders
+
+-- Evaluated, because there can be one after another for a long time.
+withValues : [(Span, Name)] -> Scope -> Scope
+withValues binders scope = (\vs -> scope { values = vs }) $! bind binders scope.values
+
+withPatterns : [Pat] -> Scope -> Scope
+withPatterns ps scope = withValues (concatMap patBinders ps) scope
+
+-- An error for each name that was in the list before.
+repeated : String -> [(Span, Name)] -> Errors
+repeated what binders = go noErrors Map.empty binders
+  where
+    go : Errors -> Map Name Place -> [(Span, Name)] -> Errors
+    go found _ [] = found
+    go found seen ((s@(Span start _), n) :: rest) = case Map.lookup n seen of
+      Just earlier -> (go $! found <> oneError (Repeated s (what <> " '" <> unName n <> "'") earlier)) seen rest
+      Nothing -> go found (Map.insert n start seen) rest

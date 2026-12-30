@@ -1,0 +1,59 @@
+-- What can be wrong with the names and declarations of a program: resolving names (Resolve) and checking
+-- the scope (Scope) find it.
+module Errors
+  ( ScopeError(..), errorStart, inOrder
+  , Errors, noErrors, oneError, oneIf, allErrors, errorsOf, errorList
+  ) where
+
+import Lexer (Place)
+import List (sortOn)
+import Syntax (Span(..))
+
+data ScopeError
+  = ScopeError Span String
+  -- Something that is there twice, and where it was the first time. That stays a place until it is shown,
+  -- because only then is it known which file it is in.
+  | Repeated Span String Place
+  deriving (Eq, Show)
+
+errorStart : ScopeError -> Place
+errorStart e = case e of
+  ScopeError (Span start _) _ -> start
+  Repeated (Span start _) _ _ -> start
+
+-- In the order of the source.
+inOrder : [ScopeError] -> [ScopeError]
+inOrder es = sortOn errorStart es
+
+-- As they are put together, which is often and mostly without any.
+data Errors = None | One ScopeError | Both Errors Errors
+
+instance Semigroup Errors where
+  None <> b = b
+  a <> None = a
+  a <> b = Both a b
+
+noErrors : Errors
+noErrors = None
+
+oneError : ScopeError -> Errors
+oneError e = One e
+
+oneIf : Bool -> Span -> String -> Errors
+oneIf isWrong s message = if isWrong then One (ScopeError s message) else None
+
+allErrors : [ScopeError] -> Errors
+allErrors es = errorsOf One es
+
+-- Those of all in a list. A loop, because lists can be long.
+errorsOf : (a -> Errors) -> [a] -> Errors
+errorsOf f xs = foldl (\found x -> found <> f x) None xs
+
+errorList : Errors -> [ScopeError]
+errorList errors = go [] [errors]
+  where
+    go found [] = found
+    go found (e :: rest) = case e of
+      None -> go found rest
+      One x -> go (x :: found) rest
+      Both a b -> go found (b :: a :: rest)

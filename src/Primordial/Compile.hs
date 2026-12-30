@@ -233,12 +233,12 @@ parseWithPrelude files src = do
   first (renderSyntaxError files) $
     traverse (\(m, scope) -> fixProgram (inFixities scope) m) (parsedModules parsed)
 
--- | A program whose names are resolved, before anything else is checked.
+-- | A program whose names are resolved and whose scope is checked, before its types are.
 data Resolved = Resolved
   { resolvedProvided :: NonEmpty Provided
     -- ^ the prelude and the libraries that the program needs; these are checked
   , resolvedErrors   :: [ScopeError]                 -- ^ in the order of the source
-  , resolvedModules  :: NonEmpty (Module, InScope)
+  , resolvedModules  :: NonEmpty Module
   }
 
 resolveProgram :: Access -> Files -> Text -> Either Text Resolved
@@ -248,12 +248,11 @@ resolveProgram access files src = do
     sequenceA <$> traverse (\(m, scope) -> map (, scope) <$> resolveModule scope m) (parsedModules parsed)
   pure Resolved
     { resolvedProvided = parsedPrelude parsed :| parsedLibraries parsed
-    , resolvedErrors   = inOrder (parsedErrors parsed <> errs)
-    , resolvedModules  = ms
+    , resolvedErrors   = inOrder (parsedErrors parsed <> errs <> foldMap (\(m, scope) -> checkModule (scopeOf scope) m) ms)
+    , resolvedModules  = map fst ms
     }
-
-inOrder :: [ScopeError] -> [ScopeError]
-inOrder = sortOn (spanStart . errorSpan)
+  where
+    inOrder = sortOn (spanStart . errorSpan)
 
 -- | Parse and check a program, with the prelude in scope. Errors come back
 -- rendered, in the order the checks run.
@@ -277,11 +276,11 @@ checkProgramSince old files src = do
 checkProgramWith :: Access -> Files -> Text -> Either Text Checked
 checkProgramWith access files src = do
   resolved <- resolveProgram access files src
-  let ms = map fst (resolvedModules resolved)
-  case resolvedErrors resolved <> foldMap (\(m, scope) -> checkModule (scopeOf scope) m) (resolvedModules resolved) of
+  case resolvedErrors resolved of
     []   -> pass
-    errs -> Left (renderScopeErrors files (inOrder errs))
-  let provideds = toList (resolvedProvided resolved)
+    errs -> Left (renderScopeErrors files errs)
+  let ms        = resolvedModules resolved
+      provideds = toList (resolvedProvided resolved)
       m         = Module Nothing [] (foldMap providedDecls provideds <> foldMap moduleDecls ms)
   -- What comes with the compiler doesn't depend on the program, so if all together has
   -- errors, those it has by itself come first, with its name.

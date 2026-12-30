@@ -6,7 +6,7 @@ module Syntax
   , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
   , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
   , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
-  , typeSpan, patSpan, exprSpan
+  , paramName, typeVars, declSpan, typeSpan, patSpan, exprSpan
   ) where
 
 import Lexer (Place(..))
@@ -177,9 +177,38 @@ data Field a = Field Span Name a deriving (Eq, Show)
 -- OpNegate is a minus sign before an operand
 data OpItem a = OpOperand a | OpOperator Span Name | OpNegate Span deriving (Eq, Show)
 
--- The number 9223372036854775808 is the smallest Int here (see Lexer). Checking the scope has to
--- reject it where it isn't negated.
+-- The number 9223372036854775808 is the smallest Int here (see Lexer). Checking the scope
+-- rejects it where it isn't negated.
 data Literal = LInt Int | LChar Char | LString String deriving (Eq, Show)
+
+paramName : TypeParam -> Name
+paramName p = case p of
+  AnyParam n -> n
+  RowParam n -> n
+
+-- The variables of a type.
+typeVars : Type -> [Name]
+typeVars t = case t of
+  TVar _ n -> [n]
+  TCon _ _ -> []
+  TApp _ f x -> typeVars f ++ typeVars x
+  TFun _ a b -> typeVars a ++ typeVars b
+  TTuple _ ts -> concatMap typeVars ts
+  TList _ a -> typeVars a
+  TRow _ _ r -> case r of
+    Nothing -> []
+    Just a -> typeVars a
+  TQual _ _ a -> typeVars a
+
+declSpan : Decl -> Span
+declSpan d = case d of
+  DSig s _ _ -> s
+  DFun s _ _ -> s
+  DData s _ _ _ _ -> s
+  DClass s _ _ _ _ -> s
+  DInstance s _ _ _ _ _ -> s
+  DType s _ _ _ -> s
+  DFixity s _ _ -> s
 
 typeSpan : Type -> Span
 typeSpan t = case t of

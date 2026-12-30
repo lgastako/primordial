@@ -634,8 +634,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 ## The compiler in the language itself (`compiler/`)
 
-Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3) and name
-resolution (5090432). Nothing uses them yet but their tests.
+Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
+resolution (5090432) and the scope check (bc40e00). Nothing uses them yet but their tests.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -645,8 +645,10 @@ resolution (5090432). Nothing uses them yet but their tests.
 - **`Lexer.prim`**: `lex : String -> [Token]`, a lazy list. Unlike in v0, tokens don't depend on the parser: a
   qualified name is one token, and so is `.text` right after another token. Layout is left to the parser. The first
   error is the last token (`Wrong`). The tests compare it with the tokens that the Haskell parser read (`tokenSpans`).
-- `Number` can hold the smallest `Int`, which stands for 9223372036854775808. The parser passes it on (`LInt`), as v0's does. Checking
-  the scope will have to reject it where it isn't negated.
+- `Number` can hold the smallest `Int`, which stands for 9223372036854775808. The parser passes it on (`LInt`), as v0's does, and `Scope`
+  rejects it where it isn't negated. Larger numbers are an error of the lexer, so they are reported alone, while v0 reports them with the
+  program's other errors. That stays until there is an `Integer` (John's choice). Don't let another negative number stand for
+  them: negative literals in patterns will need those (git-bug 0973955).
 - **`Syntax.prim`** is the tree, with the constructors of `Primordial.Syntax.AST` in the same order and with the same arguments. Keep it so: the
   tests compare v0's tree with what a derived `Show` prints (`test/Primordial/SelfHosted/Shown.hs`).
 - **`Parser.prim`**: `parseModules : String -> Result ParseError [Module]`, with flat operator sequences.
@@ -664,10 +666,11 @@ resolution (5090432). Nothing uses them yet but their tests.
   order of Haskell's `Data.Graph`, and what patterns and blocks bind.
 - **`Resolve.prim`** is a port of `Primordial.Syntax.Resolve`, and **`Load.prim`** of what `Primordial.Compile` does up to there (`resolveProgram`).
   - `prepare` is given the sources of the prelude and the libraries, because the language can't embed files. `load` then takes the text of a
-    program, and gives the resolved modules together with all errors, in the order of the source. The scope check isn't ported yet, so names that don't
-    exist aren't reported.
+    program, and gives the resolved modules together with all errors, those of the scope check as well, in the order of the source.
   - Errors are collected on the way (`Resolved`). Lists are resolved with `each`, which is a loop.
   - Exports and scopes are made with `exports` and `inScope`, which evaluate the maps in them. Otherwise they become long chains.
+- **`Scope.prim`** is a port of `Primordial.Syntax.Scope`, and **`Errors.prim`** has the errors of both. Lists are checked with `errorsOf`, which is a loop.
+  - If a synonym is defined twice and is in a circle, which of the two counts is up to chance in v0 (`Data.Graph`). Here it is the first. The generator in `ResolveSpec` avoids it.
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
 

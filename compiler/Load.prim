@@ -1,13 +1,15 @@
--- From the text of a program to its modules, with their names resolved. The first part of what
--- Primordial.Compile does in the Haskell compiler.
+-- From the text of a program to its modules, with their names resolved and their scope checked. The first part
+-- of what Primordial.Compile does in the Haskell compiler.
 --
 -- Some modules come with the compiler: the prelude, which every program uses, and libraries, for programs that
 -- import them. They can't be embedded here, so their sources have to be given.
 module Load (Problem(..), Provided(..), Base, prepare, Program(..), load) where
 
+import Errors (ScopeError(..), inOrder)
 import Fixity (FixityError, resolveFixities)
 import Parser (ParseError, parseModules)
 import Resolve
+import Scope
 import Set (Set)
 import Map (Map)
 import Syntax (Span, Module(..), Header(..), Import(..), nameOfModule, preludeModule)
@@ -16,7 +18,7 @@ import Syntax (Span, Module(..), Header(..), Import(..), nameOfModule, preludeMo
 data Problem
   = NotParsed (Maybe String) ParseError
   | NotArranged (Maybe String) FixityError
-  | NotResolved String [Resolve.ScopeError]
+  | NotRight String [ScopeError]
   deriving (Eq, Show)
 
 -- A module that comes with the compiler.
@@ -59,18 +61,18 @@ parseOne name source = case parseModules source of
   Ok [] -> Ok (Module Nothing [] [])
 
 -- Also gives everything that the module defines, not only what it exports.
-provide : String -> ([Import] -> ([Resolve.ScopeError], Resolve.InScope)) -> Module -> Result Problem (Provided, Resolve.Exports)
+provide : String -> ([Import] -> ([ScopeError], Resolve.InScope)) -> Module -> Result Problem (Provided, Resolve.Exports)
 provide name scopeFor flat@(Module _ is _) = case (scopeFor is, Resolve.exportsOf flat) of
   ((importErrors, scope), (exportErrors, exports)) -> do
     fixed <- mapErr (NotArranged (Just name)) (resolveFixities scope.fixities flat)
     case Resolve.resolveNames scope fixed of
-      (errors, m) -> case importErrors ++ exportErrors ++ errors of
+      (errors, m) -> case importErrors ++ exportErrors ++ errors ++ Scope.checkModule (Scope.scopeOf scope) m of
         [] -> Ok (Provided m exports, Resolve.definitionsOf flat)
-        wrong -> Err (NotResolved name (Resolve.inOrder wrong))
+        wrong -> Err (NotRight name (inOrder wrong))
 
--- What comes with the compiler and is used, the prelude first; the modules of the program with what each of them
--- imports; and all that is wrong with their names, in the order of the source.
-data Program = Program { provided : [Provided], modules : [(Module, Resolve.InScope)], errors : [Resolve.ScopeError] }
+-- What comes with the compiler and is used, the prelude first; the modules of the program; and all that is wrong with
+-- them so far, in the order of the source.
+data Program = Program { provided : [Provided], modules : [Module], errors : [ScopeError] }
 
 load : Base -> String -> Result Problem Program
 load base source = do
@@ -82,13 +84,14 @@ load base source = do
     scoped = map (\m@(Module _ is _) -> (m, Resolve.imported base.prelude.exports exports is)) flat
   resolved <- each (\(m, (_, scope)) ->
     map (\m2 -> (Resolve.resolveNames scope m2, scope)) (mapErr (NotArranged Nothing) (resolveFixities scope.fixities m))) scoped
-  pure (Program (base.prelude :: map (\(_, p) -> p) libs) (map (\((_, m), scope) -> (m, scope)) resolved)
-    (Resolve.inOrder (concat
+  pure (Program (base.prelude :: map (\(_, p) -> p) libs) (map (\((_, m), _) -> m) resolved)
+    (inOrder (concat
       [ concatMap (\(es, _) -> es) (Map.elems own)
       , Resolve.importCycles flat
       , misnamed (preludeModule :: map (\(Library n _ _) -> n) base.libraries) flat
       , concatMap (\(_, (es, _)) -> es) scoped
-      , concatMap (\((es, _), _) -> es) resolved ])))
+      , concatMap (\((es, _), _) -> es) resolved
+      , concatMap (\((_, m), scope) -> Scope.checkModule (Scope.scopeOf scope) m) resolved ])))
 
 -- The libraries that these imports need, in order. This looks at the last one first, because each can only
 -- import those before it.
@@ -104,12 +107,12 @@ needed libraries wanted = go (Set.fromList wanted) [] (reverse libraries)
       | otherwise = go names found rest
 
 -- Two modules can't have the same name, and none can have that of one that comes with the compiler.
-misnamed : [String] -> [Module] -> [Resolve.ScopeError]
+misnamed : [String] -> [Module] -> [ScopeError]
 misnamed ours ms = go Set.empty ms
   where
     go _ [] = []
     go seen (m@(Module header _ _) :: rest) = (case header of
-      Just (Header s n _) | Set.member n seen || elem n ours -> [Resolve.ScopeError s ("there is already a module '" <> n <> "'"
+      Just (Header s n _) | Set.member n seen || elem n ours -> [ScopeError s ("there is already a module '" <> n <> "'"
         <> (if elem n ours then ", which comes with the compiler" else ""))]
       _ -> []) ++ go (Set.insert (nameOfModule m) seen) rest
 

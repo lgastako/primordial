@@ -1,9 +1,9 @@
 -- What refers to what, and the names that things bind.
-module Deps (components, declBinders, patBinders) where
+module Deps (components, declBinders, patBinders, typeCons) where
 
 import Map (Map)
 import Set (Set)
-import Syntax (Span(..), Name(..), Decl(..), Pat(..), Field(..))
+import Syntax (Span(..), Name(..), Decl(..), Pat(..), Field(..), Type(..))
 
 -- The strongly connected components of a graph, each after those that it refers to, and whether it is a
 -- circle: has several nodes, or one that refers to itself. A node is a value, its key, and the keys that it
@@ -77,3 +77,15 @@ patBinders p = case p of
   PList _ ps -> concatMap patBinders ps
   -- There are none after fixities have been taken into account.
   POpSeq _ _ -> []
+
+-- The type constructors in a type, those of effects as well.
+typeCons : Type -> [Name]
+typeCons t = case t of
+  TVar _ _ -> []
+  TCon _ n -> [n]
+  TApp _ f x -> typeCons f ++ typeCons x
+  TFun _ a b -> typeCons a ++ typeCons b
+  TTuple _ ts -> concatMap typeCons ts
+  TList _ a -> typeCons a
+  TRow _ ls _ -> concatMap typeCons ls
+  TQual _ _ a -> typeCons a
