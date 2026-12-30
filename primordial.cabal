@@ -33,6 +33,7 @@ library
       Primordial.Host
       Primordial.Join
       Primordial.Prelude
+      Primordial.SelfHosted
       Primordial.Syntax
       Primordial.Syntax.AST
       Primordial.Syntax.Builtins
@@ -114,6 +115,7 @@ test-suite primordial-test
       Primordial.ClassesSpec
       Primordial.Codegen.StrictnessSpec
       Primordial.CodegenSpec
+      Primordial.CompilerSpec
       Primordial.EffSpec
       Primordial.ForkSpec
       Primordial.HandlerSpec

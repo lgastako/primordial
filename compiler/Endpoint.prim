@@ -1,0 +1,20 @@
+-- The compiler as the host uses it (host/compile-thread.mjs): not a program with effects, but a function that the host applies.
+module Endpoint (main) where
+
+import Bytes (Bytes)
+import Compile
+import Files
+import NewConstructors
+import Parser
+
+-- Given the source of the prelude, and the names and sources of the libraries, those first that others import. What that gives can be
+-- used again and again: from the source of a program, and perhaps the version that it was made from, to a module or the errors as text.
+main : String -> [(String, String)] -> String -> Maybe String -> Result String Bytes
+main prelude libraries = case Compile.prepare prelude libraries of
+  Err e -> \_ _ -> Err e
+  Ok base -> \source old -> Compile.compileProgram base (Files.oneFile "program.prim") (old >>= parsed) source
+  where
+    -- The language may have changed since an old version, which is no reason not to go on.
+    parsed old = case Parser.parseModules old of
+      Ok ms -> Just (NewConstructors.oldVersion ms)
+      Err _ -> Nothing

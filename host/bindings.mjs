@@ -230,7 +230,8 @@ export class Host {
       return { error: `access to ${name} is not allowed here` };
     }
     try {
-      this.endpoint(name, iface);
+      // It will be needed soon, so it can get ready meanwhile.
+      this.endpoint(name, iface).prepare?.();
       return { handle: grants.issue({ name, iface }) };
     } catch (e) {
       this.log(`primordial: cannot resolve ${iface} endpoint ${name}: ${e.message}`);

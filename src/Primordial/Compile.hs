@@ -30,6 +30,7 @@ module Primordial.Compile
   , desugared
   , parseOld
   , parseWithPrelude
+  , providedSources
   , resolveProgram
   ) where
 
@@ -108,6 +109,10 @@ libraries =
   , ("Map", Exported, provided $(embedFile "prelude/Map.prim"))
   , ("Set", Exported, provided $(embedFile "prelude/Set.prim"))
   ]
+
+-- | The names and sources of all modules that come with the compiler, the prelude first.
+providedSources :: [(Text, Text)]
+providedSources = (preludeModule, preludeSource) : [ (n, src) | (n, _, src) <- libraries ]
 
 provided :: ByteString -> Text
 provided = either (panic . show) identity . decodeUtf8'

@@ -66,6 +66,7 @@ import Primordial.Compile       ( Old
                                 )
 import Primordial.Host          ( withHostDir )
 import Primordial.Join          ( joinProgram )
+import Primordial.SelfHosted    ( writeCompiler )
 import Primordial.Syntax.Files  ( Files )
 import Primordial.Syntax.Pretty ( renderModules )
 import Primordial.Typecheck      ( renderScheme )
@@ -73,6 +74,7 @@ import Primordial.Typecheck      ( renderScheme )
 data Cmd
   = Build FilePath (Maybe FilePath) AsProgram Since
   | Check FilePath ShowTypes Since
+  | Compiler FilePath
   | Run FilePath FilePath StartFrom
   | Docs
   | Parse FilePath DumpAst
@@ -118,6 +120,8 @@ cmdP = hsubparser . mconcat $
       `withInfo` "Compile a source file to a WebAssembly module")
   , command "check" (checkP
       `withInfo` "Check a source file: syntax, scope and types")
+  , command "compiler" (compilerP
+      `withInfo` "Write the compiler that is written in the language itself, as a module")
   , command "docs"  (docsP
       `withInfo` "Show the documentation")
   , command "parse" (parseP
@@ -168,6 +172,11 @@ checkP = Check
   <$> strArgument (metavar "FILE")
   <*> switch (long "types" <> help "Print the inferred type of each top-level definition")
   <*> sinceP
+
+compilerP :: Parser Cmd
+compilerP = Compiler
+  <$> strOption (long "output" <> short 'o' <> metavar "DIR"
+                 <> help "The directory to write it to, with the sources of the prelude and the libraries")
 
 docsP :: Parser Cmd
 docsP = pure Docs
@@ -225,6 +234,9 @@ run = \case
       then for_ (checkedDefinitions checked) $ \(name, scheme) ->
         putText (name <> " : " <> renderScheme scheme)
       else putText "ok"
+  Compiler dir -> do
+    writeCompiler dir >>= either die pure
+    putText ("wrote " <> cs (dir </> "compiler.wasm"))
   Run file bindings start -> runHost "main.mjs" file bindings (startArgs start)
   Docs -> putText "Coming soon, perhaps?  We shall see."
   Parse file dumpAst -> do

@@ -1,67 +1,93 @@
-// The compiler endpoint: source text in, an artifact or the errors out. It runs
-// the primordial executable: the one that started this host, unless the
-// binding names another with "command": ["path", "arg", ...].
+// The compiler endpoint under Node: source text in, an artifact or the errors out. There are
+// two compilers, and the binding says which to use:
+//
+//   "with": "v0"    the primordial executable: the one that started this host, unless the
+//                   binding names another with "command": ["path", "arg", ...]
+//   "with": "own"   the one that is written in the language itself (compiling.mjs). The
+//                   executable is asked for it once, because it has it with it
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { makeArtifact } from './versions.mjs';
+import { OwnCompiler, Rejected, TIMEOUT_MS, compileWith } from './compiling.mjs';
+import { startCompiler } from './thread.mjs';
+
+const CHOICES = ['v0', 'own'];
 
 export function createCompiler(binding) {
   const command = binding.command
     ?? (process.env.PRIMORDIAL_COMPILER ? [process.env.PRIMORDIAL_COMPILER] : null);
   if (!command) throw new Error('no compiler is available: set "command" in the binding');
-  const timeout = binding.timeoutMs ?? 60000;
-  const compiles = new Map();   // the source of a running version -> whether it compiles
+  const { with: choice = 'v0', timeoutMs: timeout = TIMEOUT_MS } = binding;
+  if (!CHOICES.includes(choice)) {
+    throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
+  }
+  if (choice === 'v0') return { compile: compileWith(executable(command, timeout)) };
+
+  const closed = new AbortController();
+  let found = null;
+  // Kept for the next thread, because it takes the executable a second or two.
+  const parts = () => {
+    found ??= partsFrom(command, timeout, closed.signal).catch((e) => {
+      found = null;
+      throw e;
+    });
+    return found;
+  };
+  const own = new OwnCompiler(startCompiler, parts, timeout);
   return {
-    // `base` is the source that this one was made from, if that is known. The compiler
-    // compares them: catch-alls must not silently take in constructors that are new. A version that was
-    // compiled some time ago may be running from a source that the compiler no longer
-    // accepts; then the errors aren't all the fault of the change, and it says so.
-    async compile(source, signal, base = null) {
-      try {
-        return await build(source, signal, base === source ? null : base);
-      } catch (e) {
-        if (!(e instanceof Rejected) || base === null || base === source) throw e;
-        if (!compiles.has(base)) {
-          try {
-            await build(base, signal);
-            compiles.set(base, true);
-          } catch (e2) {
-            if (!(e2 instanceof Rejected)) throw e;
-            compiles.set(base, false);
-          }
-        }
-        if (compiles.get(base)) throw e;
-        throw new Error(`${e.message}\n\nThe program as it was before this change does not compile any more either, `
-          + 'because the language has changed since. So these errors may be in definitions that you did not change.');
-      }
+    parts,
+    compile: compileWith((source, base, signal) => own.build(source, base, signal)),
+    prepare: () => own.prepare(),
+    async close() {
+      closed.abort();
+      await own.close();
     },
   };
+}
 
-  async function build(source, signal, base = null) {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-compile-'));
+// The builder (compiling.mjs) that runs the executable.
+export function executable(command, timeout = TIMEOUT_MS) {
+  return (source, base, signal) => inDirectory(async (dir) => {
+    await fs.writeFile(path.join(dir, 'program.prim'), source);
+    if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
+    const since = base === null ? [] : ['--since', 'old.prim'];
+    await execute(command, ['build', '--program', 'program.prim', '-o', 'program.wasm', ...since],
+      { cwd: dir, signal, timeout });
+    return fs.readFile(path.join(dir, 'program.wasm'));
+  });
+}
+
+// What the thread of the compiler written in the language is loaded from (compile-thread.mjs).
+function partsFrom(command, timeout, signal) {
+  return inDirectory(async (dir) => {
     try {
-      await fs.writeFile(path.join(dir, 'program.prim'), source);
-      if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
-      const since = base === null ? [] : ['--since', 'old.prim'];
-      const [exe, ...args] = command;
-      await execute(exe, [...args, 'build', '--program', 'program.prim', '-o', 'program.wasm', ...since],
-        { cwd: dir, signal, timeout });
-      return await makeArtifact(await fs.readFile(path.join(dir, 'program.wasm')), source);
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
+      await execute(command, ['compiler', '-o', dir], { signal, timeout });
+    } catch (e) {
+      throw new Error(`could not get the compiler: ${e.message}`);   // never the fault of the program
     }
+    const read = (name) => fs.readFile(path.join(dir, name), 'utf8');
+    const names = (await read('names')).trim().split('\n');
+    return {
+      module: await fs.readFile(path.join(dir, 'compiler.wasm')),
+      provided: await Promise.all(names.map(async (name) => [name, await read(`${name}.prim`)])),
+    };
+  });
+}
+
+async function inDirectory(act) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-compile-'));
+  try {
+    return await act(dir);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
-// The compiler found errors in the source, as opposed to not running or being stopped.
-class Rejected extends Error {}
-
-function execute(exe, args, options) {
+function execute([exe, ...given], args, options) {
   return new Promise((resolve, reject) => {
-    execFile(exe, args, options, (err, _stdout, stderr) => {
+    execFile(exe, [...given, ...args], options, (err, _stdout, stderr) => {
       if (!err) return resolve();
       if (err.killed && !options.signal?.aborted) {
         return reject(new Error(`the compiler took longer than ${options.timeout} ms`));

@@ -7,9 +7,14 @@ import { Worker } from 'node:worker_threads';
 // of 4 MB overflows after some ten thousand.
 const STACK_MB = 256;
 
-export function startThread(bytes, { message, ended }, stackMb = STACK_MB) {
-  const worker = new Worker(new URL('./worker.mjs', import.meta.url),
-    { workerData: { bytes }, resourceLimits: { stackSizeMb: stackMb } });
+export const startThread = (bytes, on, stackMb) => startWorker('./worker.mjs', bytes, on, stackMb);
+
+// The thread of the compiler that is written in the language itself (compile-thread.mjs).
+export const startCompiler = (parts, on, stackMb) => startWorker('./compile-worker.mjs', parts, on, stackMb);
+
+function startWorker(file, loaded, { message, ended }, stackMb = STACK_MB) {
+  const worker = new Worker(new URL(file, import.meta.url),
+    { workerData: loaded, resourceLimits: { stackSizeMb: stackMb } });
   worker.on('message', message);
   worker.on('error', (e) => ended(e.code === 'ERR_WORKER_OUT_OF_MEMORY'
     ? 'runtime error: out of memory' : `the program's thread failed: ${e.message}`));
