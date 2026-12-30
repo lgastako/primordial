@@ -204,9 +204,10 @@ inferGroup others ds = runKinds (do
       let scope = env { vars = Map.fromList (zip (map paramName ps) sig.params) }
       in each_ (\t -> kindOf scope t >>= same (if isSynonym then sig.result else KType)) ts
 
--- The kind of what each class is about, from the superclasses and the types of the methods.
-inferClassKinds : Map Name KindSig -> [Decl] -> Map Name Kind
-inferClassKinds sigs ds = foldl (\found (group, _) -> classGroup found group) Map.empty (components nodes)
+-- The kind of what each class is about, from the superclasses and the types of the methods. Also given the kinds of types, and those of
+-- the classes of other modules, which are in the result, too.
+inferClassKinds : Map Name KindSig -> Map Name Kind -> [Decl] -> Map Name Kind
+inferClassKinds sigs known ds = foldl (\found (group, _) -> classGroup found group) known (components nodes)
   where
     nodes = mapMaybe (\case
       DClass _ ctx c v body ->

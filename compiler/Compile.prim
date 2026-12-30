@@ -2,7 +2,7 @@
 module Compile (prepare, compileModule, compileProgram, renderProblem, renderWrong) where
 
 import Bytes (Bytes)
-import Check (Checked(..), Wrong(..), check)
+import Check
 import Desugar (desugar, globalName)
 import Errors (ScopeError(..))
 import Exhaustive (ExhaustiveError(..))
@@ -19,18 +19,18 @@ import Types (renderScheme)
 import Unify (TypeError(..))
 
 -- What comes with the compiler, given the source of the prelude, and the names and sources of the libraries, those first that others import.
-prepare : String -> [(String, String)] -> Result String Load.Base
-prepare source sources = mapErr (renderProblem (oneFile "")) (Load.prepare source sources)
+prepare : String -> [(String, String)] -> Result String Check.Base
+prepare source sources = mapErr (renderWrong (oneFile "")) (Check.prepare source sources)
 
 -- A module of definitions, whatever the type of its main. Also given are the files that the text is made of, and the version of the program that
 -- this one was made from, if there is one.
-compileModule : Load.Base -> Files -> Maybe Old -> String -> Result String Bytes
-compileModule base files old text = mapErr (renderWrong files) (check base old text) >>= generated
+compileModule : Check.Base -> Files -> Maybe Old -> String -> Result String Bytes
+compileModule base files old text = mapErr (renderWrong files) (Check.check base old text) >>= generated
 
 -- A program for the host to run. Its main, and its resume if it has one, must have the types that the host relies on.
-compileProgram : Load.Base -> Files -> Maybe Old -> String -> Result String Bytes
+compileProgram : Check.Base -> Files -> Maybe Old -> String -> Result String Bytes
 compileProgram base files old text = do
-  c <- mapErr (renderWrong files) (check base old text)
+  c <- mapErr (renderWrong files) (Check.check base old text)
   case typeOf c "main" of
     Nothing -> Err (rootFile files <> ": a program needs a definition of 'main : Resolver -> Eff r ()'")
     Just _ -> Ok ()
@@ -40,7 +40,7 @@ compileProgram base files old text = do
   where
     typeOf c name = Map.lookup (Global c.program name) c.types
     entry c name written t = case typeOf c name of
-      Just found | not (hasType c.source found t) -> Err (rootFile files <> ": '" <> name <> "' must have the type " <> written
+      Just found | not (hasType c.context found t) -> Err (rootFile files <> ": '" <> name <> "' must have the type " <> written
         <> ", but it is " <> renderScheme found)
       _ -> Ok ()
     resolver = ofPrelude "Resolver"
@@ -52,7 +52,7 @@ infixr 0 -->
 (-->) : Type -> Type -> Type
 a --> b = TFun noSpan a b
 
-generated : Checked -> Result String Bytes
+generated : Check.Checked -> Result String Bytes
 generated c = desugar c.elaborated >>= \definitions ->
   generate (map (\name -> (name, globalName (Global c.program name))) ["main", "resume"]) definitions
 
@@ -64,13 +64,13 @@ filesOf files m = case m of
   Nothing -> files
   Just name -> oneFile (name <> ".prim")
 
-renderWrong : Files -> Wrong -> String
+renderWrong : Files -> Check.Wrong -> String
 renderWrong files wrong = case wrong of
-  NotLoaded problem -> renderProblem files problem
-  NotInScope es -> scopeErrors files es
-  NotTyped m es -> concatStrings (map (\(TypeError s message) -> renderError (filesOf files m) s (indented message)) es)
-  NotExhaustive m es -> exhaustiveErrors (filesOf files m) es
-  NotNamed es -> exhaustiveErrors files es
+  Check.NotLoaded problem -> renderProblem files problem
+  Check.NotInScope es -> scopeErrors files es
+  Check.NotTyped m es -> concatStrings (map (\(TypeError s message) -> renderError (filesOf files m) s (indented message)) es)
+  Check.NotExhaustive m es -> exhaustiveErrors (filesOf files m) es
+  Check.NotNamed es -> exhaustiveErrors files es
   where
     exhaustiveErrors fs es = concatStrings (map (\(ExhaustiveError s message) -> renderError fs s message) es)
     -- All lines of a message, not only the first.

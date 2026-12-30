@@ -8,6 +8,7 @@ module Primordial.SelfHosted.TypecheckSpec
   ( prop_selfHostedInference
   , prop_selfHostedMistakes
   , spec_selfHostedTypecheck
+  , spec_selfHostedTypecheckAcross
   , spec_selfHostedTypecheckClasses
   , spec_selfHostedTypecheckLong
   , spec_selfHostedTypecheckOurs
@@ -32,6 +33,7 @@ import Test.QuickCheck ( Property
 
 import qualified Data.List as L
 import qualified Data.Map.Strict as Map
+import qualified Data.Set        as Set
 import qualified Data.Text as T
 
 import Primordial.Compile          ( Access( Exported )
@@ -54,14 +56,15 @@ import Primordial.SelfHosted.Run   ( applied
                                    , usingAll
                                    )
 import Primordial.SelfHosted.Shown ( Shown(..) )
-import Primordial.SelfHosted.Typed ( classBasis
+import Primordial.SelfHosted.Typed ( acrossModules
+                                   , classBasis
                                    , cornerPrograms
                                    , genTyped
                                    , newConstructors
                                    , spoiled
                                    , withOlder
                                    )
-import Primordial.Syntax.AST       ( Decl( DData, DFun )
+import Primordial.Syntax.AST       ( Decl( DData, DFun, DSig )
                                    , Module(..)
                                    , Name( Global )
                                    , Span
@@ -79,14 +82,14 @@ import Primordial.Typecheck.Elaborate ( moduleOf )
 -- * Programs with all that they use
 
 -- | The types of the definitions of whole programs, or the errors in them. Those of what comes with the compiler are left out,
--- unless the program begins with @-- all@. This checks the prelude again for each of them, so it is slow.
+-- unless the program begins with @-- all@. What comes with the compiler is checked once for each part of the programs.
 whole :: [Text] -> IO (Either Text [Text])
 whole programs = do
   base  <- preparedBase
   map (map (map renumbered)) . flip inParts programs $ applied typeChecker
     [ "import Check (Checked(..), Wrong(..))", "import Exhaustive (ExhaustiveError(..))", "import Load", "import Map (Map)", "import NewConstructors", "import Parser"
     , "import Syntax (Name(..), Module(..), Decl(..), compilerModules)", "import Unify (TypeError(..))"
-    , "base = " <> base
+    , "base = " <> T.replace "Load.prepare" "Check.prepare" base
     , "outcome : String -> String"
     , "outcome text = case (base, splitOn '\\u{1}' (unpack text)) of"
     , "  (Ok b, [s]) -> outcomeOf (pack s) (Check.check b Nothing (pack s))"
@@ -246,7 +249,7 @@ spec_selfHostedTypecheckClasses = describe "the type checker in the language its
     found <- applied typeChecker
       [ "import Check (Wrong(..))", "import Load"
       , "outcome : String -> String"
-      , "outcome library = case Load.prepare \"module Prelude (yes) where\\nyes = 1\" [(\"List\", library)] of"
+      , "outcome library = case Check.prepare \"module Prelude (yes) where\\nyes = 1\" [(\"List\", library)] of"
       , "  Err e -> show e"
       , "  Ok b -> case Check.check b Nothing \"import List\\nmain = 'c' + 1\" of"
       , "    Ok _ -> \"right\""
@@ -256,6 +259,25 @@ spec_selfHostedTypecheckClasses = describe "the type checker in the language its
       "outcome"
       [ "module List (one) where\none = 1 + " <> x | x <- ["1", "'c'", "(\\1 -> 2) 1"] ]
     found `shouldBe` Right [ "wrong (Nothing, 1)", "wrong (Just \"List\", 1)", "partial (Just \"List\", 1)" ]
+  it "knows the constructors of everything that a module imports" $ do
+    found <- applied typeChecker
+      [ "import Check (Wrong(..))", "import Exhaustive (ExhaustiveError(..))"
+      , "outcome : String -> String"
+      , "outcome text = case map pack (splitOn '\\u{1}' (unpack text)) of"
+      , "  [one, two, program] -> (case Check.prepare \"module Prelude (M(..)) where\\ndata M = N | J M\" [(\"List\", \"module List (L(..)) where\\ndata L = A | B\\n\" <> one), (\"Map\", \"module Map (two) where\\nimport List\\n\" <> two)] of"
+      , "    Err e -> show e"
+      , "    Ok b -> case Check.check b Nothing (\"import List\\nimport Map\\n\" <> program) of"
+      , "      Ok _ -> \"right\""
+      , "      Err (NotExhaustive m es) -> \"partial \" <> show (m, map (\\(ExhaustiveError _ message) -> message) es)"
+      , "      Err e -> show e)"
+      , "  _ -> \"\"" ]
+      "outcome" (map (T.intercalate "\1")
+        [ [ "", "two N = 1\ntwo (J _) = 2", "f List.A = 1\nf List.B = 2\ng N = 1\ng (J _) = 2" ]
+        , [ "one (J _) = 1", "two = 1", "" ], [ "", "two (J _) = 1", "" ], [ "", "two List.A = 1", "" ], [ "", "two = 1", "f List.B = 1" ], [ "", "two = 1", "f N = 1" ] ])
+    let missing m f p = "partial (" <> m <> ", [\"non-exhaustive patterns in '" <> f <> "': not matched: " <> p <> "\"])"
+    found `shouldBe` Right
+      [ "right", missing "Just \"List\"" "one" "N", missing "Just \"Map\"" "two" "N", missing "Just \"Map\"" "two" "B"
+      , missing "Nothing" "f" "A", missing "Nothing" "f" "J _" ]
   it "makes the same of programs with classes, and of wrong ones" $ do
     programs <- filter (isChecked . snd) . judged expectedWhole . (["data T = T\nf = T <> T\ng = T == T\nh = show f", "data T = A | B\ninstance Show T where\n  show A = \"\"", derived <> "\1" <> derived, derived <> "\1data T = A | B", derived <> "\1data T = A | B\nf A = 1", "data T = A | B | C" <> shows' <> "\1data T = A | B" <> shows'] <>) . concat <$> traverse examplesIn
       ["test/Primordial/ClassesSpec.hs"]
@@ -264,6 +286,22 @@ spec_selfHostedTypecheckClasses = describe "the type checker in the language its
   where
     shows'  = "\ninstance Show T where\n  show A = \"a\"\n  show _ = \"b\"\n"
     derived = "data T = A | B | C deriving (Eq, Ord, Show)\nf A = 1\nf _ = 2"
+
+spec_selfHostedTypecheckAcross :: Spec
+spec_selfHostedTypecheckAcross = describe "the type checker in the language itself" $ do
+  it "can check what comes with the compiler by itself, because it has signatures" $ do
+    -- With one missing, the order in which definitions are inferred could depend on it, and with that the errors in a program.
+    let decls = either (const []) (foldMap providedDecls . resolvedProvided) (resolveProgram Exported "t" usingAll)
+        signed = Set.fromList (concat [ ns | DSig _ ns _ <- decls ])
+    length decls `shouldSatisfy` (> 500)
+    [ n | DFun _ n _ <- decls, n `Set.notMember` signed ] `shouldBe` []
+
+  it "makes the same of programs that use much of what was checked before, also after wrong ones" $ do
+    let (right, wrongOnes) = bimap (judged expectedWhole) (judged expectedWhole) acrossModules
+    [ p | p@(_, w) <- right, not ("right" `T.isPrefixOf` w) ] `shouldBe` []
+    [ p | p@(_, w) <- wrongOnes, not (isChecked w) || "right" `T.isPrefixOf` w ] `shouldBe` []
+    -- Each of the parts has some of both, and the same ones again.
+    agree whole (concat (L.transpose [right, wrongOnes, reverse right, reverse wrongOnes]))
 
 spec_selfHostedTypecheckLong :: Spec
 spec_selfHostedTypecheckLong = describe "the type checker in the language itself" $
@@ -289,13 +327,21 @@ spec_selfHostedTypecheckLong = describe "the type checker in the language itself
     agree builtinOnly programs
     map (T.take 5 . snd) programs `shouldBe` ["right", "wrong", "right", "right"]
 
--- | With the parameters for dictionaries numbered in the order in which they come. Their numbers are those of all variables that
--- were made, and the two compilers don't have to make the same ones.
+-- | With the parameters for dictionaries numbered in the order in which they come, in each top-level definition by itself. Their numbers are
+-- those of all variables that were made, and the two compilers don't have to make the same ones: one of them checks each module that
+-- comes with the compiler apart from the others, so definitions in different modules can have the same numbers.
 renumbered :: Text -> Text
-renumbered t = case T.splitOn "\"dictionary " t of
-  []            -> ""
-  start : parts -> T.concat (start : snd (L.mapAccumL number Map.empty parts))
+renumbered = T.intercalate "DFun " . map inOne . foldr definitions [] . T.splitOn "DFun "
   where
+    -- What comes after a local function belongs to the definition around it.
+    definitions t = \case
+      next : rest | not (isGlobal next) -> (t <> "DFun " <> next) : rest
+      others                            -> t : others
+    -- After the span comes the name.
+    isGlobal = T.isPrefixOf ")) (Global " . snd . T.breakOn ")) "
+    inOne t = case T.splitOn "\"dictionary " t of
+      []            -> ""
+      start : parts -> T.concat (start : snd (L.mapAccumL number Map.empty parts))
     number seen part = case T.span isDigit part of
       ("", _)      -> (seen, "\"dictionary " <> part)
       (n, rest) -> let i = Map.findWithDefault (Map.size seen) n seen

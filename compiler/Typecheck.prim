@@ -1,36 +1,69 @@
 -- The types of all definitions of a program, or what is wrong with them, as in the Haskell compiler
 -- (Primordial.Typecheck). The names have to be resolved and the scope checked.
-module Typecheck (typeCheck, typeCheckModule, hasType) where
+module Typecheck (Context, builtin, both, Found(..), evaluated, checkAfter, typeCheck, typeCheckModule, hasType) where
 
 import Classes (withClasses, withInstances, checkDefaults, checkInstance)
 import Deriving (tidySpan)
-import Elaborate (elaborate)
-import Helpers (each, each_, distinct)
+import Elaborate (Methods, Pieces, elaborate, assemble, methodsIn)
+import Helpers (each, each_, distinct, finished)
 import Infer (builtinEnv, extendDecls, inferBlock, extendValues, recording, settle)
 import List (sortOn)
 import Map (Map)
 import Syntax
   ( Span(..), noSpan, Name(..), Module(..), Decl(..), Clause(..), Rhs(..), Body(..), Type(..), Pat(..), Expr(..) )
 import Types (Scheme(..))
-import Unify (TypeError(..), Env(..), ClassInfo(..), Infer, runInfer, asks, local, zonk)
+import Unify (TypeError(..), Env(..), ClassInfo(..), Infer, emptyEnv, extended, newIn, runInfer, asks, local, zonk)
 
--- The errors are in the order of the source.
-typeCheck : Module -> Result [TypeError] (Map Name Scheme)
-typeCheck m = mapOk (\(types, _) -> types) (typeCheckModule m)
+-- What there is to know about checked modules, to check those that import them.
+data Context = Context { env : Env, methods : Methods }
 
--- Also gives the module with what depends on types made explicit, which the passes after this need (see Elaborate).
-typeCheckModule : Module -> Result [TypeError] (Map Name Scheme, Module)
-typeCheckModule m = case runInfer (inferModule m) of
-  (Ok types, [], found) -> Ok (types, elaborate found m)
+-- What every module can use.
+builtin : Context
+builtin = case runInfer emptyEnv Map.empty builtinEnv of
+  (Ok env, _, _) -> Context (newIn env.values emptyEnv env) Map.empty
+  -- Can't happen: there are no mistakes in Builtins.
+  (Err _, _, _) -> Context emptyEnv Map.empty
+
+-- That of the modules in either one. The second can be large.
+both : Context -> Context -> Context
+both new c = Context (extended new.env c.env) (Map.union new.methods c.methods)
+
+-- What is found out about some modules: the types of their definitions and methods, what others have to know that import them,
+-- without what they import themselves, and the definitions with what depends on types made explicit, which the passes after this
+-- need (see Elaborate).
+data Found = Found { types : Map Name Scheme, context : Context, pieces : Pieces }
+
+-- With nothing left to compute, to be kept: that would hold on to the state of the inference, and would be computed in the middle of
+-- something else, where less of the stack is left. The parts of the environment are evaluated by newIn.
+evaluated : Found -> Found
+evaluated found = let env = found.context.env in
+  env.values `seq` env.types `seq` env.cons `seq` env.classes `seq` env.instances `seq` found.context.methods
+    `seq` finished found.types `seq` finished found.pieces `seq` found
+
+-- Checks the declarations of modules, given all that they import. The errors are in the order of the source.
+checkAfter : Context -> [Decl] -> Result [TypeError] Found
+checkAfter before ds = case runInfer before.env before.methods (inferDecls before.env ds) of
+  (Ok (types, env), [], found) ->
+    Ok (Found types (Context (newIn types before.env env) (finished (Map.difference (methodsIn found) before.methods))) (elaborate found ds))
   (Ok _, errors, _) -> Err (sorted errors)
   (Err e, errors, _) -> Err (sorted (errors ++ [e]))
   where
     -- A mistake in a synonym is found again wherever the synonym is used.
     sorted es = sortOn (\(TypeError (Span start _) _) -> start) (distinct (map (\(TypeError s message) -> TypeError (tidySpan s) message) es))
 
-inferModule : Module -> Infer (Map Name Scheme)
-inferModule (Module _ _ ds) = do
-  (env3, instances) <- declared ds
+-- For a module that imports nothing.
+typeCheck : Module -> Result [TypeError] (Map Name Scheme)
+typeCheck m = mapOk (\(types, _) -> types) (typeCheckModule m)
+
+typeCheckModule : Module -> Result [TypeError] (Map Name Scheme, Module)
+typeCheckModule (Module header is ds) = mapOk (\found -> (found.types, Module header is (assemble [found.pieces]))) (checkAfter builtin ds)
+
+-- The types, and what is in scope after these declarations.
+inferDecls : Env -> [Decl] -> Infer (Map Name Scheme, Env)
+inferDecls before ds = do
+  env1 <- extendDecls before ds
+  env2 <- local (\_ -> env1) (withClasses ds)
+  (env3, instances) <- local (\_ -> env2) (withInstances ds)
   local (\_ -> env3) (do
     types <- inferBlock ds
     local (extendValues types) (do
@@ -38,27 +71,22 @@ inferModule (Module _ _ ds) = do
       each_ checkInstance instances)
     -- The types of definitions that weren't generalised can depend on all of the module.
     _ <- recording (settle False)
-    map Map.fromList (each (\(n, Forall vs ps t) -> map (\t2 -> (n, Forall vs ps t2)) (zonk t))
-      (Map.toList (Map.union types (methodTypes env3)))))
+    final <- map Map.fromList (each (\(n, Forall vs ps t) -> map (\t2 -> (n, Forall vs ps t2)) (zonk t))
+      (Map.toList (Map.union types (methodTypes env3))))
+    pure (final, extendValues final env3))
   where
     methodTypes : Env -> Map Name Scheme
-    methodTypes env = Map.fromList (concatMap (\info -> info.methods) (Map.elems env.classes))
+    methodTypes env = Map.fromList (concatMap (\info -> info.methods) (Map.elems (Map.difference env.classes before.classes)))
 
--- What is in scope because of the declarations of a module, and its instances.
-declared ds = do
-  env0 <- builtinEnv
-  env1 <- extendDecls env0 ds
-  env2 <- local (\_ -> env1) (withClasses ds)
-  local (\_ -> env2) (withInstances ds)
-
--- Whether a definition of a checked module, whose type is given, can be used at another type, for some choice of the variables in that.
+-- Whether a definition of a checked module, whose type is given, can be used at another type, for some choice of the variables in that. The
+-- context has what that type needs.
 -- This infers a definition that does so:
 --
 --   probe = let accept : t -> ()
 --               accept _ = ()
 --           in accept value
-hasType : Module -> Scheme -> Type -> Bool
-hasType (Module _ _ ds) scheme t = case runInfer probed of
+hasType : Context -> Scheme -> Type -> Bool
+hasType c scheme t = case runInfer (extendValues (Map.singleton value scheme) c.env) c.methods probed of
   (Ok _, [], _) -> True
   _ -> False
   where
@@ -70,8 +98,6 @@ hasType (Module _ _ ds) scheme t = case runInfer probed of
       , DFun noSpan accept [Clause noSpan [PWild noSpan] (unguarded (ETuple noSpan []))] ]
       (EApp noSpan (EVar noSpan accept) (EVar noSpan value))))]
     probed = do
-      (env, _) <- declared ds
-      local (\_ -> extendValues (Map.singleton value scheme) env) (do
-        _ <- inferBlock [probe]
-        _ <- recording (settle False)
-        pure ())
+      _ <- inferBlock [probe]
+      _ <- recording (settle False)
+      pure ()

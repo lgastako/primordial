@@ -10,14 +10,14 @@
 -- dictionaries. A method takes its implementation out of a dictionary, but where the instance is known, its function is
 -- called directly.
 module Elaborate
-  ( Dict(..), Use(..), At, Record(..), DictType(..), InstanceDict(..), Evidence, noEvidence
+  ( Dict(..), Use(..), At, Record(..), DictType(..), InstanceDict(..), Origin(..), Methods, Evidence, noEvidence, methodsIn
   , addRecord, addUse, addParameters, addGroup, addFound, addDictType, addInstance, addFunction, parametersAt
-  , bindName, superName, elaborate
+  , bindName, superName, Pieces, elaborate, assemble
   ) where
 
 import Map (Map)
 import Syntax
-  ( Span, noSpan, Name(..), unName, isConName, moduleOf, preludeModule, Module(..), Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
+  ( Span, noSpan, Name(..), unName, isConName, moduleOf, preludeModule, Decl(..), ConDecl(..), Clause(..), Rhs(..), Body(..)
   , Guard(..), Type(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), patSpan )
 
 -- Where something is: the module of the definition, because positions in different modules can be the same,
@@ -53,6 +53,12 @@ data DictType = DictType Name [Name] [Name] deriving (Eq, Show)
 -- functions for the methods.
 data InstanceDict = InstanceDict Name [Name] Name [Dict] [Name] deriving (Eq, Show)
 
+-- Where a function for a method comes from: the default in its class, or an instance that is written or derived.
+data Origin = Default | Written | Derived deriving (Eq, Show)
+
+-- The function for a method in an instance, by what the dictionary of the instance is called and the method.
+type Methods = Map (Name, Name) Name
+
 data Evidence = Evidence
   { -- Which record an access or update is about
     records : Map At Record
@@ -65,15 +71,19 @@ data Evidence = Evidence
   , found : Map Int Dict
     -- These three have the latest first
   , dictTypes : [DictType]
-  , instances : [InstanceDict]
+  , instances : [(Origin, InstanceDict)]
     -- Those for the methods of instances, and the defaults
-  , functions : [Decl]
-    -- The function for a method in an instance
-  , methods : Map (Name, Name) Name
+  , functions : [(Origin, Decl)]
+    -- Also those of the modules before
+  , methods : Methods
   }
 
-noEvidence : Evidence
-noEvidence = Evidence Map.empty Map.empty Map.empty Map.empty Map.empty [] [] [] Map.empty
+-- Nothing has been found out, except for the methods of the modules before.
+noEvidence : Methods -> Evidence
+noEvidence before = Evidence Map.empty Map.empty Map.empty Map.empty Map.empty [] [] [] before
+
+methodsIn : Evidence -> Methods
+methodsIn ev = ev.methods
 
 -- The maps are evaluated, because this happens thousands of times before anything looks at them.
 
@@ -96,12 +106,12 @@ addDictType : DictType -> Evidence -> Evidence
 addDictType t ev = (\ts -> ev { dictTypes = t :: ts }) $! ev.dictTypes
 
 -- Also given the methods with their functions.
-addInstance : InstanceDict -> [(Name, Name)] -> Evidence -> Evidence
-addInstance i@(InstanceDict n _ _ _ _) fs ev = (\m -> (\is -> ev { instances = i :: is, methods = m }) $! ev.instances)
+addInstance : Origin -> InstanceDict -> [(Name, Name)] -> Evidence -> Evidence
+addInstance from i@(InstanceDict n _ _ _ _) fs ev = (\m -> (\is -> ev { instances = (from, i) :: is, methods = m }) $! ev.instances)
   $! foldl (\found (f, g) -> Map.insert (n, f) g found) ev.methods fs
 
-addFunction : Decl -> Evidence -> Evidence
-addFunction d ev = (\ds -> ev { functions = d :: ds }) $! ev.functions
+addFunction : Origin -> Decl -> Evidence -> Evidence
+addFunction from d ev = (\ds -> ev { functions = (from, d) :: ds }) $! ev.functions
 
 parametersAt : At -> Evidence -> [Name]
 parametersAt at ev = Map.findWithDefault [] at ev.abstracts
@@ -118,13 +128,42 @@ superName c s = Global (moduleOf c) (moduleOf s <> "." <> unName s <> " of " <> 
 dictName : Name -> Name
 dictName c = Global (moduleOf c) ("dictionary of " <> unName c)
 
+-- The elaborated definitions of some modules that were checked together, by what they are, because definitions of the same kind
+-- are next to each other in a program (see assemble).
+data Pieces = Pieces
+  { own : [Decl]
+    -- The functions for methods
+  , derived : [Decl]
+  , written : [Decl]
+  , defaults : [Decl]
+    -- What takes dictionaries apart, and the dictionaries
+  , classes : [Decl]
+  , derivedDicts : [Decl]
+  , writtenDicts : [Decl]
+  } deriving (Eq)
+
+-- The definitions of a program, given the pieces of its modules, those first that others import. The order is that of the
+-- Haskell compiler, which checks all modules together: what was found out last comes first there, except for what the
+-- modules define themselves.
+assemble : [Pieces] -> [Decl]
+assemble ps = concat (map (\p -> p.own) ps ++ concatMap (\part -> map part latest)
+    [ \p -> p.derived, \p -> p.written, \p -> p.defaults, \p -> p.classes, \p -> p.derivedDicts, \p -> p.writtenDicts ])
+  where latest = reverse ps
+
 -- The result is only computed as far as it is needed.
-elaborate : Evidence -> Module -> Module
-elaborate ev (Module header is ds) = Module header is (concat
-    [ map top (filter (\d -> not (isClassDecl d)) (ds ++ ev.functions))
-    , concatMap classDecls ev.dictTypes
-    , map instanceDecl ev.instances ])
+elaborate : Evidence -> [Decl] -> Pieces
+elaborate ev ds = Pieces
+    { own = map top (filter (\d -> not (isClassDecl d)) ds)
+    , derived = map top (from Derived ev.functions)
+    , written = map top (from Written ev.functions)
+    , defaults = map top (from Default ev.functions)
+    , classes = concatMap classDecls ev.dictTypes
+    , derivedDicts = map instanceDecl (from Derived ev.instances)
+    , writtenDicts = map instanceDecl (from Written ev.instances) }
   where
+    from : Origin -> [(Origin, a)] -> [a]
+    from wanted found = mapMaybe (\(o, x) -> if o == wanted then Just x else Nothing) found
+
     isClassDecl d = case d of
       DClass _ _ _ _ _ -> True
       DInstance _ _ _ _ _ _ -> True

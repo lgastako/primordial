@@ -157,7 +157,7 @@ spec_selfHostedCompileMain :: Spec
 spec_selfHostedCompileMain = describe "the compiler in the language itself" $
   it "accepts the same types for main and resume" $ do
     let results = judged expected (map T.unlines programs)
-        (right, wrong) = splitAt 9 results
+        (right, wrong) = splitAt 10 results
     [ p | p <- right, isWrong (snd p) ] `shouldBe` []
     [ p | p <- wrong, not (isWrong (snd p)) ] `shouldBe` []
     agree compiled results
@@ -167,6 +167,7 @@ spec_selfHostedCompileMain = describe "the compiler in the language itself" $
       , ["main : a -> b", "main = main", "resume : a -> b -> c", "resume = resume"], ["main : Resolver -> Eff {Console | r} ()", "main _ = pure ()", "resume : Resolver -> Wire -> Eff {Tui} ()", "resume _ _ = pure ()"]
       , ["main : Monad m => Resolver -> m ()", "main _ = pure ()"], ["type Go = Resolver -> Eff {Self} ()", "main : Go", "main _ = pure ()"], ["main : a -> Eff r b", "main = main"]
       , ["module Demo () where", "main : Resolver -> Eff r ()", "main _ = pure ()"]
+      , ["class Monad m => Host m where", "  none : m ()", "instance Host (Eff r) where", "  none = pure ()", "main : Host m => Resolver -> m ()", "main _ = none"]
         -- Wrong ones
       , ["main = 1"], ["f = 1"], ["module Demo () where", "import Other", "f = 1", "module Other (main) where", "main : Resolver -> Eff r ()", "main _ = pure ()"], ["main : Resolver -> Eff r Int", "main _ = pure 1"]
       , ["main : Resolver -> Maybe ()", "main _ = Nothing"], ["main : Resolver -> Eff r ()", "main _ = pure ()", "resume = 1"], ["main : Resolver -> Eff r ()", "main _ = pure ()", "resume : Resolver -> Eff r ()", "resume = main"]

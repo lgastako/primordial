@@ -5,6 +5,7 @@
 module Primordial.SelfHosted.CodegenSpec
   ( prop_selfHostedCode
   , spec_selfHostedCode
+  , spec_selfHostedCodeAcross
   , spec_selfHostedCodeClasses
   , spec_selfHostedCodeCodegen
   , spec_selfHostedCodeEff
@@ -57,12 +58,14 @@ import Primordial.SelfHosted.Run      ( applied
 import Primordial.SelfHosted.Shown    ( shown
                                       , shownArg
                                       )
-import Primordial.SelfHosted.Typed    ( classBasis
+import Primordial.SelfHosted.Typed    ( acrossModules
+                                      , classBasis
                                       , cornerPrograms
                                       , genTyped
                                       )
 import Primordial.Syntax.AST          ( Module
                                       , compilerModules
+                                      , preludeModule
                                       )
 import Primordial.Typecheck           ( typeCheckModule )
 
@@ -73,7 +76,7 @@ whole programs = do
   base <- preparedBase
   flip inParts programs $ applied codeGenerator
     [ "import Check (Checked(..))", "import Load", "import Desugar", "import Strictness", "import Generate", "import Bytes", "import Syntax (compilerModules)"
-    , "base = " <> base
+    , "base = " <> T.replace "Load.prepare" "Check.prepare" base
     , "outcome : String -> String"
     , "outcome s = case base of"
     , "  Err _ -> \"no base\""
@@ -265,6 +268,14 @@ spec_selfHostedCode = describe "code generation in the language itself" $
   it "makes the same of programs for each of its parts" $ do
     let programs = those expectedWhole wholeCorners
     [ p | p <- wholeCorners, p `notElem` map fst programs ] `shouldBe` []
+    agree whole programs
+
+spec_selfHostedCodeAcross :: Spec
+spec_selfHostedCodeAcross = describe "code generation in the language itself" $
+  it "makes the same of all combinations of libraries, and of programs that use much of them" $ do
+    let libraries = filter (/= preludeModule) compilerModules
+        programs  = those expectedWhole ([ T.unlines ([ "import " <> n | n <- ns ] <> ["main = 1"]) | ns <- reverse (subsequences libraries) ] <> fst acrossModules)
+    length programs `shouldBe` 2 ^ length libraries + length (fst acrossModules)
     agree whole programs
 
 -- The programs in our specs. These are separate, so that they can run at the same time.

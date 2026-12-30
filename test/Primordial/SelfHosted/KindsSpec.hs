@@ -130,7 +130,7 @@ kindsOf programs = do
     , "  let"
     , "    own = inferKinds others ds"
     , "    types = Map.union own (Map.union others builtin)"
-    , "    classes = inferClassKinds types ds"
+    , "    classes = inferClassKinds types Map.empty ds"
     , "    plain sig = (sig.params, sig.result)"
     , "    vars t = map (\\(given, k) -> varKinds (\\n -> Map.lookup n types) (\\c -> Map.lookup c classes) given k t)"
     , "      [(Map.empty, KType), (Map.fromList [(Name \"a\", KRow), (Name \"f\", KFun KType KType)], KFun KType KType)]"

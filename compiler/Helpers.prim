@@ -1,5 +1,5 @@
 -- Small functions that several passes of the compiler need.
-module Helpers (each, each_, foldEach, when, distinct, startsWith, count) where
+module Helpers (each, each_, foldEach, when, distinct, finished, startsWith, count) where
 
 import Set (Set)
 
@@ -28,6 +28,10 @@ distinct xs = go Set.empty xs
   where
     go _ [] = []
     go seen (x :: rest) = if Set.member x seen then go seen rest else x :: go (Set.insert x seen) rest
+
+-- The same value, but all of it is evaluated once any of it is needed.
+finished : Eq a => a -> a
+finished x = (x == x) `seq` x
 
 startsWith : Char -> String -> Bool
 startsWith c s = case unpack s of

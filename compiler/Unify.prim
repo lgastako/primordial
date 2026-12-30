@@ -8,7 +8,7 @@
 -- Rigid variables, which come from signatures, have levels too. Only a variable of the same level or a deeper one can
 -- stand for a type with one of them in it, so it can't escape from the definition that has the signature.
 module Unify
-  ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Given(..), Wanted(..), Env(..), emptyEnv
+  ( TypeError(..), TypeInfo(..), kindsOf, ConInfo(..), ClassInfo(..), InstInfo(..), Given(..), Wanted(..), Env(..), emptyEnv, extended, newIn
   , Pending(..), Infer, runInfer, foundErrors, attempt, failWith, report, asks, local, evidence, noted, place
   , postpone, takePending, want, wantAgain, takeWanted
   , freshId, freshMeta, inLevel, currentLevel, levelOf, lowerTo
@@ -16,8 +16,8 @@ module Unify
   , openRow, openFor, unify
   ) where
 
-import Elaborate (Dict(..), Evidence, At, noEvidence)
-import Helpers (each, each_, when)
+import Elaborate (Dict(..), Evidence, Methods, At, noEvidence)
+import Helpers (each, each_, when, finished)
 import Kinds (Kind(..), KindSig(..))
 import Map (Map)
 import Set (Set)
@@ -33,6 +33,7 @@ data TypeInfo
   = DataType KindSig [Bool]
   -- With its parameters and what it stands for, wherever it is used
   | Synonym KindSig [Name] Type
+  deriving (Eq)
 
 kindsOf : TypeInfo -> KindSig
 kindsOf info = case info of
@@ -40,11 +41,11 @@ kindsOf info = case info of
   Synonym sig _ _ -> sig
 
 -- A constructor: its type and number of arguments, in a record their names, and the type that it belongs to.
-data ConInfo = ConInfo { scheme : Scheme, arity : Int, fields : [Name], owner : Name }
+data ConInfo = ConInfo { scheme : Scheme, arity : Int, fields : [Name], owner : Name } deriving (Eq)
 
 -- The kind of what a class is about, its superclasses, the types of the methods (the first variable is that of the
 -- class, and the first constraint that it is in the class), and those that have a default.
-data ClassInfo = ClassInfo { kind : Kind, supers : [Name], methods : [(Name, Scheme)], defaults : Set Name }
+data ClassInfo = ClassInfo { kind : Kind, supers : [Name], methods : [(Name, Scheme)], defaults : Set Name } deriving (Eq)
 
 -- instance Eq a => Eq [a]: what its dictionary is called, the variables that the constructor is applied to, and the
 -- context.
@@ -73,6 +74,26 @@ data Env = Env
 
 emptyEnv : Env
 emptyEnv = Env Map.empty Map.empty Map.empty mainModule Map.empty Map.empty [] Map.empty
+
+-- With the declarations of other modules as well.
+extended : Env -> Env -> Env
+extended others env = env
+  { values = Map.union others.values env.values
+  , types = Map.union others.types env.types
+  , cons = Map.union others.cons env.cons
+  , classes = Map.union others.classes env.classes
+  , instances = Map.union others.instances env.instances }
+
+-- Only what isn't in the first one, with these definitions, which can replace built-in ones of the same name. All of it is
+-- evaluated, because environments are kept for as long as the compiler runs: otherwise they would keep the state of the
+-- inference that they come from.
+newIn : Map Name Scheme -> Env -> Env -> Env
+newIn new before env = emptyEnv
+  { values = finished new
+  , types = finished (Map.difference env.types before.types)
+  , cons = finished (Map.difference env.cons before.cons)
+  , classes = finished (Map.difference env.classes before.classes)
+  , instances = finished (Map.difference env.instances before.instances) }
 
 -- Fields of a value whose type isn't known yet, so neither is which record it is: where, the type of the value, what
 -- those of the fields have to be, and the constructors in scope that have these fields.
@@ -115,9 +136,10 @@ instance Monad Infer where
     Good x st2 -> run (f x) env st2
     Bad e st2 -> Bad e st2)
 
--- Also gives the errors that inference went on after, in order, and what was found out for later passes.
-runInfer : Infer a -> (Result TypeError a, [TypeError], Evidence)
-runInfer m = case run m emptyEnv (St 0 0 Map.empty Map.empty Map.empty [] [] [] noEvidence) of
+-- Given what is in scope because of other modules, and their methods. Also gives the errors that inference went on after, in
+-- order, and what was found out for later passes.
+runInfer : Env -> Methods -> Infer a -> (Result TypeError a, [TypeError], Evidence)
+runInfer env methods m = case run m env (St 0 0 Map.empty Map.empty Map.empty [] [] [] (noEvidence methods)) of
   Good x st -> (Ok x, reverse st.errors, st.notes)
   Bad e st -> (Err e, reverse st.errors, st.notes)
 

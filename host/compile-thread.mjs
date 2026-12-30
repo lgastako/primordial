@@ -18,7 +18,7 @@ export async function load({ module, provided }) {
     rt = await Runtime.fromBytes(module);
     const [[, prelude], ...libraries] = provided;
     const pairs = libraries.map(([name, source]) => rt.mkCon(0, [rt.mkStr(name), rt.mkStr(source)]));
-    // This evaluates the prelude as far as it can without a program, once for all.
+    // This reads and checks the prelude, once for all. A library is checked when the first program needs it.
     compile = rt.apply(rt.apply(rt.global('main'), rt.mkStr(prelude)), arrayToList(rt, pairs));
     return { ready: true };
   } catch (e) {

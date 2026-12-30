@@ -101,7 +101,7 @@ function said({ bytes, error }, who) {
 
 // The compiler that is written in the language itself, in a thread of its own (compile-thread.mjs),
 // which is started when it is first needed and then kept, because the prelude has to be
-// read only once. It is not used again after a failure: a trap can leave values behind that are only
+// read and checked only once. It is not used again after a failure: a trap can leave values behind that are only
 // half evaluated.
 //
 //   startCompiler   like startThread in program.mjs

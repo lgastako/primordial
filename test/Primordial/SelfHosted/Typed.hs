@@ -6,7 +6,8 @@
 -- | Programs for testing type checkers. Every expression is made for a type, so most programs are right, and
 -- 'spoiled' then makes a mistake in one.
 module Primordial.SelfHosted.Typed
-  ( classBasis
+  ( acrossModules
+  , classBasis
   , cornerPrograms
   , genTyped
   , newConstructors
@@ -555,6 +556,26 @@ withOlder src = do
       | Just rest <- T.stripPrefix "| " (T.stripStart l), T.any C.isAsciiUpper (T.take 1 rest) =
           (\k -> if k > 0 then Just l else Nothing) <$> choose (0, 2 :: Int)
       | otherwise = pure (Just l)
+
+-- | Programs that use much of what comes with the compiler, which the compiler in the language itself has checked before: right and wrong ones.
+acrossModules :: ([Text], [Text])
+acrossModules = (map T.unlines
+  [ [ "class Monad m => Logs m where", "  note : String -> m ()", "  notes : [String] -> m ()", "  notes xs = foldr (\\x rest -> note x >>= \\_ -> rest) (pure ()) xs", "data W a = W [String] a deriving (Eq, Ord, Show)", "instance Functor W where", "  map f (W l a) = W l (f a)", "instance Pointed W where", "  pure a = W [] a", "instance Applicative W where", "  W l f <*> W k a = W (l ++ k) (f a)", "instance Monad W where", "  W l a >>= f = case f a of", "    W k b -> W (l ++ k) b", "instance Logs W where", "  note s = W [s] ()", "twice m = do", "  note \"a\"", "  x <- m", "  notes [\"b\", \"c\"]", "  pure (x, x)", "main = show (twice (W [] 1))" ]
+  , [ "import Map (Map)", "import Set (Set)", "import Bytes (Bytes)", "data T k = T (Map k (Maybe [k])) (Result k Bool) | U (k, Ordering) deriving (Eq, Show)", "data V a = V Bytes (Maybe a) | N (V [a]) deriving (Eq, Ord)", "data P f = P (f Int)", "f t u = (t == u, show t, V Bytes.empty (Just 1) < N (V Bytes.empty Nothing))", "g : Ord a => a -> Set a -> Map a Int", "g x s = Map.insert x 1 (Set.toMap (\\_ -> 2) s)", "main = f (U (1, LT)) (T (g' 1) (Ok True))", "g' x = Map.singleton x (Just [x])" ]
+  , [ "import Map (Map)", "import Set (Set)", "class Sized a where", "  sizeOf : a -> Int", "  sizeOf _ = 1", "  isSmall : a -> Bool", "  isSmall x = sizeOf x < 10", "instance Sized (Map k v) where", "  sizeOf m = Map.size m", "instance Sized (Set a) where", "  sizeOf s = Set.size s", "instance Sized Int where", "instance Sized a => Sized (Maybe a) where", "  sizeOf m = fromMaybe 0 (map sizeOf m)", "instance (Sized a, Sized b) => Sized (a, b) where", "  sizeOf (a, b) = sizeOf a + sizeOf b", "main = (sizeOf (Just 1, Map.fromList [(1, Set.empty)]), isSmall (Set.fromList (unpack \"\")), isSmall 'c')", "instance Sized Char where" ]
+  , [ "class Functor f => Shape f where", "  shape : f a -> f ()", "  shape x = map (\\_ -> ()) x", "instance Shape Maybe where", "instance Shape [] where", "  shape xs = replicate (length xs) ()", "class (Ord a, Show a) => Key a where", "  key : a -> String", "  key x = if x == x && x <= x then show x else \"\"", "instance Key Int where", "instance Key a => Key [a] where", "  key xs = concatStrings (map key xs)", "same : Key a => a -> a -> Bool", "same x y = key x == key y && compare x y == EQ", "main = (shape (Just 1), shape [1], same [1] [2])" ]
+  , [ "type Go r = Eff {Console | r}", "type Logged = Eff {Console, Llm}", "data Job {r} a = Job (Eff r a) | Both (Job r a) (Job r a)", "run : Job r a -> Eff r a", "run (Job e) = e", "run (Both a b) = run a >>= \\_ -> run b", "say : Handle Console -> String -> Go r ()", "say h s = consolePrint h s", "both : Handle Console -> Logged Int -> Logged Int", "both h e = do", "  say h \"a\"", "  x <- run (Job e)", "  say h (show x)", "  pure (x + 1)", "main : Resolver -> Eff r ()", "main res = resolve res console \"Terminal\" >>= \\case", "  Ok h -> pure ()", "  Err _ -> pure ()" ]
+  , [ "import Prelude hiding (Maybe(..), Eq(..), (<>), map)", "class Eq a where", "  (==) : a -> a -> Bool", "data Maybe a = Just a | Nothing deriving (Show)", "instance Eq Int where", "  a == b = a Prelude.== b", "instance Eq (Prelude.Maybe a) where", "  _ == _ = True", "a <> b = Just (a == b)", "map f x = f x", "main = (1 <> 2, Prelude.Just 1 <> Prelude.Nothing, Prelude.map show [1], 1 < 2)" ]
+  , [ "import List", "import Handlers (Clause, on, handling)", "data Card = Card { rank : Int, suit : Suit } deriving (Eq, Ord, Show)", "data Suit = Clubs | Hearts deriving (Eq, Ord, Show)", "instance Semigroup Card where", "  a <> b = if a < b then b else a { suit = b.suit }", "best cs = List.sortOn (\\c -> (c.suit, 0 - c.rank)) cs", "quiet : [Clause r]", "quiet = []", "main = show (best [Card 1 Hearts, Card { rank = 2, suit = Clubs } <> Card 3 Clubs])" ]
+  , [ "module Demo () where", "import Other", "import Map", "f x = Other.g x (Map.singleton x Other.zero)", "main = f 1 == f 2", "module Other (g, zero, Tree(..)) where", "import Map (Map)", "data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Eq, Ord, Show)", "instance Functor Tree where", "  map _ Leaf = Leaf", "  map f (Node l x r) = Node (map f l) (f x) (map f r)", "zero = Node Leaf 0 Leaf", "g : Ord k => k -> Map k (Tree Int) -> Maybe (Tree String)", "g k m = map (map show) (Map.lookup k m)" ] ], map T.unlines
+  [ [ "data F = F (Int -> Int) deriving (Eq)", "f = F (\\x -> x) == F (\\x -> x)", "g = show (\\x -> x)", "h = Just (\\x -> x) == Nothing" ]
+  , [ "import Map (Map)", "class Monad m => M m where", "  m : m Int", "instance M Maybe where", "  m = Just 'c'", "instance M (Map k) where", "  m = Map.empty", "instance M [] where", "f = Map.fromList [(F, 1)]", "data F = F" ]
+  , [ "class Functor f => C f where", "  c : f -> Int", "class Eq a => D a where", "  d : a Int -> Int", "data T {r} = T (Eff {Console | r} ())", "f : T Int -> Maybe", "f x = x", "g : Eff Int ()", "g = pure ()" ]
+  , [ "f m = case m of", "  Just LT -> 1", "  Nothing -> 2", "g (Ok (x :: _)) = x", "g (Err _) = 1" ]
+  , [ "import List", "f = List.sort 'c'", "g = undecided", "  where undecided = show (pure 1)", "h : a -> String", "h x = show [x]", "k = 1 + \"a\"", "l = k <> show (Err 1)" ]
+  , [ "import List", "f m = case m of", "  Just x -> List.sort x", "g o = case o of", "  LT -> 1", "  GT -> 2" ]
+  , [ "import Set", "f s = case Set.toList s of", "  [x] | x > 1 -> x", "  [] -> 0", "main = f (Set.fromList [1])" ]
+  , [ "class Ord a => Rank a where", "  rank : a -> Int", "data T = T deriving (Eq)", "instance Rank T where", "  rank _ = 1", "instance Rank (Eff r a) where", "  rank _ = 2" ] ])
 
 -- | Programs with their older versions: those with catch-alls to report, and others.
 newConstructors :: ([(Text, Text)], [(Text, Text)])

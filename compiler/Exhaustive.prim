@@ -8,7 +8,7 @@
 -- An equation or alternative only covers something if its guards end in a catch-all, which is otherwise or True. There is no
 -- attempt to prove that x < 0 and x >= 0 cover everything.
 module Exhaustive
-  ( ExhaustiveError(..), checkExhaustive, sorted
+  ( ExhaustiveError(..), checkExhaustive, checkExhaustiveAfter, sorted
   , SPat(..), Cons, consOf, siblingsOf, simplify, specialise ) where
 
 import Builtins (dataTypes)
@@ -113,9 +113,13 @@ showPat isArgument p = case p of
 
 -- The matches that don't cover every case, in the order of the source, given the name that otherwise has.
 checkExhaustive : Name -> Module -> [ExhaustiveError]
-checkExhaustive otherwiseName (Module _ _ ds) = sorted (go [] (map PartDecl ds))
+checkExhaustive otherwiseName (Module _ _ ds) = checkExhaustiveAfter Map.empty otherwiseName ds
+
+-- The same for definitions that use those of other modules, given the constructors of these.
+checkExhaustiveAfter : Cons -> Name -> [Decl] -> [ExhaustiveError]
+checkExhaustiveAfter others otherwiseName ds = sorted (go [] (map PartDecl ds))
   where
-    known = Map.union (consOf ds) (consOf dataTypes)
+    known = Map.union (consOf ds) (Map.union others (consOf dataTypes))
 
     go : [ExhaustiveError] -> [Part] -> [ExhaustiveError]
     go found [] = reverse found

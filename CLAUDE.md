@@ -686,7 +686,15 @@ dropping v0 is an issue of its own.
 - **`Exhaustive.prim`** and **`NewConstructors.prim`** go through the program with an explicit list of what is left (`Parts.prim`), because a long `do` is a
   deep nesting by then. `Exhaustive` only takes elaborated modules.
 - **`Check.prim`** is `checkProgramWith` of v0: from a text to a checked program, or the errors of the first pass that finds any (`Wrong`).
-  - A small program takes some 0.12 s in Node, almost all of it for the prelude, the chat bot 0.27 s and the compiler itself (240 KB) 2.7 s.
+  - **What comes with the compiler is checked once** (`prepare`), each module by itself: the prelude at the start, a library when the first program needs it.
+    What is kept of each is a `Part`. v0 checks it all again with every program, on purpose: so the tests that compare them also show that
+    checking it apart makes no difference.
+  - That works because **every definition in `prelude/` has a signature**, also private ones (a test sees to it). Without them, the order in which a
+    program's definitions are inferred could depend on what is in the prelude, and with that the errors.
+  - What a part keeps has to be evaluated (`evaluated`, `finished`), or it holds on to the state of the inference.
+  - v0 has definitions of the same kind next to each other, of all modules (`assemble` in `Elaborate.prim`). The parts are joined in that order.
+  - Definitions of the prelude can replace built-in ones of the same name (`>=`), so what a part defines counts, not only what is new.
+  - Getting ready takes some 0.24 s in Node. After that, checking a small program takes a few milliseconds.
   - `SelfHosted/TypecheckSpec` compares types, errors and elaborated modules: of whole programs with the prelude, and of many more with a small prelude of their own (`classes` in `Typed`).
     The numbers in the names of dictionary parameters can differ from v0's, so it numbers them again.
   - `test/Primordial/SelfHosted/Typed.hs` makes expressions for given types, and then exchanges a name or a literal for another. What random programs
@@ -1088,7 +1096,7 @@ The compiler endpoint has v0 (`primordial build --program`, by the executable th
   endpoints, and the boundary has nothing to do with it. The host knows that a `Bytes` is one string in a constructor.
 - `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it for that,
   which takes 1.5 s, so the endpoint starts with it as soon as it is resolved (`prepare`).
-- **Its thread is kept**, because the prelude is read only once, and compiles one program at a time. Cancelling, the
+- **Its thread is kept**, because the prelude is read and checked only once, and compiles one program at a time. Cancelling, the
   binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
 - Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses, which v0 accepts, so with `"both"` that is reported
   as a disagreement.

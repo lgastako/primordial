@@ -1,14 +1,20 @@
 -- From the text of a program to a checked one, or what is wrong with it: all that Primordial.Compile does in the Haskell
 -- compiler before it generates code.
-module Check (Checked(..), Wrong(..), check) where
+--
+-- What comes with the compiler is checked only once, each module by itself, and what others have to know about it is kept. The Haskell
+-- compiler checks it together with each program. That makes no difference: all definitions in it have signatures, so nothing about them depends on
+-- how they are used, and nothing in a program can refer to one before its type is known. (SelfHosted/TypecheckSpec sees to that.)
+module Check (Checked(..), Wrong(..), Base, prepare, check) where
 
+import Elaborate (Pieces, assemble)
 import Errors (ScopeError)
-import Exhaustive (ExhaustiveError, checkExhaustive)
+import Exhaustive (ExhaustiveError, Cons, consOf, checkExhaustiveAfter)
+import Helpers (finished)
 import Load
 import Map (Map)
 import NewConstructors (Old, checkNewConstructors)
-import Syntax (Name(..), Module(..), nameOfModule, preludeModule, mainModule)
-import Typecheck (typeCheckModule)
+import Syntax (Name(..), Module(..), Decl, nameOfModule, preludeModule, mainModule)
+import Typecheck (Context, Found(..), builtin, both, evaluated, checkAfter)
 import Types (Scheme)
 import Unify (TypeError)
 
@@ -16,8 +22,8 @@ import Unify (TypeError)
 data Checked = Checked
   { -- What code is generated from (see Elaborate)
     elaborated : Module
-    -- As it was before the types were checked, with resolved names
-  , source : Module
+    -- What the types of the program can refer to
+  , context : Context
     -- The first module, whose main counts
   , program : String
   , types : Map Name Scheme
@@ -33,35 +39,85 @@ data Wrong
   | NotNamed [ExhaustiveError]
   deriving (Eq, Show)
 
+-- A module that comes with the compiler, or a program without those. The context doesn't have what it imports.
+data Part = Part { found : Found, cons : Cons }
+
+-- What comes with the compiler. A library is checked when the first program needs it.
+data Base = Base { loaded : Load.Base, prelude : Part, afterPrelude : Context, libraries : Map String Library }
+
+-- In a constructor, because what is put into a map is evaluated.
+data Library = Library (Result Wrong Part)
+
+-- Given the source of the prelude, and the names and sources of the libraries, those first that others import.
+prepare : String -> [(String, String)] -> Result Wrong Base
+prepare source sources = do
+  loaded <- mapErr NotLoaded (Load.prepare source sources)
+  -- Every program has the prelude, and it is always the first.
+  prelude <- checkOnce preludeModule builtin [] (declsOf (Load.preludeOf loaded).contents)
+  let after = both prelude.found.context builtin
+  pure (Base loaded prelude after (foldl (library prelude after) Map.empty (Load.librariesOf loaded)))
+
+-- Checks a library, with those before it.
+library : Part -> Context -> Map String Library -> (String, Result Load.Problem [Load.Provided]) -> Map String Library
+library prelude after before (name, needed) = Map.insert name (Library (do
+    ps <- mapErr NotLoaded needed
+    others <- partsOf before (filter (\p -> nameOfModule p.contents /= name) ps)
+    checkOnce name (inScope after others) (prelude :: others)
+      (concatMap (\p -> declsOf p.contents) (filter (\p -> nameOfModule p.contents == name) ps)))) before
+
+checkOnce : String -> Context -> [Part] -> [Decl] -> Result Wrong Part
+checkOnce name before parts ds = checkPart (Just name) before parts ds >>= \p ->
+  evaluated p.found `seq` finished p.cons `seq` Ok p
+
+partsOf : Map String Library -> [Load.Provided] -> Result Wrong [Part]
+partsOf libraries ps = go [] ps
+  where
+    go found [] = Ok (reverse found)
+    go found (p :: rest) = case Map.lookup (nameOfModule p.contents) libraries of
+      Just (Library result) -> result >>= \part -> go (part :: found) rest
+      -- The prelude
+      Nothing -> go found rest
+
+inScope : Context -> [Part] -> Context
+inScope after parts = foldl (\c p -> both p.found.context c) after parts
+
 -- Given what comes with the compiler, and the version that the program was made from, if there is one.
-check : Load.Base -> Maybe Old -> String -> Result Wrong Checked
+check : Base -> Maybe Old -> String -> Result Wrong Checked
 check base old text = do
-  p <- mapErr NotLoaded (Load.load base text)
+  p <- mapErr NotLoaded (Load.load base.loaded text)
   if null p.errors then pure () else Err (NotInScope p.errors)
-  let whole = Module Nothing [] (concatMap (\q -> declsOf q.contents) p.provided ++ concatMap declsOf p.modules)
-  c <- case checkTypes Nothing whole of
-    -- What comes with the compiler doesn't depend on the program, so if there are errors in that, they come first.
-    Err e -> providedAlone [] p.provided >>= \_ -> Err e
-    Ok (types, m) -> Ok (Checked m whole (case p.modules of
-      m2 :: _ -> nameOfModule m2
-      [] -> mainModule) types)
+  -- What comes with the compiler doesn't depend on the program, so if there are errors in that, they come first.
+  libraries <- partsOf base.libraries p.provided
+  let
+    own = concatMap declsOf p.modules
+    before = inScope base.afterPrelude libraries
+  new <- checkPart Nothing before (base.prelude :: libraries) own
+  let
+    parts = base.prelude :: libraries ++ [new]
+    c = Checked
+      { elaborated = Module Nothing [] (assemble (map (\q -> q.found.pieces) parts))
+      , context = both new.found.context before
+      , program = case p.modules of
+          m :: _ -> nameOfModule m
+          [] -> mainModule
+      , types = foldl (\all q -> Map.union q.found.types all) Map.empty parts }
   case old of
     Nothing -> pure c
-    Just o -> case checkNewConstructors o whole of
+    Just o -> case checkNewConstructors o (Module Nothing [] (concatMap (\q -> declsOf q.contents) p.provided ++ own)) of
       [] -> pure c
       es -> Err (NotNamed es)
 
+declsOf : Module -> [Decl]
 declsOf (Module _ _ ds) = ds
 
--- Each module that comes with the compiler, with those before it, which are the ones that it can use.
-providedAlone before ps = case ps of
-  [] -> Ok ()
-  p :: rest -> let ds = before ++ declsOf p.contents in
-    checkTypes (Just (nameOfModule p.contents)) (Module Nothing [] ds) >>= \_ -> providedAlone ds rest
-
-checkTypes : Maybe String -> Module -> Result Wrong (Map Name Scheme, Module)
-checkTypes name m = case typeCheckModule m of
+-- Checks definitions, given what is in scope and the parts that it comes from.
+checkPart : Maybe String -> Context -> [Part] -> [Decl] -> Result Wrong Part
+checkPart name before parts ds = case checkAfter before ds of
   Err es -> Err (NotTyped name es)
-  Ok (types, m2) -> case checkExhaustive (Global preludeModule "otherwise") m2 of
-    [] -> Ok (types, m2)
-    es -> Err (NotExhaustive name es)
+  Ok found ->
+    let
+      all = assemble [found.pieces]
+      others = foldl (\known p -> Map.union p.cons known) Map.empty parts
+    in case checkExhaustiveAfter others (Global preludeModule "otherwise") all of
+      [] -> Ok (Part found (consOf all))
+      es -> Err (NotExhaustive name es)
