@@ -79,7 +79,7 @@ covariance others ds = go (Map.fromList (map (\(n, vs, _) -> (n, map (\_ -> True
   where
     declared = mapMaybe (\d -> case d of
       DData _ n vs cs _ -> Just (n, map paramName vs, concatMap (\(ConDecl _ _ _ ts) -> ts) cs)
-      _ -> Nothing) ds ++ mapMaybe (\d -> case d of
+      _ -> Nothing) ds ++ mapMaybe (\case
       DType _ n vs t -> Just (n, map paramName vs, [t])
       _ -> Nothing) ds
 
@@ -175,7 +175,7 @@ convert fuel vars t = case t of
     pure (KRow, tyRow (Set.fromList names) more)
   TQual s _ _ -> typeError s "constraints can only come before the whole type of a signature"
   _ -> case spine t of
-    (TCon s n, args) -> asks (\env -> Map.lookup n env.types) >>= \known -> case known of
+    (TCon s n, args) -> asks (\env -> Map.lookup n env.types) >>= \case
       Nothing -> do
         isClass <- asks (\env -> Map.member n env.classes)
         typeError s (if isClass
@@ -236,7 +236,7 @@ convert fuel vars t = case t of
 
     label : Type -> Infer Name
     label l = case l of
-      TCon s n -> asks (\env -> Map.lookup n env.types) >>= \known -> case known of
+      TCon s n -> asks (\env -> Map.lookup n env.types) >>= \case
         Just (DataType sig _) | null sig.params -> pure n
         _ -> typeError s ("'" <> unName n <> "' can't be an effect: that has to be a data type without parameters")
       _ -> typeError (typeSpan l) "an effect has to be a type's name"
@@ -317,13 +317,13 @@ constraint vars (Pred s c t) = do
     _ -> typeError s "a constraint has to be about a type variable"
 
 lookupClass : Span -> Name -> Infer ClassInfo
-lookupClass s c = asks (\env -> Map.lookup c env.classes) >>= \found -> case found of
+lookupClass s c = asks (\env -> Map.lookup c env.classes) >>= \case
   Just info -> pure info
   Nothing -> typeError s ("'" <> unName c <> "' is not a class")
 
 -- Goes on after an error, which is reported.
 recording : Infer a -> Infer (Maybe a)
-recording m = attempt m >>= \r -> case r of
+recording m = attempt m >>= \case
   Ok x -> pure (Just x)
   Err e -> report e >>= \_ -> pure Nothing
 
@@ -345,10 +345,10 @@ inferBlock ds = if null ds then pure Map.empty else do
     let all = Map.union new found
     next `seq` all `seq` pure (next, all)) (env, sigs) (bindingGroups ds))
   where
-    defined = Set.fromList (concatMap (\d -> case d of
+    defined = Set.fromList (concatMap (\case
       DFun _ n _ -> [n]
       _ -> []) ds)
-    signed = concatMap (\d -> case d of
+    signed = concatMap (\case
       DSig _ ns t -> mapMaybe (\n -> if Set.member n defined then Just (n, t) else Nothing) ns
       _ -> []) ds
 
@@ -361,7 +361,7 @@ inferGroup sigs members = inModule (case (functions, map (\(_, n, _) -> Map.look
     Just schemes -> schemes
     Nothing -> map (\(_, n, _) -> (n, poison)) functions)))
   where
-    functions = mapMaybe (\d -> case d of
+    functions = mapMaybe (\case
       DFun s n clauses -> Just (s, n, clauses)
       _ -> Nothing) members
     -- Only top-level definitions say what module they are in.
@@ -570,14 +570,14 @@ inferDo expected s stmts = if nothingToSequence then only stmts else do
       (TyCon (Name "->"), TyApp m _ :: _) -> pure m
       _ -> typeError s "internal error: the type of >>="
     case expected of
-      Just t -> zonk t >>= \t2 -> case t2 of
+      Just t -> zonk t >>= \case
         TyApp m2 _ -> unify s m2 m
         _ -> pure ()
       Nothing -> pure ()
     go m stmts
   where
     -- Then it can be of any type.
-    nothingToSequence = case filter (\stmt -> case stmt of
+    nothingToSequence = case filter (\case
         SLet _ _ -> False
         _ -> True) stmts of
       [SExpr _ _] -> True
@@ -605,7 +605,7 @@ inferDo expected s stmts = if nothingToSequence then only stmts else do
         schemes <- inferBlock ds
         local (extendValues schemes) (go m more)
       [] -> freshMeta
-    resultOf t = zonk t >>= \t2 -> case t2 of
+    resultOf t = zonk t >>= \case
       TyApp _ a -> pure a
       _ -> freshMeta
     -- A result that nobody looks at may be an error, so dropping one has to be written down.
@@ -635,8 +635,7 @@ infer whole = case whole of
   ELamCase s _ -> typeError s "internal error: unresolved \\case"
   EField s e f cons -> do
     te <- infer e
-    ts <- fieldTypes s te [f] cons
-    case ts of
+    fieldTypes s te [f] cons >>= \case
       t :: _ -> pure t
       [] -> freshMeta
   EUpdate s e fs cons -> do
@@ -774,7 +773,7 @@ settle canAbstract = do
       TyPred c p -> do
         t <- zonk p
         case unwindApp t of
-          (TyCon n, args) -> asks (\env -> Map.lookup (c, n) env.instances) >>= \found -> case found of
+          (TyCon n, args) -> asks (\env -> Map.lookup (c, n) env.instances) >>= \case
             Nothing -> noInstance w c n
             Just inst -> do
               let new = Map.fromList (zip inst.vars args)
@@ -782,7 +781,7 @@ settle canAbstract = do
               rest <- each solve subs
               evidence (addFound w.number (DictInst inst.called (map (\sub -> DictRef sub.number) subs)))
               pure (concat rest)
-          (TyRigid n _, []) -> asks (\env -> filter (\(Given c2 t2 _) -> c2 == c && t2 == t) env.givens) >>= \gs -> case gs of
+          (TyRigid n _, []) -> asks (\env -> filter (\(Given c2 t2 _) -> c2 == c && t2 == t) env.givens) >>= \case
             Given _ _ d :: _ -> do
               evidence (addFound w.number d)
               pure []
@@ -848,7 +847,7 @@ litType l = case l of
   LString _ -> tyString
 
 valueType : Span -> Name -> Infer Ty
-valueType s n = asks (\env -> Map.lookup n env.values) >>= \found -> case found of
+valueType s n = asks (\env -> Map.lookup n env.values) >>= \case
   Just sch -> do
     around <- asks (\env -> Map.lookup n env.group)
     case around of
@@ -876,7 +875,7 @@ conType s n = do
   pure t
 
 lookupCon : Span -> Name -> Infer ConInfo
-lookupCon s n = asks (\env -> Map.lookup n env.cons) >>= \found -> case found of
+lookupCon s n = asks (\env -> Map.lookup n env.cons) >>= \case
   Just info -> pure info
   Nothing -> typeError s ("data constructor not in scope: '" <> unName n <> "'")
 

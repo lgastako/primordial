@@ -61,7 +61,7 @@ checkNewConstructors old (Module _ _ ds) =
 
     -- The new constructors, with their types.
     added : Map Name Name
-    added = Map.fromList (concatMap (\d -> case d of
+    added = Map.fromList (concatMap (\case
       DData _ t@(Global m n) _ cons _ -> (case Map.lookup (m, n) old.types of
         Just before -> concatMap (\(ConDecl _ c _ _) -> if Set.member (unName c) before then [] else [(c, t)]) cons
         Nothing -> [])
@@ -106,14 +106,14 @@ takenIn known rows = if null firsts then [] else concat
     , if null used || not (null left) then takenIn known rest else [] ]
   where
     firsts = concatMap (\(_, ps) -> take 1 ps) rows
-    used = distinct (concatMap (\p -> case p of
+    used = distinct (concatMap (\case
       SCon c ps -> [(c, length ps)]
       _ -> []) firsts)
-    literals = distinct (concatMap (\p -> case p of
+    literals = distinct (concatMap (\case
       SLit l -> [l]
       _ -> []) firsts)
     -- The rows that take whatever is left.
-    rest = narrow (\ps -> case ps of
+    rest = narrow (\case
       SWild :: more -> Just more
       _ -> Nothing)
     left = case used of

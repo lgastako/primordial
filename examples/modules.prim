@@ -12,8 +12,6 @@ plan : Shape
 plan = Shapes.square 3 <+> Shapes.rectangle 2 5
 
 main : Resolver -> Eff {Console} ()
-main res = do
-  console <- resolve res console "Out"
-  case console of
-    Err _ -> pure ()
-    Ok out -> consolePrint out (Shapes.describe plan <> ": " <> showInt (Shapes.area plan))
+main res = resolve res console "Out" >>= \case
+  Err _ -> pure ()
+  Ok out -> consolePrint out (Shapes.describe plan <> ": " <> showInt (Shapes.area plan))

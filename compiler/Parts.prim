@@ -30,7 +30,7 @@ partsOf part = case part of
     EAnn _ x _ -> [PartExpr x]
     ENeg _ x -> [PartExpr x]
     EOp _ _ l r -> [PartExpr l, PartExpr r]
-    EOpSeq _ items -> concatMap (\i -> case i of
+    EOpSeq _ items -> concatMap (\case
       OpOperand x -> [PartExpr x]
       _ -> []) items
     _ -> [])

@@ -62,7 +62,7 @@ desugar (Module _ _ ds) = runSteps (each (\(n, clauses) -> map (\c -> (globalNam
     env = Env Map.empty (foldl (\names (n, _) -> Set.insert n names) Set.empty funs) (conTable (dataTypes ++ ds))
 
 functions : [Decl] -> [(Name, [Clause])]
-functions ds = mapMaybe (\d -> case d of
+functions ds = mapMaybe (\case
   DFun _ n clauses -> Just (n, clauses)
   _ -> Nothing) ds
 
@@ -220,7 +220,7 @@ application env f args = case f of
       | Set.member n env.globals -> global n
       | otherwise -> case Map.lookup n primitives of
           Just (Primitive p arity) -> each (expr env) args >>= saturated arity (CPrim p)
-          Just Same -> each (expr env) args >>= \as -> case as of
+          Just Same -> each (expr env) args >>= \case
             [] -> map (\i -> CLam [i] (CLocal i)) fresh
             a :: rest -> pure (applied a rest)
           Nothing -> failWith ("unbound variable " <> unName n)

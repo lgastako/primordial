@@ -47,10 +47,10 @@ checkModule others (Module _ _ ds) = inOrder (errorList (
     <> synonymCycles ds
     <> declarations scope ds))
   where
-    conDecls = concat (mapMaybe (\d -> case d of
+    conDecls = concat (mapMaybe (\case
       DData _ _ _ cs _ -> Just cs
       _ -> Nothing) ds)
-    methods = concat (mapMaybe (\d -> case d of
+    methods = concat (mapMaybe (\case
       DClass _ _ _ _ body -> Just (signed body)
       _ -> Nothing) ds)
     methodNames = Set.fromList (map (\(_, m) -> m) methods)
@@ -58,7 +58,7 @@ checkModule others (Module _ _ ds) = inOrder (errorList (
       DData s n _ _ _ -> Just (s, n)
       _ -> Nothing) ds ++ mapMaybe (\d -> case d of
       DClass s _ n _ _ -> Just (s, n)
-      _ -> Nothing) ds ++ mapMaybe (\d -> case d of
+      _ -> Nothing) ds ++ mapMaybe (\case
       DType s n _ _ -> Just (s, n)
       _ -> Nothing) ds
     scope = Scope
@@ -70,7 +70,7 @@ checkModule others (Module _ _ ds) = inOrder (errorList (
 
 -- The names that signatures are for.
 signed : [Decl] -> [(Span, Name)]
-signed ds = concat (mapMaybe (\d -> case d of
+signed ds = concat (mapMaybe (\case
   DSig s ns _ -> Just (map (\n -> (s, n)) ns)
   _ -> Nothing) ds)
 
@@ -101,7 +101,7 @@ classDecl scope d = case d of
           oneIf (not (isVar v t)) s2 ("the constraints of a class are about its variable '" <> unName v <> "'")) ctx
       <> onlyFunctions "a class" (filter (\b -> not (isSig b)) body)
       <> signatures body
-      <> errorsOf (\b -> case b of
+      <> errorsOf (\case
           DSig s2 _ t -> oneIf (not (elem v (typeVars t))) s2 ("the type of a method has to mention '" <> unName v <> "'")
           _ -> noErrors) body
       <> errorsOf (\(s2, m) ->
@@ -125,7 +125,7 @@ classDecl scope d = case d of
       _ -> False
     onlyFunctions what body = errorsOf (\b -> oneIf (null (declBinders [b])) (declSpan b) (what <> " can't contain this")) body
     definitions body = repeated "multiple definitions of" (declBinders body) <> functions scope body
-    signatures body = errorsOf (\b -> case b of
+    signatures body = errorsOf (\case
       DSig _ _ t -> type_ scope Nothing t
       _ -> noErrors) body
 
@@ -161,7 +161,7 @@ declarations scope ds =
     <> errorsOf (\(s, n) ->
         oneIf (not (Set.member n bound)) s ("type signature for '" <> unName n <> "' lacks an accompanying binding")) signatures
     <> functions scope ds
-    <> errorsOf (\d -> case d of
+    <> errorsOf (\case
         DSig _ _ t -> type_ scope Nothing t
         _ -> noErrors) ds
   where
@@ -170,7 +170,7 @@ declarations scope ds =
     bound = bind binders Set.empty
 
 functions : Scope -> [Decl] -> Errors
-functions scope ds = errorsOf (\d -> case d of
+functions scope ds = errorsOf (\case
   DFun _ n clauses -> function scope n clauses
   _ -> noErrors) ds
 

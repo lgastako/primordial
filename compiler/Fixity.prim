@@ -44,10 +44,10 @@ resolveFixities imported (Module header imports ds) = do
 withDecls : [Decl] -> Fixities -> Result FixityError Fixities
 withDecls ds env = map (\own -> Map.union own (Set.withoutKeys env defined)) (declare Map.empty declared)
   where
-    declared = concatMap (\d -> case d of
+    declared = concatMap (\case
       DFixity s f ns -> map (\n -> (s, n, f)) ns
       _ -> []) ds
-    defined = Set.fromList (concatMap (\d -> case d of
+    defined = Set.fromList (concatMap (\case
       DFun _ n _ -> [n]
       DData _ _ _ cons _ -> map (\(ConDecl _ c _ _) -> c) cons
       DClass _ _ _ _ body -> concatMap signed body

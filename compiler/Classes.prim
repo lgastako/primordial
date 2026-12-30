@@ -34,13 +34,13 @@ withClasses ds = do
     env1 = env { classes = bare }
   each_ (\(c, s, _) -> when (elem c cyclic) (report (TypeError s ("the class '" <> unName c <> "' is its own superclass")))) declared
   local (\_ -> env1) (do
-    infos <- each (info bare) (concatMap (\d -> case d of
+    infos <- each (info bare) (concatMap (\case
       DClass _ ctx c v body -> [(ctx, c, v, body)]
       _ -> []) ds)
     let withAll = env1 { classes = Map.fromList infos }
     pure (extendValues (Map.fromList (concatMap (\(_, i) -> i.methods) infos)) withAll))
   where
-    declared = concatMap (\d -> case d of
+    declared = concatMap (\case
       DClass s ctx c _ _ -> [(c, s, ctx)]
       _ -> []) ds
     cyclic = concatMap (\(group, isCircle) -> if isCircle then group else [])
@@ -49,14 +49,14 @@ withClasses ds = do
     info : Map Name ClassInfo -> ([Pred], Name, Name, [Decl]) -> Infer (Name, ClassInfo)
     info bare (ctx, c, v, body) = do
       each_ (\(Pred s super _) -> map (\_ -> ()) (recording (lookupClass s super))) ctx
-      ms <- each (\(m, t) -> map (\r -> (m, fromMaybe poison r)) (recording (method c v t))) (concatMap (\d -> case d of
+      ms <- each (\(m, t) -> map (\r -> (m, fromMaybe poison r)) (recording (method c v t))) (concatMap (\case
         DSig _ ns t -> map (\m -> (m, t)) ns
         _ -> []) body)
       let
         known = Map.findWithDefault (ClassInfo KType [] [] Set.empty) c bare
         supers = known.supers
       evidence (addDictType (DictType c supers (map (\(m, _) -> m) ms)))
-      pure (c, ClassInfo known.kind supers ms (Set.fromList (concatMap (\d -> case d of
+      pure (c, ClassInfo known.kind supers ms (Set.fromList (concatMap (\case
         DFun _ m _ -> [m]
         _ -> []) body)))
 
@@ -81,7 +81,7 @@ data Entry = Entry InstInfo Name [Ty] deriving (Eq)
 -- Adds the instances that are declared or derived.
 withInstances : [Decl] -> Infer (Env, [Instance])
 withInstances ds = do
-  written <- each (\d -> case d of
+  written <- each (\case
     DInstance s m ctx c t body -> map oneOrNone (recording (do
       cls <- lookupClass s c
       (vars, t2) <- instanceType s cls.kind t
@@ -89,7 +89,7 @@ withInstances ds = do
       case unwindApp t2 of
         (h, args) -> pure (entry (Instance s m c (conOf h) t2 body) (boundIn args) ps [])))
     _ -> pure []) ds
-  derived <- each (\d -> case d of
+  derived <- each (\case
     DData _ n ps cons classes -> map concat (each (\(s, c) -> map oneOrNone (recording (do
       _ <- lookupClass s c
       when (not (elem c derivable)) (typeError s
@@ -125,7 +125,7 @@ withInstances ds = do
       _ -> Name "?"
 
 boundIn : [Ty] -> [Name]
-boundIn args = concatMap (\a -> case a of
+boundIn args = concatMap (\case
   TyBound v -> [v]
   _ -> []) args
 
@@ -143,7 +143,7 @@ contexts insts = if next == insts then map (\(Entry i _ _) -> i) insts else cont
     needs c t = case unwindApp t of
       (TyBound v, []) -> [v]
       (TyCon n, args) -> case Map.lookup (c, n) insts of
-        Just (Entry i _ _) -> concatMap (\p -> case p of
+        Just (Entry i _ _) -> concatMap (\case
           TyPred c2 (TyBound v) -> concatMap (\(v2, a) -> if v2 == v then needs c2 a else []) (zip i.vars args)
           _ -> []) i.context
         Nothing -> []
@@ -181,7 +181,7 @@ checkDefaults d = case d of
     ms <- asks (\env -> case Map.lookup c env.classes of
       Just info -> Map.fromList info.methods
       Nothing -> Map.empty)
-    each_ (\part -> case part of
+    each_ (\case
       DFun s m clauses -> (case Map.lookup m ms of
         Just sch -> do
           _ <- recording (checkSigned s sch clauses)
@@ -201,14 +201,14 @@ checkInstance i@(Instance s m c n t body) = local (\env -> env { home = m }) (do
     _ -> pure ())
   where
     self = instanceName i
-    given = Map.fromList (concatMap (\d -> case d of
+    given = Map.fromList (concatMap (\case
       DFun at f clauses -> [(unName f, (at, clauses))]
       _ -> []) body)
 
     checkMethods : Env -> ClassInfo -> InstInfo -> Infer ()
     checkMethods env cls inst = do
       let known = Set.fromList (map (\(f, _) -> unName f) cls.methods)
-      each_ (\d -> case d of
+      each_ (\case
         DFun at f _ | not (Set.member (unName f) known) ->
           report (TypeError at ("the class '" <> unName c <> "' has no method '" <> unName f <> "'"))
         _ -> pure ()) body

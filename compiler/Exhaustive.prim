@@ -33,7 +33,7 @@ sorted es = sortOn (\(ExhaustiveError (Span start _) _) -> start) es
 type Cons = Map Name [(Name, Int)]
 
 consOf : [Decl] -> Cons
-consOf ds = Map.fromList (concatMap (\d -> case d of
+consOf ds = Map.fromList (concatMap (\case
   DData _ _ _ cons _ -> let all = map (\(ConDecl _ c _ ts) -> (c, length ts)) cons in map (\(c, _) -> (c, all)) all
   _ -> []) ds)
 
@@ -63,12 +63,12 @@ simplify p = case p of
 uncovered : Cons -> Int -> [[SPat]] -> Maybe [SPat]
 uncovered known n rows = if n == 0 then (if null rows then Just [] else Nothing) else case complete of
     Just all -> firstOf all
-    Nothing -> map (\rest -> missing :: rest) (uncovered known (n - 1) (concatMap (\row -> case row of
+    Nothing -> map (\rest -> missing :: rest) (uncovered known (n - 1) (concatMap (\case
       SWild :: rest -> [rest]
       _ -> []) rows))
   where
     -- The constructors in the first column, with the numbers of their arguments.
-    used = distinct (concatMap (\row -> case row of
+    used = distinct (concatMap (\case
       SCon c ps :: _ -> [(c, length ps)]
       _ -> []) rows)
     names = Set.fromList (map (\(c, _) -> c) used)

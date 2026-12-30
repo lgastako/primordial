@@ -150,48 +150,39 @@ spanning p = do
   pure (f (Span start end))
 
 symbol : String -> Parser ()
-symbol s = do
-  next <- peek
-  case next of
-    Just (Symbol t) | t == s -> skip
-    _ -> expected ("'" <> s <> "'")
+symbol s = peek >>= \case
+  Just (Symbol t) | t == s -> skip
+  _ -> expected ("'" <> s <> "'")
 
 keyword : String -> Parser ()
-keyword w = do
-  next <- peek
-  case next of
-    Just (Keyword v) | v == w -> skip
-    _ -> expected ("'" <> w <> "'")
+keyword w = peek >>= \case
+  Just (Keyword v) | v == w -> skip
+  _ -> expected ("'" <> w <> "'")
 
 -- As many as there are, each of which begins with a certain token.
 many : (Lexeme -> Bool) -> Parser a -> Parser [a]
 many begins p = go []
   where
-    go found = do
-      next <- peek
-      case next of
-        Just x | begins x -> p >>= \y -> go (y :: found)
-        _ -> pure (reverse found)
+    go found = peek >>= \case
+      Just x | begins x -> p >>= \y -> go (y :: found)
+      _ -> pure (reverse found)
 
 -- One or more, with a symbol between them.
 separated : String -> Parser a -> Parser [a]
 separated sep p = p >>= \x -> go [x]
   where
-    go found = do
-      next <- peek
-      case next of
-        Just (Symbol s) | s == sep -> do
-          skip
-          x <- p
-          go (x :: found)
-        _ -> pure (reverse found)
+    go found = peek >>= \case
+      Just (Symbol s) | s == sep -> do
+        skip
+        x <- p
+        go (x :: found)
+      _ -> pure (reverse found)
 
 -- Any number with commas between them, between two symbols.
 enclosed : String -> String -> Parser a -> Parser [a]
 enclosed open close p = do
   symbol open
-  next <- peek
-  case next of
+  peek >>= \case
     Just (Symbol s) | s == close -> do
       skip
       pure []
@@ -231,44 +222,34 @@ name Nothing n = Name n
 name (Just m) n = Qualified m n
 
 variable : Parser Name
-variable = do
-  next <- peek
-  case next of
-    Just (Variable Nothing n) -> map (\_ -> Name n) skip
-    _ -> expected "a name that begins with a small letter"
+variable = peek >>= \case
+  Just (Variable Nothing n) -> map (\_ -> Name n) skip
+  _ -> expected "a name that begins with a small letter"
 
 constructor : Parser String
-constructor = do
-  next <- peek
-  case next of
-    Just (Constructor Nothing n) -> map (\_ -> n) skip
-    _ -> expected "a name that begins with a capital letter"
+constructor = peek >>= \case
+  Just (Constructor Nothing n) -> map (\_ -> n) skip
+  _ -> expected "a name that begins with a capital letter"
 
 qualifiedConstructor : Parser Name
-qualifiedConstructor = do
-  next <- peek
-  case next of
-    Just (Constructor m n) -> map (\_ -> name m n) skip
-    _ -> expected "a name that begins with a capital letter"
+qualifiedConstructor = peek >>= \case
+  Just (Constructor m n) -> map (\_ -> name m n) skip
+  _ -> expected "a name that begins with a capital letter"
 
 -- f or (+), where they are defined
 defined : Parser Name
-defined = do
-  next <- peek
-  case next of
-    Just (Symbol "(") -> do
-      skip
-      o <- variableOperator
-      symbol ")"
-      pure o
-    _ -> variable
+defined = peek >>= \case
+  Just (Symbol "(") -> do
+    skip
+    o <- variableOperator
+    symbol ")"
+    pure o
+  _ -> variable
 
 variableOperator : Parser Name
-variableOperator = do
-  next <- peek
-  case next of
-    Just (Operator Nothing o) | isVarOp o -> map (\_ -> Name o) skip
-    _ -> expected "an operator"
+variableOperator = peek >>= \case
+  Just (Operator Nothing o) | isVarOp o -> map (\_ -> Name o) skip
+  _ -> expected "an operator"
 
 -- Modules
 
@@ -280,11 +261,9 @@ modules = do
     _ -> body Nothing
   go [first]
   where
-    go found = do
-      next <- peek
-      case next of
-        Just (Keyword "module") -> headed >>= \m -> go (m :: found)
-        _ -> atEnd >>= \_ -> pure (reverse found)
+    go found = peek >>= \case
+      Just (Keyword "module") -> headed >>= \m -> go (m :: found)
+      _ -> atEnd >>= \_ -> pure (reverse found)
     headed = header >>= \h -> body (Just h)
 
 atEnd : Parser ()
@@ -319,11 +298,9 @@ headerRest = do
   pure (\s -> Header s n es)
 
 moduleName : Parser String
-moduleName = do
-  next <- peek
-  case next of
-    Just (Constructor (Just _) _) -> refuse "the name of a module is a single word"
-    _ -> constructor
+moduleName = peek >>= \case
+  Just (Constructor (Just _) _) -> refuse "the name of a module is a single word"
+  _ -> constructor
 
 importDecl : Parser Import
 importDecl = spanning (do
@@ -341,32 +318,28 @@ importDecl = spanning (do
   pure (\s -> Import s n alias list))
 
 entities : Parser [Entity]
-entities = enclosed "(" ")" (spanning (do
-  next <- peek
-  case next of
-    Just (Constructor Nothing n) -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "(") -> do
-          skip
-          symbol ".."
-          symbol ")"
-          pure (\s -> Entity s (Name n) True)
-        _ -> pure (\s -> Entity s (Name n) False)
-    Just (Symbol "(") -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Operator Nothing o) -> do
-          skip
-          symbol ")"
-          pure (\s -> Entity s (Name o) False)
-        _ -> expected "an operator"
-    Just (Variable Nothing n) -> do
-      skip
-      pure (\s -> Entity s (Name n) False)
-    _ -> expected "a name"))
+entities = enclosed "(" ")" (spanning (peek >>= \case
+  Just (Constructor Nothing n) -> do
+    skip
+    peek >>= \case
+      Just (Symbol "(") -> do
+        skip
+        symbol ".."
+        symbol ")"
+        pure (\s -> Entity s (Name n) True)
+      _ -> pure (\s -> Entity s (Name n) False)
+  Just (Symbol "(") -> do
+    skip
+    peek >>= \case
+      Just (Operator Nothing o) -> do
+        skip
+        symbol ")"
+        pure (\s -> Entity s (Name o) False)
+      _ -> expected "an operator"
+  Just (Variable Nothing n) -> do
+    skip
+    pure (\s -> Entity s (Name n) False)
+  _ -> expected "a name"))
 
 -- Declarations
 
@@ -382,32 +355,28 @@ beginsDecl x = case x of
   _ -> beginsPattern x
 
 topDecl : Parser Decl
-topDecl = do
-  next <- peek
-  case next of
-    Just (Keyword "data") -> dataDecl
-    Just (Keyword "type") -> typeDecl
-    Just (Keyword "class") -> classDecl
-    Just (Keyword "instance") -> instanceDecl
-    _ -> decl
+topDecl = peek >>= \case
+  Just (Keyword "data") -> dataDecl
+  Just (Keyword "type") -> typeDecl
+  Just (Keyword "class") -> classDecl
+  Just (Keyword "instance") -> instanceDecl
+  _ -> decl
 
 decl : Parser Decl
-decl = do
-  next <- peek
-  case next of
-    Just (Keyword "infixl") -> fixityDecl AssocLeft
-    Just (Keyword "infixr") -> fixityDecl AssocRight
-    Just (Keyword "infix") -> fixityDecl AssocNone
-    _ -> spanning (do
-      signed <- attempt (separated "," defined >>= \ns -> symbol ":" >>= \_ -> pure ns)
-      case signed of
-        Just ns -> do
-          t <- signatureType
-          pure (\s -> DSig s ns t)
-        Nothing -> do
-          (n, ps) <- orElse infixLeft prefixLeft
-          r <- rhs "=" signatureType
-          pure (\s -> DFun s n [Clause s ps r]))
+decl = peek >>= \case
+  Just (Keyword "infixl") -> fixityDecl AssocLeft
+  Just (Keyword "infixr") -> fixityDecl AssocRight
+  Just (Keyword "infix") -> fixityDecl AssocNone
+  _ -> spanning (do
+    signed <- attempt (separated "," defined >>= \ns -> symbol ":" >>= \_ -> pure ns)
+    case signed of
+      Just ns -> do
+        t <- signatureType
+        pure (\s -> DSig s ns t)
+      Nothing -> do
+        (n, ps) <- orElse infixLeft prefixLeft
+        r <- rhs "=" signatureType
+        pure (\s -> DFun s n [Clause s ps r]))
 
 -- The left side of an equation: x <+> y, x `op` y, f x y or (<+>) x y
 infixLeft : Parser (Name, [Pat])
@@ -463,16 +432,12 @@ moreOperators found = do
     _ -> pure (reverse found)
 
 operatorName : Parser Name
-operatorName = do
-  next <- peek
-  case next of
-    Just (Operator Nothing o) -> map (\_ -> Name o) skip
-    Just (Symbol "`") -> backticked (do
-      next2 <- peek
-      case next2 of
-        Just (Constructor Nothing n) -> map (\_ -> Name n) skip
-        _ -> variable)
-    _ -> expected "an operator"
+operatorName = peek >>= \case
+  Just (Operator Nothing o) -> map (\_ -> Name o) skip
+  Just (Symbol "`") -> backticked (peek >>= \case
+    Just (Constructor Nothing n) -> map (\_ -> Name n) skip
+    _ -> variable)
+  _ -> expected "an operator"
 
 dataDecl : Parser Decl
 dataDecl = spanning (do
@@ -505,15 +470,13 @@ beginsParam x = case x of
   _ -> False
 
 typeParam : Parser TypeParam
-typeParam = do
-  next <- peek
-  case next of
-    Just (Symbol "{") -> do
-      skip
-      v <- variable
-      symbol "}"
-      pure (RowParam v)
-    _ -> map AnyParam variable
+typeParam = peek >>= \case
+  Just (Symbol "{") -> do
+    skip
+    v <- variable
+    symbol "}"
+    pure (RowParam v)
+  _ -> map AnyParam variable
 
 -- a :+ b, a `Con` b, Con a b or Con { x, y : a }
 conDecl : Parser ConDecl
@@ -530,8 +493,7 @@ conDecl = spanning (orElse infixCon prefixCon)
       pure (\s -> ConDecl s (Name o) [] [l, r])
     prefixCon = do
       n <- constructor
-      next <- peekTwo
-      case next of
+      peekTwo >>= \case
         -- Braces can also be a row of effects, which begins with a constructor.
         (Just (Symbol "{"), Just (Variable Nothing _)) -> do
           fs <- map concat (enclosed "{" "}" fieldTypes)
@@ -577,11 +539,9 @@ instanceDecl = spanning (do
   pure (\s -> DInstance s "Main" ctx n t ds))
 
 members : Parser [Decl]
-members = do
-  next <- peek
-  case next of
-    Just (Keyword "where") -> skip >>= \_ -> decls
-    _ -> pure []
+members = peek >>= \case
+  Just (Keyword "where") -> skip >>= \_ -> decls
+  _ -> pure []
 
 -- What follows the left side of an equation or a pattern, with = or -> in it, and how to parse
 -- the type of an annotation in a guard.
@@ -606,8 +566,7 @@ rhs sep annotation = spanning (do
 type' : Parser Type
 type' = do
   t <- typeApplied
-  next <- peek
-  case next of
+  peek >>= \case
     Just (Symbol "->") -> do
       skip
       r <- type'
@@ -657,40 +616,36 @@ beginsType x = case x of
   _ -> False
 
 atomicType : Parser Type
-atomicType = spanning (do
-  next <- peek
-  case next of
-    Just (Variable Nothing v) -> map (\_ s -> TVar s (Name v)) skip
-    Just (Constructor m n) -> map (\_ s -> TCon s (name m n)) skip
-    Just (Symbol "(") -> do
-      ts <- enclosed "(" ")" type'
-      pure (case ts of
-        [t] -> \_ -> t
-        _ -> \s -> TTuple s ts)
-    Just (Symbol "[") -> do
-      skip
-      next2 <- peek
-      case next2 of
-        -- The type constructor of lists by itself
-        Just (Symbol "]") -> map (\_ s -> TCon s (Name "[]")) skip
-        _ -> do
-          t <- type'
-          symbol "]"
-          pure (\s -> TList s t)
-    Just (Symbol "{") -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "}") -> map (\_ s -> TRow s [] Nothing) skip
-        _ -> do
-          ls <- separated "," (spanning (map (\n s -> TCon s n) qualifiedConstructor))
-          next3 <- peek
-          rest <- case next3 of
-            Just (Symbol "|") -> skip >>= \_ -> map Just (spanning (map (\v s -> TVar s v) variable))
-            _ -> pure Nothing
-          symbol "}"
-          pure (\s -> TRow s ls rest)
-    _ -> expected "a type")
+atomicType = spanning (peek >>= \case
+  Just (Variable Nothing v) -> map (\_ s -> TVar s (Name v)) skip
+  Just (Constructor m n) -> map (\_ s -> TCon s (name m n)) skip
+  Just (Symbol "(") -> do
+    ts <- enclosed "(" ")" type'
+    pure (case ts of
+      [t] -> \_ -> t
+      _ -> \s -> TTuple s ts)
+  Just (Symbol "[") -> do
+    skip
+    peek >>= \case
+      -- The type constructor of lists by itself
+      Just (Symbol "]") -> map (\_ s -> TCon s (Name "[]")) skip
+      _ -> do
+        t <- type'
+        symbol "]"
+        pure (\s -> TList s t)
+  Just (Symbol "{") -> do
+    skip
+    peek >>= \case
+      Just (Symbol "}") -> map (\_ s -> TRow s [] Nothing) skip
+      _ -> do
+        ls <- separated "," (spanning (map (\n s -> TCon s n) qualifiedConstructor))
+        next3 <- peek
+        rest <- case next3 of
+          Just (Symbol "|") -> skip >>= \_ -> map Just (spanning (map (\v s -> TVar s v) variable))
+          _ -> pure Nothing
+        symbol "}"
+        pure (\s -> TRow s ls rest)
+  _ -> expected "a type")
 
 -- Patterns
 
@@ -700,39 +655,32 @@ pattern = spanning (do
   p <- applied
   go [OpOperand p])
   where
-    go found = do
-      next <- peek
-      case next of
-        Just (Operator _ o) | not (isVarOp o) -> more found
-        Just (Symbol "`") -> more found
-        _ -> pure (case found of
-          [OpOperand p] -> \_ -> p
-          _ -> \s -> POpSeq s (reverse found))
+    go found = peek >>= \case
+      Just (Operator _ o) | not (isVarOp o) -> more found
+      Just (Symbol "`") -> more found
+      _ -> pure (case found of
+        [OpOperand p] -> \_ -> p
+        _ -> \s -> POpSeq s (reverse found))
     more found = do
       o <- spanning (map (\n s -> OpOperator s n) constructorOperator)
       p <- applied
       go (OpOperand p :: o :: found)
 
 constructorOperator : Parser Name
-constructorOperator = do
-  next <- peek
-  case next of
-    Just (Operator m o) | not (isVarOp o) -> map (\_ -> name m o) skip
-    Just (Symbol "`") -> backticked qualifiedConstructor
-    _ -> expected "a constructor"
+constructorOperator = peek >>= \case
+  Just (Operator m o) | not (isVarOp o) -> map (\_ -> name m o) skip
+  Just (Symbol "`") -> backticked qualifiedConstructor
+  _ -> expected "a constructor"
 
 -- A constructor with arguments, or an atomic pattern.
 applied : Parser Pat
-applied = do
-  next <- peek
-  case next of
-    Just (Constructor m n) -> spanning (do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
-        _ -> map (\ps s -> PCon s (name m n) ps) (many beginsPattern atomicPattern))
-    _ -> atomicPattern
+applied = peek >>= \case
+  Just (Constructor m n) -> spanning (do
+    skip
+    peek >>= \case
+      Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
+      _ -> map (\ps s -> PCon s (name m n) ps) (many beginsPattern atomicPattern))
+  _ -> atomicPattern
 
 beginsPattern : Lexeme -> Bool
 beginsPattern x = case x of
@@ -744,30 +692,26 @@ beginsPattern x = case x of
 
 -- One that needs no parentheses as an argument.
 atomicPattern : Parser Pat
-atomicPattern = spanning (do
-  next <- peek
-  case next of
-    Just (Keyword "_") -> map (\_ s -> PWild s) skip
-    Just (Variable Nothing v) -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "@") -> skip >>= \_ -> map (\p s -> PAs s (Name v) p) atomicPattern
-        _ -> pure (\s -> PVar s (Name v))
-    Just (Constructor m n) -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
-        _ -> pure (\s -> PCon s (name m n) [])
-    Just (Symbol "(") -> do
-      ps <- enclosed "(" ")" pattern
-      pure (case ps of
-        [p] -> \_ -> p
-        _ -> \s -> PTuple s ps)
-    Just (Symbol "[") -> map (\ps s -> PList s ps) (enclosed "[" "]" pattern)
-    Just x | isLiteral x -> map (\l s -> PLit s l) literal
-    _ -> expected "a pattern")
+atomicPattern = spanning (peek >>= \case
+  Just (Keyword "_") -> map (\_ s -> PWild s) skip
+  Just (Variable Nothing v) -> do
+    skip
+    peek >>= \case
+      Just (Symbol "@") -> skip >>= \_ -> map (\p s -> PAs s (Name v) p) atomicPattern
+      _ -> pure (\s -> PVar s (Name v))
+  Just (Constructor m n) -> do
+    skip
+    peek >>= \case
+      Just (Symbol "{") -> map (\fs s -> PRecord s (name m n) fs) (record pattern PVar)
+      _ -> pure (\s -> PCon s (name m n) [])
+  Just (Symbol "(") -> do
+    ps <- enclosed "(" ")" pattern
+    pure (case ps of
+      [p] -> \_ -> p
+      _ -> \s -> PTuple s ps)
+  Just (Symbol "[") -> map (\ps s -> PList s ps) (enclosed "[" "]" pattern)
+  Just x | isLiteral x -> map (\l s -> PLit s l) literal
+  _ -> expected "a pattern")
 
 -- The fields of a record in an expression or a pattern. { text } is short for { text = text },
 -- given how to make a variable.
@@ -792,13 +736,11 @@ isLiteral x = case x of
   _ -> False
 
 literal : Parser Literal
-literal = do
-  next <- peek
-  case next of
-    Just (Number n) -> map (\_ -> LInt n) skip
-    Just (Character c) -> map (\_ -> LChar c) skip
-    Just (Text s) -> map (\_ -> LString s) skip
-    _ -> expected "a literal"
+literal = peek >>= \case
+  Just (Number n) -> map (\_ -> LInt n) skip
+  Just (Character c) -> map (\_ -> LChar c) skip
+  Just (Text s) -> map (\_ -> LString s) skip
+  _ -> expected "a literal"
 
 -- Expressions
 
@@ -809,8 +751,7 @@ expr = exprWith signatureType
 exprWith : Parser Type -> Parser Expr
 exprWith annotation = do
   e <- operators annotation
-  next <- peek
-  case next of
+  peek >>= \case
     Just (Symbol ":") -> do
       skip
       t <- annotation
@@ -821,84 +762,75 @@ exprWith annotation = do
 operators : Parser Type -> Parser Expr
 operators annotation = spanning (operand [] >>= go)
   where
-    go found = do
-      next <- peek
-      case next of
-        Just (Operator m o) -> do
-          op <- spanning (map (\_ s -> OpOperator s (name m o)) skip)
-          operand (op :: found) >>= go
-        Just (Symbol "`") -> do
-          op <- spanning (map (\n s -> OpOperator s n) (backticked functionName))
-          operand (op :: found) >>= go
-        _ -> pure (case found of
-          [OpOperand e] -> \_ -> e
-          _ -> \s -> EOpSeq s (reverse found))
-    operand found = do
-      next <- peek
-      case next of
-        Just (Operator Nothing "-") -> do
-          minus <- spanning (map (\_ s -> OpNegate s) skip)
-          e <- prefixed annotation
-          pure (OpOperand e :: minus :: found)
-        _ -> do
-          e <- prefixed annotation
-          pure (OpOperand e :: found)
+    go found = peek >>= \case
+      Just (Operator m o) -> do
+        op <- spanning (map (\_ s -> OpOperator s (name m o)) skip)
+        operand (op :: found) >>= go
+      Just (Symbol "`") -> do
+        op <- spanning (map (\n s -> OpOperator s n) (backticked functionName))
+        operand (op :: found) >>= go
+      _ -> pure (case found of
+        [OpOperand e] -> \_ -> e
+        _ -> \s -> EOpSeq s (reverse found))
+    operand found = peek >>= \case
+      Just (Operator Nothing "-") -> do
+        minus <- spanning (map (\_ s -> OpNegate s) skip)
+        e <- prefixed annotation
+        pure (OpOperand e :: minus :: found)
+      _ -> do
+        e <- prefixed annotation
+        pure (OpOperand e :: found)
 
 functionName : Parser Name
-functionName = do
-  next <- peek
-  case next of
-    Just (Variable m n) -> map (\_ -> name m n) skip
-    Just (Constructor m n) -> map (\_ -> name m n) skip
-    _ -> expected "a name"
+functionName = peek >>= \case
+  Just (Variable m n) -> map (\_ -> name m n) skip
+  Just (Constructor m n) -> map (\_ -> name m n) skip
+  _ -> expected "a name"
 
 -- What begins with a keyword or a backslash and goes on as far as possible, or an application.
 prefixed : Parser Type -> Parser Expr
-prefixed annotation = do
-  next <- peek
-  case next of
-    Just (Symbol "\\") -> spanning (do
-      skip
-      after <- peek
-      case after of
-        Just (Keyword "case") -> do
-          skip
-          as <- block beginsPattern alternative
-          pure (\s -> ELamCase s as)
-        _ -> do
-          p <- atomicPattern
-          ps <- many beginsPattern atomicPattern
-          symbol "->"
-          e <- exprWith annotation
-          pure (\s -> ELam s (p :: ps) e))
-    Just (Keyword "let") -> spanning (do
-      skip
-      ds <- decls
-      keyword "in"
-      e <- exprWith annotation
-      pure (\s -> ELet s ds e))
-    Just (Keyword "if") -> spanning (do
-      skip
-      c <- expr
-      keyword "then"
-      t <- expr
-      keyword "else"
-      e <- exprWith annotation
-      pure (\s -> EIf s c t e))
-    Just (Keyword "case") -> spanning (do
-      skip
-      e <- expr
-      keyword "of"
-      as <- block beginsPattern alternative
-      pure (\s -> ECase s e as))
-    Just (Keyword "do") -> spanning (do
-      skip
-      ss <- block beginsStatement (statement annotation)
-      case last ss of
-        Nothing -> expected "a statement"
-        Just (SExpr _ _) -> pure (\s -> EDo s ss)
-        _ -> refuse "the last statement of a do block has to be an expression")
-    _ -> application
+prefixed annotation = peek >>= \case
+  Just (Symbol "\\") -> spanning (do
+    skip
+    peek >>= \case
+      Just (Keyword "case") -> do
+        skip
+        as <- block beginsPattern alternative
+        pure (\s -> ELamCase s as)
+      _ -> do
+        p <- atomicPattern
+        ps <- many beginsPattern atomicPattern
+        symbol "->"
+        e <- exprWith annotation
+        pure (\s -> ELam s (p :: ps) e))
+  Just (Keyword "let") -> spanning (do
+    skip
+    ds <- decls
+    keyword "in"
+    e <- exprWith annotation
+    pure (\s -> ELet s ds e))
+  Just (Keyword "if") -> spanning (do
+    skip
+    c <- expr
+    keyword "then"
+    t <- expr
+    keyword "else"
+    e <- exprWith annotation
+    pure (\s -> EIf s c t e))
+  Just (Keyword "case") -> spanning (do
+    skip
+    e <- expr
+    keyword "of"
+    as <- block beginsPattern alternative
+    pure (\s -> ECase s e as))
+  Just (Keyword "do") -> spanning (do
+    skip
+    ss <- block beginsStatement (statement annotation)
+    case last ss of
+      Nothing -> expected "a statement"
+      Just (SExpr _ _) -> pure (\s -> EDo s ss)
+      _ -> refuse "the last statement of a do block has to be an expression")
+  _ -> application
 
 alternative : Parser CaseAlt
 alternative = spanning (do
@@ -914,28 +846,25 @@ beginsStatement x = case x of
   _ -> beginsAtom x
 
 statement : Parser Type -> Parser Stmt
-statement annotation = spanning (do
-  next <- peek
-  case next of
-    -- What follows decides whether this is a statement or an expression.
-    Just (Keyword "let") -> do
-      start <- here
-      skip
-      ds <- decls
-      next2 <- peek
-      case next2 of
-        Just (Keyword "in") -> do
-          skip
-          e <- exprWith annotation
-          end <- lastEnd
-          pure (\s -> SExpr s (ELet (Span start end) ds e))
-        _ -> pure (\s -> SLet s ds)
-    _ -> do
-      bound <- attempt (pattern >>= \p -> symbol "<-" >>= \_ -> pure p)
-      e <- exprWith annotation
-      pure (case bound of
-        Just p -> \s -> SBind s p e
-        Nothing -> \s -> SExpr s e))
+statement annotation = spanning (peek >>= \case
+  -- What follows decides whether this is a statement or an expression.
+  Just (Keyword "let") -> do
+    start <- here
+    skip
+    ds <- decls
+    peek >>= \case
+      Just (Keyword "in") -> do
+        skip
+        e <- exprWith annotation
+        end <- lastEnd
+        pure (\s -> SExpr s (ELet (Span start end) ds e))
+      _ -> pure (\s -> SLet s ds)
+  _ -> do
+    bound <- attempt (pattern >>= \p -> symbol "<-" >>= \_ -> pure p)
+    e <- exprWith annotation
+    pure (case bound of
+      Just p -> \s -> SBind s p e
+      Nothing -> \s -> SExpr s e))
 
 application : Parser Expr
 application = do
@@ -948,16 +877,14 @@ application = do
 operandWithFields : Parser Expr
 operandWithFields = atom >>= go
   where
-    go e = do
-      next <- peek
-      case next of
-        Just (Field n) -> do
-          s <- spanning (map (\_ s -> s) skip)
-          go $! ((EField $! joinSpan (exprSpan e) s) e (Name n) [])
-        Just (Symbol "{") -> do
-          (s, fs) <- spanning (map (\fs s -> (s, fs)) (record expr EVar))
-          go $! ((EUpdate $! joinSpan (exprSpan e) s) e fs [])
-        _ -> pure e
+    go e = peek >>= \case
+      Just (Field n) -> do
+        s <- spanning (map (\_ s -> s) skip)
+        go $! ((EField $! joinSpan (exprSpan e) s) e (Name n) [])
+      Just (Symbol "{") -> do
+        (s, fs) <- spanning (map (\fs s -> (s, fs)) (record expr EVar))
+        go $! ((EUpdate $! joinSpan (exprSpan e) s) e fs [])
+      _ -> pure e
 
 beginsAtom : Lexeme -> Bool
 beginsAtom x = case x of
@@ -967,20 +894,17 @@ beginsAtom x = case x of
   _ -> isLiteral x
 
 atom : Parser Expr
-atom = spanning (do
-  next <- peek
-  case next of
-    Just (Variable m n) -> map (\_ s -> EVar s (name m n)) skip
-    Just (Constructor m n) -> do
-      skip
-      next2 <- peek
-      case next2 of
-        Just (Symbol "{") -> map (\fs s -> ERecord s (name m n) fs) (record expr EVar)
-        _ -> pure (\s -> ECon s (name m n))
-    Just (Symbol "(") -> parenthesised
-    Just (Symbol "[") -> map (\es s -> EList s es) (enclosed "[" "]" expr)
-    Just x | isLiteral x -> map (\l s -> ELit s l) literal
-    _ -> expected "an expression")
+atom = spanning (peek >>= \case
+  Just (Variable m n) -> map (\_ s -> EVar s (name m n)) skip
+  Just (Constructor m n) -> do
+    skip
+    peek >>= \case
+      Just (Symbol "{") -> map (\fs s -> ERecord s (name m n) fs) (record expr EVar)
+      _ -> pure (\s -> ECon s (name m n))
+  Just (Symbol "(") -> parenthesised
+  Just (Symbol "[") -> map (\es s -> EList s es) (enclosed "[" "]" expr)
+  Just x | isLiteral x -> map (\l s -> ELit s l) literal
+  _ -> expected "an expression")
 
 -- (+), an expression in parentheses, or a tuple
 parenthesised : Parser (Span -> Expr)

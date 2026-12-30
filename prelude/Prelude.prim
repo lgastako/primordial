@@ -861,8 +861,7 @@ foldStream fold stream = case stream of
   Failed e -> pure (Just (Err e))
   Wait next -> do
     task <- next
-    more <- awaitAny [task]
-    case more of
+    awaitAny [task] >>= \case
       Nothing -> pure Nothing
       Just rest -> foldStream fold rest
 

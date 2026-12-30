@@ -73,18 +73,15 @@ follow out enter stream = case stream of
   Wait next -> do
     more <- next
     let arrived = mapTask Arrived more
-    woken <- awaitAny [enter, arrived]
-    case woken of
+    awaitAny [enter, arrived] >>= \case
       Just (Arrived rest) -> follow out enter rest
       Just (Line (Just _)) -> do
         cancelTask arrived
         consolePrint out "(stopped)"
       -- There is no more input, so only the reply is left to wait for.
-      _ -> do
-        last <- awaitAny [arrived]
-        case last of
-          Just (Arrived rest) -> followAlone out rest
-          _ -> pure ()
+      _ -> awaitAny [arrived] >>= \case
+        Just (Arrived rest) -> followAlone out rest
+        _ -> pure ()
 
 followAlone : Handle Console -> Stream {Llm} LlmError Piece -> Eff {Console, Llm} ()
 followAlone out stream = do

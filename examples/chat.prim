@@ -75,21 +75,18 @@ data Chat = Chat
 -- Starting, and taking over from an earlier version
 
 main : Resolver -> Eff Powers ()
-main res = do
-  opened <- openEnds res
-  case opened of
-    Nothing -> pure ()
-    Just ends -> do
-      keys <- nextKey ends
-      loop Chat
-        { ends, history = [], input = "", keys, job = Idle, stage = Settled
-        , status = "Enter sends, Esc cancels, Ctrl-C quits. /change <what> rewrites me, /versions goes back." }
+main res = openEnds res >>= \case
+  Nothing -> pure ()
+  Just ends -> do
+    keys <- nextKey ends
+    loop Chat
+      { ends, history = [], input = "", keys, job = Idle, stage = Settled
+      , status = "Enter sends, Esc cancels, Ctrl-C quits. /change <what> rewrites me, /versions goes back." }
 
 resume : Resolver -> Wire -> Eff Powers ()
 resume res state = do
   opened <- openEnds res
-  self <- resolve res self "Self"
-  case self of
+  resolve res self "Self" >>= \case
     Err _ -> pure ()
     Ok me -> case (opened, readState state) of
       (Just ends, Just (history, keys)) ->
@@ -151,8 +148,7 @@ nextKey ends = do
 loop : Chat -> Eff Powers ()
 loop chat = do
   tuiDraw chat.ends.terminal (screen (shownLines chat.history chat.job) chat.input chat.status)
-  woken <- awaitAny (chat.keys :: jobTasks chat.job)
-  case woken of
+  awaitAny (chat.keys :: jobTasks chat.job) >>= \case
     Nothing -> stop chat
     Just (Ev event) -> do
       keys <- nextKey chat.ends
@@ -246,13 +242,11 @@ cancelJob chat = do
 -- Going back to an earlier version
 
 chooseVersion : Chat -> Eff Powers ()
-chooseVersion chat = do
-  self <- resolve chat.ends.resolver self "Self"
-  case self of
-    Err _ -> loop chat { status = "I am not set up to change myself" }
-    Ok me -> do
-      versions <- selfVersions me
-      loop chat { status = "Which version? Type its number (Esc cancels)", job = Choosing me versions }
+chooseVersion chat = resolve chat.ends.resolver self "Self" >>= \case
+  Err _ -> loop chat { status = "I am not set up to change myself" }
+  Ok me -> do
+    versions <- selfVersions me
+    loop chat { status = "Which version? Type its number (Esc cancels)", job = Choosing me versions }
 
 goBack : Chat -> Handle Self -> [Version] -> String -> Eff Powers ()
 goBack chat me versions wanted =
@@ -335,11 +329,9 @@ startChange chat wanted = do
   self <- resolve chat.ends.resolver self "Self"
   compiler <- resolve chat.ends.resolver compiler "Compiler"
   case (self, compiler) of
-    (Ok me, Ok compiler) -> do
-      current <- selfSource me
-      case current of
-        Nothing -> loop chat { status = "I don't have my own source" }
-        Just source -> write chat Change { me, compiler, wanted, source, messages = briefing source wanted, left = 4 }
+    (Ok me, Ok compiler) -> selfSource me >>= \case
+      Nothing -> loop chat { status = "I don't have my own source" }
+      Just source -> write chat Change { me, compiler, wanted, source, messages = briefing source wanted, left = 4 }
     _ -> loop chat { status = "I am not set up to change myself" }
 
 -- Ask the model for (another attempt at) a change.

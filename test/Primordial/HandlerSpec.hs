@@ -173,7 +173,8 @@ spec_handlers = describe "handlers" $ do
       `prints` "200000"
   it "don't freeze the chat bot, whichever of its operations they change" $ do
     chat <- decodeUtf8 <$> BS.readFile "examples/chat.prim"
-    let src = T.replace "main res = do\n" "main res = handling shouting (bot res)\n\nshouting : [Clause {Llm}]\nshouting = [on llmNextOp (\\r -> mapEff (mapOk (\\(LlmArrival ps e) -> LlmArrival (map loud ps) e)) (call llmNextOp r))]\n\nloud : Piece -> Piece\nloud _ = Writing \"HELLO\"\n\nbot : Resolver -> Eff Powers ()\nbot res = do\n" chat
+    ("\nmain res = " `T.isInfixOf` chat) `shouldBe` True
+    let src = T.replace "main res = " "main res = handling shouting (bot res)\n\nshouting : [Clause {Llm}]\nshouting = [on llmNextOp (\\r -> mapEff (mapOk (\\(LlmArrival ps e) -> LlmArrival (map loud ps) e)) (call llmNextOp r))]\n\nloud : Piece -> Piece\nloud _ = Writing \"HELLO\"\n\nbot : Resolver -> Eff Powers ()\nbot res = " chat
         importing = "import Handlers (Clause, handling, on)\n"
         model = "\"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [[{\"wait\": 150}, \"hello\"], [{\"wait\": 60000}, \"never\"]] } }"
     r <- runProgram (importing <> src) $ T.unlines

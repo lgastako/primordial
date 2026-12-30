@@ -136,7 +136,7 @@ hidden binders names = foldl (\others (_, n) -> Set.delete n others) names binde
 
 -- The names that a block of declarations binds, in order.
 declBinders : [Decl] -> [(Span, Name)]
-declBinders ds = mapMaybe (\d -> case d of
+declBinders ds = mapMaybe (\case
   DFun s n _ -> Just (s, n)
   _ -> Nothing) ds
 

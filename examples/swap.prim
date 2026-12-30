@@ -11,25 +11,21 @@ main res = count res 0
 
 -- Where a new version takes over, with the total so far.
 resume : Resolver -> Wire -> Eff {Console, Self, Compiler} ()
-resume res state = do
-  self <- resolve res self "Self"
-  case self of
-    Err _ -> pure ()
-    Ok me -> case state of
-      WInt total -> do
-        selfConfirm me
-        count res total
-      _ -> selfDecline me "the state is not a number"
+resume res state = resolve res self "Self" >>= \case
+  Err _ -> pure ()
+  Ok me -> case state of
+    WInt total -> do
+      selfConfirm me
+      count res total
+    _ -> selfDecline me "the state is not a number"
 
 count : Resolver -> Int -> Eff {Console, Self, Compiler} ()
-count res total = do
-  console <- resolve res console "Out"
-  case console of
-    Err _ -> pure ()
-    Ok out -> do
-      let totals = map (\k -> total + k * step) [1, 2, 3]
-      consolePrint out ("counting by " <> showInt step <> ": " <> intercalate " " (map showInt totals))
-      if step == 1 then improve res out (total + 3 * step) else consolePrint out "done"
+count res total = resolve res console "Out" >>= \case
+  Err _ -> pure ()
+  Ok out -> do
+    let totals = map (\k -> total + k * step) [1, 2, 3]
+    consolePrint out ("counting by " <> showInt step <> ": " <> intercalate " " (map showInt totals))
+    if step == 1 then improve res out (total + 3 * step) else consolePrint out "done"
 
 -- Replace this program with one that takes bigger steps.
 improve : Resolver -> Handle Console -> Int -> Eff {Console, Self, Compiler} ()
@@ -39,8 +35,7 @@ improve res out total = do
   case (self, compiler) of
     (Ok me, Ok c) -> do
       source <- selfSource me
-      result <- compileSource c (rewrite (fromMaybe "" source))
-      case result of
+      compileSource c (rewrite (fromMaybe "" source)) >>= \case
         Err (CompileError e) -> consolePrint out ("the new version does not compile: " <> e)
         Ok new -> do
           SwapError e <- selfSwap me new (WInt total)

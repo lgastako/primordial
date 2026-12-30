@@ -194,7 +194,7 @@ inferGroup others ds = runKinds (do
   where
     start : TypeDecl -> Kinds (TypeDecl, KindSig)
     start d@(TypeDecl _ ps _ isSynonym) = do
-      ks <- each (\p -> case p of
+      ks <- each (\case
         RowParam _ -> pure KRow
         AnyParam _ -> newKind) ps
       r <- if isSynonym then newKind else pure KType
@@ -208,9 +208,9 @@ inferGroup others ds = runKinds (do
 inferClassKinds : Map Name KindSig -> [Decl] -> Map Name Kind
 inferClassKinds sigs ds = foldl (\found (group, _) -> classGroup found group) Map.empty (components nodes)
   where
-    nodes = mapMaybe (\d -> case d of
+    nodes = mapMaybe (\case
       DClass _ ctx c v body ->
-        let types = mapMaybe (\b -> case b of
+        let types = mapMaybe (\case
               DSig _ _ t -> Just t
               _ -> Nothing) body
         in Just ((ctx, c, v, types), c, map (\(Pred _ s _) -> s) (ctx ++ concatMap context types))

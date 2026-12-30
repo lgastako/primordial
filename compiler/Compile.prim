@@ -83,6 +83,6 @@ renderProblem files problem = case problem of
   Load.NotRight name es -> scopeErrors (filesOf files (Just name)) es
 
 scopeErrors : Files -> [ScopeError] -> String
-scopeErrors files es = concatStrings (map (\e -> case e of
+scopeErrors files es = concatStrings (map (\case
   ScopeError s message -> renderError files s message
   Repeated s message first -> renderError files s (message <> " (first at " <> showPlace files first <> ")")) es)

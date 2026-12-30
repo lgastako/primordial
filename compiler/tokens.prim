@@ -6,8 +6,6 @@ import Lexer (lex)
 import ShowTokens (showTokens)
 
 main : Resolver -> Eff {Console} ()
-main res = do
-  console <- resolve res console "Out"
-  case console of
-    Err _ -> pure ()
-    Ok out -> readAll out >>= \src -> consolePrint out (showTokens (lex src))
+main res = resolve res console "Out" >>= \case
+  Err _ -> pure ()
+  Ok out -> readAll out >>= \src -> consolePrint out (showTokens (lex src))

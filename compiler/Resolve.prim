@@ -78,10 +78,10 @@ nothing = Exports Map.empty Map.empty Map.empty Map.empty
 builtinExports : Exports
 builtinExports = exports
   (Map.fromList (map (\(n, _) -> (n, Global preludeModule (unName n))) signatures))
-  (Map.fromList (concatMap (\d -> case d of
+  (Map.fromList (concatMap (\case
     DData _ _ _ cs _ -> map (\(ConDecl _ c _ ts) -> (c, (c, ConShape (length ts) []))) cs
     _ -> []) dataTypes))
-  (Map.fromList (map (\n -> (n, (n, []))) primitiveTypes ++ concatMap (\d -> case d of
+  (Map.fromList (map (\n -> (n, (n, []))) primitiveTypes ++ concatMap (\case
     -- The constructors of lists are syntax, and can't be listed.
     DData _ n _ cs _ -> [(n, (n, if isConName n then map (\(ConDecl _ c _ _) -> c) cs else []))]
     _ -> []) dataTypes))
@@ -96,27 +96,27 @@ definitionsOf : Module -> Exports
 definitionsOf m@(Module _ _ ds) = exports
   (Map.fromList (concatMap (\d -> case d of
     DFun _ f _ -> [(f, global f)]
-    _ -> []) ds ++ concatMap (\d -> case d of
+    _ -> []) ds ++ concatMap (\case
     DClass _ _ _ _ body -> map (\f -> (f, global f)) (methodsOf body)
     _ -> []) ds))
-  (Map.fromList (concatMap (\d -> case d of
+  (Map.fromList (concatMap (\case
     DData _ _ _ cs _ -> map (\(ConDecl _ c fs ts) -> (c, (global c, ConShape (length ts) fs))) cs
     _ -> []) ds))
   (Map.fromList (concatMap (\d -> case d of
     DData _ n _ cs _ -> [(n, (global n, map (\(ConDecl _ c _ _) -> c) cs))]
     _ -> []) ds ++ concatMap (\d -> case d of
     DClass _ _ n _ body -> [(n, (global n, methodsOf body))]
-    _ -> []) ds ++ concatMap (\d -> case d of
+    _ -> []) ds ++ concatMap (\case
     DType _ n _ _ -> [(n, (global n, []))]
     _ -> []) ds))
-  (Map.fromList (concatMap (\d -> case d of
+  (Map.fromList (concatMap (\case
     DFixity _ f ns -> map (\n -> (n, f)) ns
     _ -> []) ds))
   where
     global n = Global (nameOfModule m) (unName n)
 
 methodsOf : [Decl] -> [Name]
-methodsOf body = concatMap (\d -> case d of
+methodsOf body = concatMap (\case
   DSig _ ms _ -> ms
   _ -> []) body
 
@@ -318,7 +318,7 @@ ambiguous here n candidates =
   "'" <> writtenName n <> "' is ambiguous: both " <> intercalate " and " (map definer definers) <> " define it" <> advice
   where
     -- This module first, the prelude last.
-    definers = sortOn (\d -> (d /= here.self, d == preludeModule, d)) (map (\c -> case c of
+    definers = sortOn (\d -> (d /= here.self, d == preludeModule, d)) (map (\case
       Global d _ -> d
       _ -> preludeModule) candidates)
     advice
@@ -459,8 +459,7 @@ expression here vars = go
       ERecord s n fs -> do
         c <- constructor here s n
         fs2 <- each (field go) fs
-        given <- arranged here s c fs2
-        case given of
+        arranged here s c fs2 >>= \case
           Nothing -> pure (ERecord s c fs2)
           Just xs -> case concatMap (\(f, x) -> case x of
             Nothing -> [f]

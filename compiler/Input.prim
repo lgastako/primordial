@@ -4,8 +4,6 @@ module Input (readAll) where
 readAll : Handle Console -> Eff {Console} String
 readAll console = go []
   where
-    go found = do
-      line <- consoleReadLine console
-      case line of
-        Nothing -> pure (intercalate "\n" (reverse found))
-        Just l -> go (l :: found)
+    go found = consoleReadLine console >>= \case
+      Nothing -> pure (intercalate "\n" (reverse found))
+      Just l -> go (l :: found)

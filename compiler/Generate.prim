@@ -100,7 +100,7 @@ alias : Int -> Int -> Make r ()
 alias v w = changeFunction (\f -> (\ls -> f { localFor = ls }) $! Map.insert v w f.localFor)
 
 localOf : Int -> Make r Int
-localOf v = inFunction (\f -> Map.lookup v f.localFor) >>= \found -> case found of
+localOf v = inFunction (\f -> Map.lookup v f.localFor) >>= \case
   Just w -> pure w
   Nothing -> wrong ("unbound variable " <> showInt v)
 
