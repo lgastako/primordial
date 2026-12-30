@@ -229,7 +229,7 @@ test('the compiler is given the source before the change', async (t) => {
   // The module is what the arguments after the usual ones are, and what is in old.prim.
   writeFileSync(exe, '#!/bin/sh\nout="$5"; shift 5; echo "$*" > "$out"; if [ -f old.prim ]; then cat old.prim >> "$out"; fi\n');
   chmodSync(exe, 0o755);
-  const compiler = createCompiler({ command: [exe] });
+  const compiler = createCompiler({ command: [exe], with: 'v0' });
   const module = async (...args) => new TextDecoder().decode((await compiler.compile(...args)).bytes);
   assert.equal(await module('new', undefined, 'before'), '--since old.prim\nbefore');
   assert.equal(await module('new'), '\n');
@@ -241,7 +241,7 @@ test('the compiler says if the source before the change does not compile either'
   // Compiles what doesn't have "bad" in it: `exe build --program program.prim -o program.wasm`.
   writeFileSync(exe, '#!/bin/sh\nif grep -q bad "$3"; then echo "1:1: bad" >&2; exit 1; fi\ncp "$3" "$5"\n');
   chmodSync(exe, 0o755);
-  const compiler = createCompiler({ command: [exe] });
+  const compiler = createCompiler({ command: [exe], with: 'v0' });
   assert.equal((await compiler.compile('good', undefined, 'bad')).source, 'good');
   await assert.rejects(compiler.compile('bad 2', undefined, 'good'), { message: '1:1: bad' });
   await assert.rejects(compiler.compile('bad 2'), { message: '1:1: bad' });

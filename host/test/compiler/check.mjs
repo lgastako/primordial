@@ -93,3 +93,14 @@ test('the compilers agree about the chat bot', async (t) => {
     await outcome(v0, chat.replace('Enter sends', 'Return sends'), chat));
   assert.deepEqual(logged, []);
 });
+
+test('an executable that fails to give the compiler is asked again', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'prim-again-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mark = join(dir, 'asked');
+  writeFileSync(join(dir, 'again.sh'), `[ -e "${mark}" ] || { touch "${mark}"; echo no >&2; exit 1; }\n"$PRIMORDIAL" "$@"\n`);
+  const again = createCompiler({ command: ['sh', join(dir, 'again.sh')], with: 'own' });
+  t.after(() => again.close());
+  assert.equal(await outcome(again, main), 'could not get the compiler: no');
+  assert.equal(await outcome(again, main), await outcome(v0, main));
+});

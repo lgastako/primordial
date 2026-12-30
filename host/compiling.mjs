@@ -15,6 +15,28 @@ export class Rejected extends Error {}
 // How long a program may take to compile, unless the binding says so.
 export const TIMEOUT_MS = 60000;
 
+const CHOICES = ['both', 'v0', 'own'];
+
+// An endpoint for a binding, given
+//   v0              the builder that has v0 compile
+//   disagree        what to do if the two don't agree (buildWithBoth)
+//   startCompiler, parts   see OwnCompiler
+export function compilerEndpoint(binding, { v0, disagree, startCompiler, parts }) {
+  const { with: choice = 'both', timeoutMs } = binding;
+  if (!CHOICES.includes(choice)) {
+    throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
+  }
+  if (choice === 'v0') return { with: choice, compile: compileWith(v0) };
+  const own = new OwnCompiler(startCompiler, parts, timeoutMs);
+  const build = (source, base, signal) => own.build(source, base, signal);
+  return {
+    with: choice,
+    compile: compileWith(choice === 'own' ? build : buildWithBoth(build, v0, disagree)),
+    prepare: () => own.prepare(),
+    close: () => own.close(),
+  };
+}
+
 // The `compile` of an endpoint: to an artifact, given the source of the running version, if that is known.
 // Catch-alls must not silently take in constructors that are new since then. A version that was
 // compiled some time ago may be running from a source that the compiler no longer
@@ -74,7 +96,7 @@ function agree(a, b) {
 
 function said({ bytes, error }, who) {
   if (bytes) return `${who} made a module of ${bytes.length} bytes`;
-  return error instanceof Rejected ? `${who} found errors (${error.message})` : `${who} failed (${error.message})`;
+  return error instanceof Rejected ? `${who} found errors` : `${who} failed (${error.message})`;
 }
 
 // The compiler that is written in the language itself, in a thread of its own (compile-thread.mjs),

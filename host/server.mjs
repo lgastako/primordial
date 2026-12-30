@@ -1,7 +1,7 @@
 // The server behind `primordial serve` (serve.mjs starts it).
 //
 // The page runs the kernel and the program (browser/page.mjs). What a page can't
-// do is done here, for the endpoints the bindings describe: compiling, talking to
+// do is done here, for the endpoints the bindings describe: compiling with v0, talking to
 // language models, and keeping versions of the program in a directory. The page
 // gets the names and interfaces of the bindings but not what is behind them, so
 // keys and addresses stay here.
@@ -16,6 +16,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { Rejected } from './compiling.mjs';
 
 const MAX_BODY = 64 * 1024 * 1024;
 
@@ -58,8 +59,14 @@ function publicBinding(host, name, binding) {
         // Where they are is not the page's business, only that they are kept.
         versions: binding.versions === undefined ? undefined : 'the server',
       };
-    case 'llm':
     case 'compiler':
+      try {
+        const { with: choice } = host.endpoint(name, iface);
+        return { interface: iface, with: choice, timeoutMs: binding.timeoutMs };
+      } catch (e) {
+        return { interface: iface, error: e.message };
+      }
+    case 'llm':
       try {
         host.endpoint(name, iface);
         return { interface: iface };
@@ -88,8 +95,17 @@ function operations(host, { name, source, module }) {
     }),
     module: () => module,
     stream: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').stream(messages, signal),
-    compile: async ({ endpoint, source: text, base }, signal) =>
-      (await host.endpoint(endpoint, 'compiler').compile(text, signal, base)).bytes,
+    // The page has the compiler that is written in the language itself, and compares (compiling.mjs).
+    compiler: async ({ endpoint }) => {
+      const { module: compiled, provided } = await host.endpoint(endpoint, 'compiler').parts();
+      return { base64: compiled.toString('base64'), provided };
+    },
+    compile: ({ endpoint, source: text, base }, signal) =>
+      host.endpoint(endpoint, 'compiler').v0(text, base ?? null, signal),
+    disagree: async ({ endpoint, what, source: text, base }) => {
+      await host.endpoint(endpoint, 'compiler').disagree(String(what), text, base ?? null);
+      return {};
+    },
     recompile: async ({ source: text }) => (await host.platform.recompile(text)).bytes,
 
     // The store of versions (store.mjs), for browser/remote.mjs. Names of files
@@ -166,7 +182,10 @@ export function createPageServer(host, program, token = randomBytes(24).toString
       else if (result instanceof Uint8Array) send(200, 'application/octet-stream', result);
       else send(200, 'application/json', JSON.stringify(result));
     } catch (e) {
-      if (!res.destroyed) send(422, 'application/json', JSON.stringify({ error: String(e?.message ?? e) }));
+      if (!res.destroyed) send(422, 'application/json', JSON.stringify({
+        error: String(e?.message ?? e),
+        rejected: e instanceof Rejected,
+      }));
     }
   };
 

@@ -8,7 +8,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -41,8 +41,10 @@ function setUp(t, source, bindings) {
 const command = (dir, name, ...args) => [name, join(dir, 'p.prim'), '--bindings', join(dir, 'b.json'), ...args];
 
 // Serve what is in the directory: { address, stop }.
-async function serve(t, dir, ...args) {
-  const child = spawn(PRIMORDIAL, command(dir, 'serve', '--port', '0', ...args), { stdio: ['ignore', 'pipe', 'inherit'] });
+const serve = (t, dir, ...args) => serveIn(t, dir, process.env, ...args);
+
+async function serveIn(t, dir, env, ...args) {
+  const child = spawn(PRIMORDIAL, command(dir, 'serve', '--port', '0', ...args), { env, stdio: ['ignore', 'pipe', 'inherit'] });
   const ended = new Promise((resolve) => { child.on('exit', resolve); });
   const stop = () => {
     child.kill('SIGINT');
@@ -215,9 +217,47 @@ main res = do
     open(t, readFileSync('examples/swap.prim', 'utf8'), JSON.parse(readFileSync('examples/bindings.swap.json', 'utf8'))),
     open(t, reader, { Out: { interface: 'console' } }),
   ]);
-  assert.match(await swap.until('The program has ended'), /counting by 1: 1 2 3\s+counting by 10: 13 23 33\s+done/);
+  const swapped = await swap.until('The program has ended');
+  assert.match(swapped, /counting by 1: 1 2 3\s+counting by 10: 13 23 33\s+done/);
+  assert.doesNotMatch(swapped, /disagree/);   // both compilers were used
   await read.holds('document.activeElement?.tagName === "INPUT"');
   await read.say('a line', 'read a line');
+});
+
+// A command that runs the executable, but not quite: some lines of a shell script do something else.
+function commandWith(dir, before, after) {
+  writeFileSync(join(dir, 'command.sh'), `${before}\n"$PRIMORDIAL" "$@" || exit 1\n${after}\n`);
+  return ['sh', join(dir, 'command.sh')];
+}
+
+test('the chat bot changes itself in a page whose server does not compile', async (t) => {
+  const bindings = chatBindings([relabel]);
+  const dir = setUp(t, chat, bindings);
+  bindings.Compiler = { interface: 'compiler', with: 'own', command: commandWith(dir, '[ "$1" != build ] || exit 1', '') };
+  writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
+  const page = await browser.open((await serve(t, dir)).address);
+  await page.until('Enter sends');
+  await page.type('/change my label');
+  await page.key('Enter');
+  await page.until('Ctrl-Y install');
+  await page.key('Ctrl-Y');
+  await page.until('I have changed');
+  await page.say('hello', 'me: hello');
+});
+
+test('a wrong compiler in the page is noticed, and v0 counts', async (t) => {
+  const bindings = JSON.parse(readFileSync('examples/bindings.swap.json', 'utf8'));
+  const dir = setUp(t, readFileSync('examples/swap.prim', 'utf8'), bindings);
+  bindings.Compiler.command = commandWith(dir, '', '[ "$1" != compiler ] || printf "\\ntooMany = 1\\n" >> "$3/Prelude.prim"');
+  writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
+  const temporary = join(dir, 'tmp');
+  mkdirSync(temporary);
+  const page = await browser.open((await serveIn(t, dir, { ...process.env, TMPDIR: temporary })).address);
+  const text = await page.until('The program has ended');
+  assert.match(text, /13 23 33\s+done/);
+  assert.match(text, /the two compilers disagree: .* made a module .* v0 made a module/);
+  const [kept] = readdirSync(temporary).filter((name) => name.startsWith('primordial-disagreement-'));
+  assert.deepEqual(readdirSync(join(temporary, kept)).sort(), ['old.prim', 'program.prim']);
 });
 
 test('a second visitor without the token gets nothing', async (t) => {

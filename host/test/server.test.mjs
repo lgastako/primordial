@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Rejected } from '../compiling.mjs';
 import { remote } from '../browser/remote.mjs';
 import { nodeHost } from '../node.mjs';
 import { wholeText } from '../reply.mjs';
@@ -95,7 +96,7 @@ test('the page learns what the endpoints are, but not what is behind them', asyn
       Slow: { interface: 'llm' },
       Real: { interface: 'llm' },
       Odd: { interface: 'llm', error: 'unknown llm provider nonesuch' },
-      Compiler: { interface: 'compiler' },
+      Compiler: { interface: 'compiler', with: 'both' },
       Self: { interface: 'self', approve: 'Terminal', versions: 'the server' },
       Terminal: { interface: 'tui' },
     },
@@ -167,6 +168,32 @@ test('relays the pieces of a reply as they come', async (t) => {
     },
   });
   await assert.rejects(wholeText(api.pieces('Slow', [])), /lost the connection to the server/);
+});
+
+test('the page gets the compiler, errors as such, and can report a disagreement', async (t) => {
+  const s = await serving(t);
+  const { api, restore } = pageOf(s);
+  t.after(restore);
+  const reported = [];
+  const provided = [['Prelude', 'a \u00e9'], ['Bytes', '']];
+  s.host.endpoints.set('Compiler', {
+    parts: async () => ({ module: Buffer.from([0, 200, 255]), provided }),
+    v0: async (source, base) => {
+      if (source === 'bad') throw new Rejected(`wrong since ${base}`);
+      if (source === 'odd') throw new Error('did not run');
+      return new Uint8Array([7]);
+    },
+    disagree: async (...what) => { reported.push(what); },
+  });
+  const parts = await api.compiler('Compiler');
+  assert.deepEqual([[...parts.module], parts.provided], [[0, 200, 255], provided]);
+  const compile = (source, base) => api.bytes('compile', { endpoint: 'Compiler', source, base });
+  assert.deepEqual([...await compile('good', null)], [7]);
+  await assert.rejects(compile('bad', 'x'), (e) => e instanceof Rejected && e.message === 'wrong since x');
+  await assert.rejects(compile('odd', null), (e) => !(e instanceof Rejected) && e.message === 'did not run');
+  await api.value('disagree', { endpoint: 'Compiler', what: 'w', source: 's', base: null });
+  assert.deepEqual(reported, [['w', 's', null]]);
+  await assert.rejects(api.compiler('Chat'), /bound as llm, not compiler/);
 });
 
 test('the server compiles old versions again for the page', async (t) => {

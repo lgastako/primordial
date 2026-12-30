@@ -638,7 +638,8 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
 resolution (5090432), the scope check (bc40e00), the type checker (f1591b9) and code generation (1a1e6aa). It is a complete compiler, which compiles itself
-to the module that v0 makes of it. Nothing uses it yet but its tests: that needs a way to get bytes to the host.
+to the module that v0 makes of it. The compiler endpoint uses it (git-bug 6b12457); see "Two compilers" below. v0 still makes it, and
+dropping v0 is an issue of its own.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
   compare the results for all `.prim` files and generated modules, and for the parser also for sources with mistakes in them.
@@ -699,6 +700,7 @@ to the module that v0 makes of it. Nothing uses it yet but its tests: that needs
   twice. `Encode.prim` has no tree of instructions: each is made as its bytes, in a rope.
 - **`Files.prim`** and **`Compile.prim`**: `compileProgram : Base -> Files -> Maybe Old -> String -> Result String Bytes`, with errors as v0 renders them, except
   for the messages of the parser. For the types of `main` and `resume`, `hasType` infers only a small definition that uses them, not the whole program again.
+- **`Endpoint.prim`** has what the host applies, a function from what comes with the compiler, a source and the version before it to the module or the errors.
 - The modules have to be the same as v0's, **byte for byte**. `SelfHosted/CodegenSpec` compares them, and before them Core and the signatures of all functions, to
   show in which pass a difference comes up. `SelfHosted/CompileSpec` compares errors, and has the compiler compile itself.
   - Generating code takes some 0.13 s in Node for a small program, almost all of it for the prelude, 0.2 s for the chat bot and 1 s for the compiler itself (a module of 667 KB).
@@ -1049,8 +1051,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 `examples/swap.prim` is a complete small example.
 
 - `compileSource` (interface `compiler`) turns source into an `Artifact`, named by a
-  SHA-256 that covers both the source and the module, or a `CompileError`. The host runs `primordial build --program`
-  with the executable that started it, or the binding's `command`.
+  SHA-256 that covers both the source and the module, or a `CompileError`. See "Two compilers".
 - `selfSwap self artifact state` (interface `self`) starts the new version at `resume`, in a
   WASM instance and with grants of its own. The state is a `Wire`, copied exactly. **It returns only if the swap failed**, with the reason.
 - **Trial and rollback.** The old version stays suspended in its `selfSwap` request until
@@ -1072,6 +1073,26 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - **`self` is the most powerful endpoint**: whoever holds it can install code that gets
   the full resolver. Never pass it to code that isn't trusted.
 - **Limits:** effects performed during a trial are not undone.
+
+### Two compilers (`host/compiling.mjs`, `host/compiler.mjs`)
+
+The compiler endpoint has v0 (`primordial build --program`, by the executable that started the host or the binding's
+`command`) and the compiler in the language itself. The design is in git-bug 6b12457.
+
+- The binding's `"with"` says which to use. **`"both"`** is the default: both compile everything, and **what v0 makes counts**. If
+  the other one makes other bytes, or only one of them finds errors, the log says so and the program is kept in
+  `primordial-disagreement-*` in the temporary directory. That is always a mistake in primordial. The words of errors aren't compared.
+  `"own"` is only the one in the language, `"v0"` only v0, which is faster for tests that aren't about the compiler.
+- The approval screen shows the source, not the module, so it can't protect from a wrong compiler. The comparison does.
+- **The one in the language is a function that the host applies** (`compile-thread.mjs`), not a program. It has no effects and no
+  endpoints, and the boundary has nothing to do with it. The host knows that a `Bytes` is one string in a constructor.
+- `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it for that,
+  which takes 1.5 s, so the endpoint starts with it as soon as it is resolved (`prepare`).
+- **Its thread is kept**, because the prelude is read only once, and compiles one program at a time. Cancelling, the
+  binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
+- Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses, which v0 accepts, so with `"both"` that is reported
+  as a disagreement.
+- Stored versions that no longer fit the host are always compiled again by v0.
 
 ### Threads (`host/program.mjs`, `host/evaluate.mjs`, `host/thread.mjs`)
 
@@ -1147,7 +1168,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 ### In a browser (`host/server.mjs`, `host/browser/`)
 
 - **The kernel, grants, approval screen and version rules run in the page**, and the program in a
-  web worker (`browser/worker.mjs`). The server compiles, talks to language models, keeps the
+  web worker (`browser/worker.mjs`), and so does the compiler in the language itself (`browser/compile-worker.mjs`).
+  The server compiles with v0, talks to language models, keeps the
   versions and serves the files; `browser/remote.mjs` is the page's side of that (model replies
   are relayed piece by piece, as lines of JSON). The page is told the names and interfaces of the
   bindings but not what is behind them (`publicBinding`), so keep it that way when bindings get
@@ -1188,7 +1210,8 @@ before) some keystrokes. A fake reply can also be a list of pieces, pauses and f
 `pyte`) against a local fake Ollama server; this was done by hand, it is not in the
 suite.
 
-`host/test/browser/check.mjs` runs programs in headless Chromium and Firefox, served by the real
+`host/test/compiler/check.mjs` compares the two compilers in the host, also with one that is deliberately wrong (`CompilerSpec.hs`
+starts it). `host/test/browser/check.mjs` runs programs in headless Chromium and Firefox, served by the real
 executable (`check-chromium.mjs` and `check-firefox.mjs` start it). `driver.mjs` says what a driver
 has to offer; `chromium.mjs` uses the DevTools protocol and `firefox.mjs` WebDriver BiDi, with real
 key events, clipboard and input method in both. `BrowserSpec.hs` runs them, or reports `PENDING` for a

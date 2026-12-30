@@ -139,8 +139,8 @@ test('with both compilers, v0 counts, and a disagreement is reported', async () 
     [module(1, 3), module(1, 2), [1, 2], /itself made a module of 2 bytes, but v0 made a module of 2 bytes/],
     [module(1), module(1, 2), [1, 2], /1 bytes, but v0 made a module of 2/],
     [module(1, 2, 3), module(1, 2), [1, 2], /3 bytes/],
-    [module(1), wrong('b'), 'b', /made a module of 1 bytes, but v0 found errors \(b\)/],
-    [wrong('a'), module(1), [1], /itself found errors \(a\), but v0 made/],
+    [module(1), wrong('b'), 'b', /made a module of 1 bytes, but v0 found errors$/],
+    [wrong('a'), module(1), [1], /itself found errors, but v0 made/],
     [broken, module(1), [1], /itself failed \(the compiler failed: x\), but/],
     [broken, wrong('b'), 'b', /itself failed/],
     [module(1), fails(new Error('no v0')), 'no v0', null],
@@ -162,8 +162,10 @@ test('with both compilers, v0 counts, and a disagreement is reported', async () 
   // Cancelling is no disagreement, whichever notices it first.
   const abort = new AbortController();
   abort.abort();
-  const build = buildWithBoth(fails(new Error('cancelled')), module(1), () => assert.fail('reported'));
+  const build = buildWithBoth(fails(new Error('cancelled')), module(1), () => { reported = true; });
+  let reported = false;
   await build('s', null, abort.signal);
+  assert.equal(reported, false);
 });
 
 test('a binding has to name a compiler that there is', async () => {

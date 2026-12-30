@@ -11,22 +11,14 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { OwnCompiler, Rejected, TIMEOUT_MS, buildWithBoth, compileWith } from './compiling.mjs';
+import { Rejected, TIMEOUT_MS, compilerEndpoint } from './compiling.mjs';
 import { startCompiler } from './thread.mjs';
-
-const CHOICES = ['both', 'v0', 'own'];
 
 export function createCompiler(binding, { log = () => {} } = {}) {
   const command = binding.command
     ?? (process.env.PRIMORDIAL_COMPILER ? [process.env.PRIMORDIAL_COMPILER] : null);
   if (!command) throw new Error('no compiler is available: set "command" in the binding');
-  const { with: choice = 'both', timeoutMs: timeout = TIMEOUT_MS } = binding;
-  if (!CHOICES.includes(choice)) {
-    throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
-  }
-  const v0 = executable(command, timeout);
-  if (choice === 'v0') return { compile: compileWith(v0) };
-
+  const { timeoutMs: timeout = TIMEOUT_MS } = binding;
   const closed = new AbortController();
   let found = null;
   // Kept for the next thread, because it takes the executable a second or two.
@@ -37,31 +29,33 @@ export function createCompiler(binding, { log = () => {} } = {}) {
     });
     return found;
   };
-  const own = new OwnCompiler(startCompiler, parts, timeout);
-  const buildOwn = (source, base, signal) => own.build(source, base, signal);
+  // A page does the same with these (server.mjs, browser/platform.mjs).
+  const given = { v0: executable(command, timeout), disagree: reportTo(log), parts };
+  const endpoint = compilerEndpoint(binding, { ...given, startCompiler });
   return {
-    parts,
-    compile: compileWith(choice === 'own' ? buildOwn : buildWithBoth(buildOwn, v0, reportTo(log))),
-    prepare: () => own.prepare(),
+    ...endpoint,
+    ...given,
     async close() {
       closed.abort();
-      await own.close();
+      await endpoint.close?.();
     },
   };
 }
 
 // What to do when the compilers disagree: say so, and keep the program, because one of them has a mistake.
-export function reportTo(log) {
+function reportTo(log) {
   return async (what, source, base) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-disagreement-'));
     await fs.writeFile(path.join(dir, 'program.prim'), source);
     if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
-    log(`the two compilers disagree about a program: ${what}. v0 counts. This is a mistake in primordial; the program is kept in ${dir}`);
+    // It could have come from a page, and goes to a terminal.
+    const plain = what.replace(/\p{Cc}/gu, ' ');
+    log(`the two compilers disagree about a program: ${plain}. v0 counts. This is a mistake in primordial; the program is kept in ${dir}`);
   };
 }
 
 // The builder (compiling.mjs) that runs the executable.
-export function executable(command, timeout = TIMEOUT_MS) {
+function executable(command, timeout = TIMEOUT_MS) {
   return (source, base, signal) => inDirectory(async (dir) => {
     await fs.writeFile(path.join(dir, 'program.prim'), source);
     if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);

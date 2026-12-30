@@ -1,7 +1,8 @@
 // The host's platform in a browser (node.mjs is the one for Node): programs run
-// in web workers, the terminal and the console are parts of the page, and
-// compiling, language models and the store of versions are relayed to the server.
+// in web workers, and so does the compiler; the terminal and the console are parts of the page, and
+// compiling with v0, language models and the store of versions are relayed to the server.
 
+import { compilerEndpoint } from '../compiling.mjs';
 import { makeArtifact } from '../versions.mjs';
 import { browserConsole } from './console.mjs';
 import { browserTerminal } from './terminal.mjs';
@@ -22,10 +23,16 @@ export function browserPlatform({ server, screen, log, quit }) {
       llm: relayed((endpoint) => ({
         stream: (messages, signal) => server.pieces(endpoint, messages, signal),
       })),
-      compiler: relayed((endpoint) => ({
-        compile: async (source, signal, base) =>
-          makeArtifact(await server.bytes('compile', { endpoint, source, base }, signal), source),
-      })),
+      // Only v0 needs the server.
+      compiler: (binding, io) => relayed((endpoint) => compilerEndpoint(binding, {
+        v0: (source, base, signal) => server.bytes('compile', { endpoint, source, base }, signal),
+        disagree: async (what, source, base) => {
+          io.log(`the two compilers disagree: ${what}. v0 counts. The server has kept the program.`);
+          await server.value('disagree', { endpoint, what, source, base });
+        },
+        startCompiler,
+        parts: () => server.compiler(endpoint),
+      }))(binding),
       tui(_binding, io) {
         if (terminal) throw new Error('a page has only one terminal');
         terminal = browserTerminal(screen, { interrupt: io.interrupt, quit });
@@ -41,11 +48,14 @@ export function browserPlatform({ server, screen, log, quit }) {
 }
 
 // See program.mjs. How deep recursion can go is up to the browser.
-function startThread(bytes, { message, ended }) {
-  const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+const startThread = (bytes, on) => startWorker(new URL('./worker.mjs', import.meta.url), bytes, on);
+const startCompiler = (parts, on) => startWorker(new URL('./compile-worker.mjs', import.meta.url), parts, on);
+
+function startWorker(url, loaded, { message, ended }) {
+  const worker = new Worker(url, { type: 'module' });
   worker.onmessage = (event) => message(event.data);
   worker.onerror = (event) => ended(`the program's thread failed: ${event.message ?? 'it could not be started'}`);
-  worker.postMessage(bytes);
+  worker.postMessage(loaded);
   return {
     post: (m) => worker.postMessage(m),
     stop: () => worker.terminate(),

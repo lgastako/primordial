@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const roots = ['kernel.mjs', 'bindings.mjs', 'evaluate.mjs', 'compiling.mjs', 'compile-thread.mjs', 'tui/layout.mjs', 'browser/page.mjs', 'browser/worker.mjs'];
+const roots = ['kernel.mjs', 'bindings.mjs', 'evaluate.mjs', 'compiling.mjs', 'compile-thread.mjs', 'tui/layout.mjs', 'browser/page.mjs', 'browser/worker.mjs', 'browser/compile-worker.mjs'];
 
 test('the kernel and what runs programs do not depend on Node', () => {
   const seen = new Set();

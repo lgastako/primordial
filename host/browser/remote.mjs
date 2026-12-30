@@ -1,5 +1,6 @@
 // Asking the server the page came from (serve.mjs) for what a page can't do.
 
+import { Rejected } from '../compiling.mjs';
 import { linesOf } from '../lines.mjs';
 
 // `base` is the address the operations are under; when `ended` is aborted, so
@@ -21,10 +22,11 @@ export function remote(base, ended) {
     if (res.ok) return res;
     const text = await res.text();
     let error = text.trim();
+    let rejected = false;
     try {
-      ({ error } = JSON.parse(text));
+      ({ error, rejected } = JSON.parse(text));
     } catch { /* it refused the request, in plain text */ }
-    throw new Error(error);
+    throw new (rejected ? Rejected : Error)(error);
   };
   const bytesOf = async (res) => new Uint8Array(await res.arrayBuffer());
   const value = async (operation, request = {}, signal = undefined) =>
@@ -50,6 +52,12 @@ export function remote(base, ended) {
       throw new Error('lost the connection to the server');
     },
     bytes: async (operation, request = {}, signal = undefined) => bytesOf(await post(operation, request, signal)),
+
+    // What the thread of the compiler is loaded from (compile-thread.mjs).
+    async compiler(endpoint) {
+      const { base64, provided } = await value('compiler', { endpoint });
+      return { module: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), provided };
+    },
 
     // The store (store.mjs) that the server keeps versions of the program in.
     store: {
