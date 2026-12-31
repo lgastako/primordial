@@ -139,6 +139,7 @@ test-suite primordial-test
       Primordial.SelfHosted.ParserSpec
       Primordial.SelfHosted.ResolveSpec
       Primordial.SelfHosted.Run
+      Primordial.SelfHosted.SeedSpec
       Primordial.SelfHosted.Shown
       Primordial.SelfHosted.TypecheckSpec
       Primordial.SelfHosted.Typed

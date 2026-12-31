@@ -9,8 +9,10 @@ module Primordial.SelfHosted.Typed
   ( acrossModules
   , classBasis
   , cornerPrograms
+  , genRunnable
   , genTyped
   , newConstructors
+  , runnableCorners
   , spoiled
   , withOlder
   ) where
@@ -167,14 +169,8 @@ classes =
     , "instance Eq a => Eq [a] where", "  [] == [] = True", "  (x :: xs) == (y :: ys) = x == y && xs == ys", "  _ == _ = False"
     , "instance Ord a => Ord [a] where", "  compare (x :: xs) (y :: ys) = if x == y then compare xs ys else compare x y", "  compare _ _ = EQ"
     , "instance Show a => Show [a] where", "  show xs = case xs of", "    [] -> \"\"", "    x :: rest -> showArg x <> show rest"
-    , "(&&) : Bool -> Bool -> Bool", "a && b = if a then b else False", "f $ x = f x", "otherwise = True", "not b = if b then False else True"
-    , "instance Functor Opt where", "  map f o = case o of", "    None -> None", "    Some x -> Some (f x)", "instance Pointed Opt where", "  pure = Some"
-    , "instance Applicative Opt where", "  f <*> x = f >>= \\g -> map g x", "instance Monad Opt where", "  o >>= f = case o of", "    None -> None", "    Some x -> f x"
-    , "instance Functor (Io r) where", "  map f m = chain m (\\x -> Ret (f x))", "instance Pointed (Io r) where", "  pure = Ret"
-    , "instance Applicative (Io r) where", "  f <*> x = f >>= \\g -> map g x", "instance Monad (Io r) where", "  (>>=) = chain"
-    , "forAll f xs = case xs of", "  [] -> pure []", "  x :: rest -> do", "    y <- f x", "    ys <- forAll f rest", "    pure (y :: ys)"
-    , "forAll2 : Monad m => (a -> m b) -> [a] -> m ()", "forAll2 f xs = case xs of", "  [] -> pure ()", "  x :: rest -> do", "    _ <- f x", "    forAll2 f rest"
-    , "infix 4 ==, <, /=", "infixr 6 <>", "infixr 3 &&", "infixl 1 >>=", "infixl 4 <*>", "infixr 0 $" ]
+    , "(&&) : Bool -> Bool -> Bool", "a && b = if a then b else False", "f $ x = f x", "otherwise = True", "not b = if b then False else True" ] <> monads <>
+    [ "infix 4 ==, <, /=", "infixr 6 <>", "infixr 3 &&", "infixl 1 >>=", "infixl 4 <*>", "infixr 0 $" ]
   , [ ("show", s :-> string), ("show", s :-> string), ("showArg", s :-> string), ("(<>)", string :-> string :-> string), ("(==)", e :-> e :-> bool), ("(/=)", e :-> e :-> bool)
     , ("(<)", o :-> o :-> bool), ("compare", o :-> o :-> Con "Ordering" []), ("compare", o :-> o :-> Con "Ordering" []), ("LT", Con "Ordering" [])
     , ("map", (a :-> b) :-> Con "Opt" [a] :-> Con "Opt" [b]), ("map", (a :-> b) :-> Io r a :-> Io r b), ("pure", a :-> Con "Opt" [a]), ("pure", a :-> Io r a)
@@ -186,6 +182,16 @@ classes =
     (s, e, o) = (Any "s", Any "e", Any "o")
     r         = Row [] (Just (True, "r"))
 
+-- | Instances for types of 'basis', and functions for every monad.
+monads :: [Text]
+monads =
+  [ "instance Functor Opt where", "  map f o = case o of", "    None -> None", "    Some x -> Some (f x)", "instance Pointed Opt where", "  pure = Some"
+  , "instance Applicative Opt where", "  f <*> x = f >>= \\g -> map g x", "instance Monad Opt where", "  o >>= f = case o of", "    None -> None", "    Some x -> f x"
+  , "instance Functor (Io r) where", "  map f m = chain m (\\x -> Ret (f x))", "instance Pointed (Io r) where", "  pure = Ret"
+  , "instance Applicative (Io r) where", "  f <*> x = f >>= \\g -> map g x", "instance Monad (Io r) where", "  (>>=) = chain"
+  , "forAll f xs = case xs of", "  [] -> pure []", "  x :: rest -> do", "    y <- f x", "    ys <- forAll f rest", "    pure (y :: ys)"
+  , "forAll2 : Monad m => (a -> m b) -> [a] -> m ()", "forAll2 f xs = case xs of", "  [] -> pure ()", "  x :: rest -> do", "    _ <- f x", "    forAll2 f rest" ]
+
 -- | What programs with classes begin with.
 classBasis :: Text
 classBasis = T.unlines (fst (basisWith True))
@@ -195,10 +201,12 @@ basisWith :: Bool -> ([Text], Known)
 basisWith withClasses
   | withClasses = (fst classes <> map derived (fst basis), snd classes <> snd basis)
   | otherwise   = basis
-  where
-    derived l
-      | any (`T.isPrefixOf` l) ["data Opt", "data Tree", "data Pair", "data Point"] = l <> " deriving (Eq, Ord, Show)"
-      | otherwise = l
+
+-- | Lines of 'basis' with instances for its types.
+derived :: Text -> Text
+derived l
+  | any (`T.isPrefixOf` l) ["data Opt", "data Tree", "data Pair", "data Point"] = l <> " deriving (Eq, Ord, Show)"
+  | otherwise = l
 
 basis :: ([Text], Known)
 basis =
@@ -235,6 +243,18 @@ basis =
 cornerPrograms :: [Text]
 cornerPrograms = map (T.unlines . (fst basis <>)) corners <> map (T.unlines . (fst (basisWith True) <>)) (corners <> classCorners)
 
+-- | The same for the real prelude. What they call @g@ is their @main@.
+runnableCorners :: [Text]
+runnableCorners = [ T.unlines (map derived (fst basis) <> monads <> c <> [ "main = g" | any (`elem` ["g", "g:"]) (concatMap (take 1 . T.words) c) ]) | c <- corners <> classCorners <> values ]
+  where
+    values =
+      [ [ "g = (show (p, r), [p == r, p == p, p /= r], [p < r, r < p, p <= p, p >= r], compare (Node Leaf p Leaf) Leaf)", "p = Point 1 \"p\"", "r = Point 1 \"q\"" ]
+      , [ "g = [f 0, f 1, f 5, -7 `div` 2, -7 + 2 * 3, 7 `mod` (-2), 1 - 2 - 3]", "f x | x < 1 = 1", "    | x == 1 = 2", "    | otherwise = -x" ]
+      , [ "class C a where", "  c : Eq b => b -> a -> String", "instance C Int where", "  c b n = if b == b then show n else \"\"", "instance (C a, Show a) => C [a] where", "  c b xs = case xs of", "    x :: _ -> c b x <> show x", "    [] -> \"\"", "g = c 'c' [1]" ]
+      , [ "g = both 1 'c'", "both x y = (show x <> show y, x == x, y < y)", "other = both 'c' 1" ]
+      , [ "g = (h 1, h 'c')", "h x = let pair y = (x, y) in (pair 1, pair 'c')" ], [ "f x = let y = [x] in (y == [1], y)", "g = f 1" ]
+      , [ "f x | x < 1 = 1", "    | x >= 1 = 2", "g = f 1" ], [ "g = show [Some (-1), None]", "h = Some -1" ] ]
+
 -- | A program with some definitions, perhaps with type classes.
 genTyped :: Bool -> Gen Text
 genTyped withClasses = do
@@ -266,6 +286,30 @@ genTyped withClasses = do
       Con c ts -> Con c (map open ts)
       Io r t   -> Io r (open t)
       Any v    -> Any v
+
+-- | A whole program for the real prelude, which can be run: its @main@ shows some values. It comes to an end, because no definition refers
+-- to itself or to a later one. Now and then it is wrong, because a name hides another one.
+genRunnable :: Gen Text
+genRunnable = do
+  n     <- choose (1, 4 :: Int)
+  (known, defs) <- foldM definition (total : filter ((/= "anything") . fst) (snd (basisWith True)), []) [1 .. n]
+  shown <- vectorOf 4 (genData 2 >>= \t -> (\e -> "show (" <> e <> " : " <> written t <> ")") <$> expr 4 known t)
+  pure (blocks (T.unlines (map derived (fst basis) <> monads <> defs <> ["main = [" <> T.intercalate ", " shown <> "]"])))
+  where
+    definition (known, defs) i = do
+      t <- choose (0, 2) >>= \k -> foldr (:->) <$> genTy [] 2 <*> vectorOf k (genTy [] 2)
+      let f = "f" <> show i
+      signed <- frequency [(2, pure True), (1, pure False)]
+      ls     <- genDefinition 3 "" known f t
+      pure ((f, t) : known, defs <> [ f <> " : " <> written t | signed ] <> ls)
+
+-- | A type whose values can be shown.
+genData :: Int -> Gen Ty
+genData n
+  | n <= 0    = elements [int, char, string, bool, Con "Point" []]
+  | otherwise = frequency [ (3, genData 0), (2, list <$> sub), (2, (\c t -> Con c [t]) <$> elements ["Opt", "Tree"] <*> sub), (3, (\c a b -> Con c [a, b]) <$> elements ["(,)", "Pair"] <*> sub <*> sub) ]
+  where
+    sub = genData (n - 1)
 
 -- | Definitions to go with those of every program, for what random ones hardly ever have in them. Some are wrong.
 corners :: [[Text]]
@@ -371,19 +415,31 @@ classCorners =
   -- Names of the prelude that aren't there as they should be
   , ["g = (>>=)", "h = g (Some 1) Some"], ["g x = x <> x", "h = g 1", "k = g \"\"", "l = g [1]"] ]
 
+-- | Whether every match has to cover everything, and nothing may refer to itself: then what is made of this can be run.
+isTotal :: Known -> Bool
+isTotal = any ((== "!") . fst)
+
+-- | No expression can use this.
+total :: (Text, Ty)
+total = ("!", Var "!")
+
+-- | What a definition of this name can use.
+within :: Text -> Known -> Known
+within x known = if isTotal known then filter ((/= x) . fst) known else known
+
 -- | The equations of a function of a type, each line with something in front of it.
 genDefinition :: Int -> Text -> Known -> Text -> Ty -> Gen [Text]
 genDefinition n indent known f t = do
   k <- choose (0, arity t)
   let (args, result) = splitAt' k t
   equations <- frequency [(3, pure (1 :: Int)), (if k > 0 then 1 else 0, pure 2)]
-  concat <$> for [1 .. equations] (\_ -> do
-    (ps, vars) <- patterns args
+  concat <$> for [1 .. equations] (\i -> do
+    (ps, vars) <- patterns (isTotal known && i == equations) args
     (extra, own) <- frequency
       [ (4, pure ([], []))
       , (if n > 1 then 1 else 0, do
           u  <- genTy [] 1
-          ls <- genDefinition (n - 2) (indent <> "    ") (vars <> known) "w" u
+          ls <- genDefinition (n - 2) (indent <> "    ") (within "w" (vars <> known)) "w" u
           pure (((indent <> "  where") : ls), [("w", u)])) ]
     let inner = own <> vars <> known
         start = indent <> T.unwords (f : ps)
@@ -403,8 +459,9 @@ splitAt' k = \case
   t               -> ([], t)
 
 -- | Patterns for values of some types, and the variables that they bind, which are all different.
-patterns :: [Ty] -> Gen ([Text], Known)
-patterns ts = do
+-- Perhaps only those that every value matches.
+patterns :: Bool -> [Ty] -> Gen ([Text], Known)
+patterns every ts = do
   names <- shuffle [ T.singleton c <> d | c <- ['m' .. 'z'], d <- ["", "1"] ]
   evalStateT ((\rs -> (map fst rs, concatMap snd rs)) <$> traverse (pat (2 :: Int)) ts) names
   where
@@ -414,6 +471,7 @@ patterns ts = do
       if n <= 0 || k < 4 then variable t else if k == 4 then pure ("_", []) else if k == 5
         then (\(v, b) (p, bs) -> ("(" <> v <> "@(" <> p <> "))", b <> bs)) <$> variable t <*> pat (n - 1) t
         else case t of
+          Con c _ | every, c `notElem` ["(,)", "Pair", "Point"] -> variable t
           Con "[]" [u]     -> lift (elements [True, False]) >>= bool' (pure ("[]", [])) (join' "(" " :: " ")" <$> sequence [pat (n - 1) u, variable t])
           Con "(,)" us     -> join' "(" ", " ")" <$> traverse (pat (n - 1)) us
           Con "Opt" [u]    -> join' "(Some " " " ")" <$> sequence [pat (n - 1) u]
@@ -440,8 +498,13 @@ expr n known t
       , (1, (\f x -> "(" <> f <> " $ " <> x <> ")") <$> sub (int :-> t) <*> sub int) ]
       <> case t of
         _ :-> _          -> [(14, lambda)]
-        Con "Int" []     -> [ (3, (\a o b -> "(" <> a <> " " <> o <> " " <> b <> ")") <$> sub int <*> elements ["+", "-", "*", "`div`"] <*> sub int), (1, (\a -> "(-" <> a <> ")") <$> sub int) ]
-        Con "Bool" []    -> [(3, genTy [] 1 >>= \u -> (\a o b -> "(" <> a <> " " <> o <> " " <> b <> ")") <$> sub u <*> elements ["==", "<"] <*> sub u), (1, (\a b -> "(" <> a <> " && " <> b <> ")") <$> sub bool <*> sub bool)]
+        Con "Int" []     -> [ (3, do
+          -- Without parentheses, fixities matter.
+          let operator = elements ["+", "-", "*"]
+          (a, o, b, p, c) <- (,,,,) <$> sub int <*> operator <*> sub int <*> operator <*> sub int
+          minus <- elements ["", "-"]
+          pure ("(" <> T.unwords [minus <> a, o, b, p, c] <> ")")) | isTotal known ] <> [ (3, (\a o b -> "(" <> a <> " " <> o <> " " <> b <> ")") <$> sub int <*> elements ["+", "-", "*", "`div`"] <*> sub int), (1, (\a -> "(-" <> a <> ")") <$> sub int) ]
+        Con "Bool" []    -> [(3, (if isTotal known then genData 1 else genTy [] 1) >>= \u -> (\a o b -> "(" <> a <> " " <> o <> " " <> b <> ")") <$> (decided u <$> sub u) <*> elements (["==", "<"] <> (if isTotal known then ["/=", "<=", ">", ">="] else [])) <*> sub u), (1, (\a b -> "(" <> a <> " && " <> b <> ")") <$> sub bool <*> sub bool)]
         Con "[]" [u]     -> [ (3, (\es -> "[" <> T.intercalate ", " es <> "]") <$> (choose (1, 3) >>= \k -> vectorOf k (sub u))), (2, (\a b -> "(" <> a <> " :: " <> b <> ")") <$> sub u <*> sub t) ]
         Con "(,)" us     -> [(8, (\es -> "(" <> T.intercalate ", " es <> ")") <$> traverse sub us)]
         Con "Pair" [u, v] -> [ (3, (\a b -> "(Pair { two = " <> b <> ", one = " <> a <> " })") <$> sub u <*> sub v), (2, (\p b -> "(" <> p <> " { two = " <> b <> " })") <$> sub t <*> sub v) ]
@@ -450,7 +513,7 @@ expr n known t
           v  <- genTy [] 1
           -- Each of the two can have fewer effects.
           a  <- expr (n - 1) known (Io r v)
-          (ps, vars) <- patterns [v]
+          (ps, vars) <- patterns (isTotal known) [v]
           b  <- expr (n - 1) (vars <> known) (Io r u)
           -- Without classes there is no do.
           pure (if any ((== "pure") . fst) known then "(do \1" <> T.concat ps <> " <- " <> a <> "\2" <> b <> "\3)"
@@ -458,23 +521,39 @@ expr n known t
         _                -> []
   where
     sub u = expr (n - 1) known u
+    -- Nothing else may say which instance is needed, as in @show None@.
+    decided u e = if isTotal known then "(" <> e <> " : " <> written u <> ")" else e
+    needsClass = \case
+      Any v -> not (null (classesOf v))
+      _     -> False
     simple = case [ x | (x, u) <- known, isJust (matching u t) , x /= "anything" ] of
       []      -> literal
       xs@(_ : _) -> frequency [(2, elements (take 6 xs)), (3, literal)]
     literal = case t of
+      -- What programs compute only says something if values differ.
+      Con "Int" [] | isTotal known    -> elements ["1", "2", "3", "0x1f"]
+      Con "Char" [] | isTotal known   -> elements ["'b'", "'c'"]
+      Con "String" [] | isTotal known -> elements ["\"\"", "\"s\"", "\"t\""]
+      Con "Bool" [] | isTotal known   -> elements ["True", "False", "otherwise"]
+      Con "Point" [] | isTotal known  -> elements ["(Point 1 \"p\")", "(Point 1 \"q\")", "(Point 2 \"p\")"]
       Con "Int" []    -> elements ["1", "0x1f"]
       Con "Char" []   -> pure "'c'"
       Con "String" [] -> pure "\"s\""
       Con "Bool" []   -> elements ["True", "otherwise"]
       Con "[]" _      -> pure "[]"
       Con "Opt" _     -> pure "None"
+      Con "Tree" _    -> pure "Leaf"
       Con "()" []     -> pure "()"
       Con "Point" []  -> pure "(Point 1 \"p\")"
       a :-> _ | a == t -> pure "same"
-      _ :-> u | n > negate 3 -> (\e -> "(\\_ -> " <> e <> ")") <$> expr (n - 1) known u
-      Con "(,)" us | n > negate 3 -> (\es -> "(" <> T.intercalate ", " es <> ")") <$> traverse (expr (n - 1) known) us
-      Io _ u | n > negate 3  -> (\e -> "(Ret " <> e <> ")") <$> expr (n - 1) known u
+      _ :-> u | deep -> (\e -> "(\\_ -> " <> e <> ")") <$> expr (n - 1) known u
+      Con "(,)" us | deep -> (\es -> "(" <> T.intercalate ", " es <> ")") <$> traverse (expr (n - 1) known) us
+      Io _ u | deep  -> (\e -> "(Ret " <> e <> ")") <$> expr (n - 1) known u
+      Con "Pair" us | isTotal known -> (\es -> "(Pair " <> T.unwords es <> ")") <$> traverse (expr (n - 1) known) us
+      Con "Wrap" _ | isTotal known -> pure "(Wrap None 1)"
       _               -> pure "anything"
+    -- Types come to an end, too, but the others would become too long.
+    deep = isTotal known || n > negate 3
     unlessOpen yes no = if closed t then yes else no
     closed = \case
       Var _    -> False
@@ -489,13 +568,13 @@ expr n known t
         (x, args, m) <- elements xs
         -- Variables that the result says nothing about can be anything.
         others <- Map.fromList <$> for ["a", "b", "c"] (\v -> (,) v . Right <$> genTy [] 1)
-        es <- traverse (sub . replaced (Map.union m others)) args
+        es <- for args $ \a -> let u = replaced (Map.union m others) a in (if needsClass a then decided u else identity) <$> sub u
         pure ("(" <> T.unwords (x : es) <> ")")
     lambda = case t of
       _ | arity t > 0 -> do
         k <- choose (1, arity t)
         let (args, r) = splitAt' k t
-        (ps, vars) <- patterns args
+        (ps, vars) <- patterns (isTotal known) args
         e <- expr (n - 1) (vars <> known) r
         frequency
           [ (2, pure ("(\\" <> T.unwords ps <> " -> " <> e <> ")"))
@@ -507,8 +586,8 @@ expr n known t
     letIn = do
       u  <- genTy [] 1
       x  <- elements ["v", "l"]
-      (ps, vars, w) <- frequency [(1, pure ([], [], u)), (1, genTy [] 1 >>= \a -> (\(ps, vars) -> (ps, vars, a :-> u)) <$> patterns [a])]
-      d  <- expr (n - 1) (vars <> known) u
+      (ps, vars, w) <- frequency [(1, pure ([], [], u)), (1, genTy [] 1 >>= \a -> (\(ps, vars) -> (ps, vars, a :-> u)) <$> patterns (isTotal known) [a])]
+      d  <- expr (n - 1) (within x (vars <> known)) u
       e  <- expr (n - 1) ((x, w) : filter ((/= x) . fst) known) t
       pure ("(let " <> T.unwords (x : ps) <> " = " <> d <> " in " <> e <> ")")
     conditional = (\c a b -> "(if " <> c <> " then " <> a <> " else " <> b <> ")") <$> sub bool <*> sub t <*> sub t
@@ -517,8 +596,8 @@ expr n known t
       as <- alternatives u t
       (\x -> "(case " <> x <> " of \1" <> as <> "\3)") <$> sub u
     alternatives u r = do
-      k <- choose (1, 2)
-      T.intercalate "\2" <$> vectorOf k (patterns [u] >>= \(ps, vars) -> (\a -> T.concat ps <> " -> " <> a) <$> expr (n - 1) (vars <> known) r)
+      k <- choose (1, 2 :: Int)
+      T.intercalate "\2" <$> for [1 .. k] (\i -> patterns (isTotal known && i == k) [u] >>= \(ps, vars) -> (\a -> T.concat ps <> " -> " <> a) <$> expr (n - 1) (vars <> known) r)
     projection = elements [True, False] >>= \isFirst -> do
       u <- genTy [] 1
       let pair  = Con "Pair" (if isFirst then [t, u] else [u, t])

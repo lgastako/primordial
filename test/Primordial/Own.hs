@@ -5,7 +5,8 @@
 -- | The compiler that is written in the language itself, for tests. It has no effects, so these are functions, although
 -- another process computes them (@host/test/compiler/answer.mjs@), which is started for the first one and then kept.
 module Primordial.Own
-  ( Prelude'(..)
+  ( Compiler(..)
+  , Prelude'(..)
   , Request(..)
   , Types
   , checkFiles
@@ -18,6 +19,9 @@ module Primordial.Own
   , compileProgramWith
   , errorsIn
   , errorsOf
+  , typesBy
+  , typesFrom
+  , valueBy
   ) where
 
 import Primordial.Prelude
@@ -41,6 +45,9 @@ import qualified Numeric               as N
 import Primordial.Host       ( withTemporaryDir )
 import Primordial.SelfHosted ( writeCompiler )
 
+-- | The one that this source has, or the seed (@seed/@), an older one, with the prelude that it came with.
+data Compiler = Current | Seed
+
 -- | The prelude that a program gets.
 data Prelude'
   = Usual
@@ -49,7 +56,7 @@ data Prelude'
 
 data Request = Request
   { prelude :: Prelude'
-  , wanted  :: Text                          -- ^ program, module or types
+  , wanted  :: Text                          -- ^ program, module, types or value
   , file    :: FilePath
   , source  :: Text
   , files   :: [(Text, (FilePath, Text))]    -- ^ those of other modules, by name
@@ -81,8 +88,18 @@ checkProgramSince old path src = typesOf (Request Usual "types" path src [] (Jus
 checkFiles :: [(Text, (FilePath, Text))] -> FilePath -> Text -> Either Text Types
 checkFiles others path src = typesOf (Request Usual "types" path src others Nothing)
 
+typesBy :: Compiler -> FilePath -> Text -> Either Text Types
+typesBy which path src = typesFrom which (Request Usual "types" path src [] Nothing)
+
+-- | What the @main@ of a program is, or the runtime error.
+valueBy :: Compiler -> FilePath -> Text -> Either Text Text
+valueBy which path src = decodeUtf8 <$> answerOf which (Request Usual "value" path src [] Nothing)
+
 typesOf :: Request -> Either Text Types
-typesOf request = map (map (second (T.drop 3) . T.breakOn " : ") . filter (not . T.null) . T.lines . decodeUtf8) (answer request)
+typesOf = typesFrom Current
+
+typesFrom :: Compiler -> Request -> Either Text Types
+typesFrom which request = map (map (second (T.drop 3) . T.breakOn " : ") . filter (not . T.null) . T.lines . decodeUtf8) (answerOf which request)
 
 -- | Each of the errors in a file.
 errorsOf :: FilePath -> Text -> [Text]
@@ -93,7 +110,10 @@ errorsIn :: FilePath -> Text -> [Text]
 errorsIn path = map (T.replace "\n  " "\n" . T.strip . T.drop (T.length ": error:") . snd . T.breakOn ": error:") . errorsOf path
 
 answer :: Request -> Either Text ByteString
-answer request = unsafePerformIO . withMVar running $ \(toIt, fromIt) -> do
+answer = answerOf Current
+
+answerOf :: Compiler -> Request -> Either Text ByteString
+answerOf which request = unsafePerformIO . withMVar (case which of { Current -> running; Seed -> runningSeed }) $ \(toIt, fromIt) -> do
   BS.hPut toIt (encodeUtf8 (json request) <> "\n")
   hFlush toIt
   line <- decodeUtf8 <$> B8.hGetLine fromIt
@@ -103,12 +123,17 @@ answer request = unsafePerformIO . withMVar running $ \(toIt, fromIt) -> do
       "failed" -> Left ("the compiler failed: " <> decodeUtf8 bytes)
       _        -> Right bytes
     _ -> panic ("not an answer: " <> line)
-{-# NOINLINE answer #-}
+{-# NOINLINE answerOf #-}
 
 -- | It ends when this process does, because then its input ends.
-running :: MVar (Handle, Handle)
-running = unsafePerformIO $ withTemporaryDir "primordial-tests-own" $ \dir -> do
-  writeCompiler dir
+running, runningSeed :: MVar (Handle, Handle)
+running     = unsafePerformIO $ withTemporaryDir "primordial-tests-own" $ \dir -> writeCompiler dir >> started dir
+runningSeed = unsafePerformIO (started "seed")
+{-# NOINLINE running #-}
+{-# NOINLINE runningSeed #-}
+
+started :: FilePath -> IO (MVar (Handle, Handle))
+started dir =
   createProcess (proc "node" ["host/test/compiler/answer.mjs", dir]) { std_in = CreatePipe, std_out = CreatePipe } >>= \case
     (Just toIt, Just fromIt, _, _) -> do
       for_ [toIt, fromIt] (`hSetBinaryMode` True)
@@ -116,7 +141,6 @@ running = unsafePerformIO $ withTemporaryDir "primordial-tests-own" $ \dir -> do
       when (ready /= "ready") (panic ("the compiler could not be started: " <> decodeUtf8 ready))
       newMVar (toIt, fromIt)
     _ -> panic "no pipes"
-{-# NOINLINE running #-}
 
 json :: Request -> Text
 json r = object $

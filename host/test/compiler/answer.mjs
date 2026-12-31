@@ -6,14 +6,16 @@
 // on stdout: a line with its kind and how many bytes it has, and those.
 //
 //   { prelude, wanted, file, source, files, base }
-//                 what the thread of the compiler takes (compile-thread.mjs). `files` has the path and the text of other
+//                 what the thread of the compiler takes (compile-thread.mjs), or `wanted` is "value", to run a module
+//                 and show what its main is. `files` has the path and the text of other
 //                 modules by name. `prelude` is one of those below
-// The kinds are bytes, types (one in each line), errors and failed.
+// The kinds are bytes, types (one in each line), value (or the runtime error), errors and failed.
 
 import { createInterface } from 'node:readline';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
 import { readParts } from '../../parts.mjs';
-import { startCompiler } from '../../thread.mjs';
+import { Program } from '../../program.mjs';
+import { startCompiler, startThread } from '../../thread.mjs';
 
 const parts = await readParts(process.argv[2]);
 
@@ -40,9 +42,23 @@ const compilers = Object.fromEntries(Object.entries(preludes).map(([name, change
   return { module, provided: [[prelude, change(source)], ...(name === 'none' ? [] : libraries)] };
 })]));
 
-async function answer({ prelude, files, ...message }) {
+async function valueOf(bytes) {
+  const program = await Program.load(startThread, bytes);
+  const timer = setTimeout(() => program.stop('it does not come to an end'), 10000);
   try {
-    const { bytes, types } = await compilers[prelude].run({ ...message, baseFile: 'old' }, undefined, async (_, name) => files[name] ?? null);
+    return (await program.step({ show: true })).shown;
+  } catch (e) {
+    return e.message;
+  } finally {
+    clearTimeout(timer);
+    await program.stop();
+  }
+}
+
+async function answer({ prelude, files, wanted, ...message }) {
+  try {
+    const { bytes, types } = await compilers[prelude].run({ ...message, wanted: wanted === 'value' ? 'module' : wanted, baseFile: 'old' }, undefined, async (_, name) => files[name] ?? null);
+    if (wanted === 'value') return ['value', await valueOf(bytes)];
     return types ? ['types', types.join('\n')] : ['bytes', bytes];
   } catch (e) {
     return [e instanceof Rejected ? 'errors' : 'failed', e.message];
