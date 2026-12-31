@@ -682,6 +682,7 @@ git-bug be4b75b has how it was replaced.
     use more memory, is hardly noticed by tests.
 - **Tests**: `SelfHosted/PassesSpec` has what single passes and the compiler as a whole have to do (long programs with little stack, errors, printing), the
   specs in `Syntax/`, `Typecheck/` and `StrictnessSpec` have written expectations, and `SeedSpec` compares with the seed.
+  A mistake that the seed has, too, only shows if there is a written expectation for it, so write one with each fix.
 - Generating code takes some 0.13 s in Node for a small program, almost all of it for the prelude, 0.2 s for the chat bot and 1 s for the compiler itself (a module of 667 KB).
 - The prelude and the chat bot together, 75 KB, take about 60 ms to parse in Node, 50 in Chromium and 125 in Firefox, including the lexer.
 - `primordial run compiler/tokens.prim --bindings compiler/bindings.json < FILE` prints the tokens of a file, and `compiler/tree.prim` the tree.
@@ -1059,7 +1060,7 @@ The compiler endpoint and the commands `build`, `check`, `run`, `serve` and `par
 - **Its thread is kept**, because the prelude is read and checked only once, and compiles one program at a time. Cancelling, the
   binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
 - Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses.
-- Bindings and commands from before 2026-12-31 could choose between two compilers (`"with"`, `--with`).
+- Bindings and commands from before 2026-12-31 could choose between two compilers (`"with"`, `--with`). In a binding that is ignored now, and as an option it is an error.
 
 ### Threads (`host/program.mjs`, `host/evaluate.mjs`, `host/thread.mjs`)
 
