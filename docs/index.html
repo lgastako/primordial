@@ -38,11 +38,8 @@
         <p class="actions"><a class="button filled" href="#try">Try it</a> <a class="button" href="{{ site.repo_url }}">Source on GitHub</a></p>
       </div>
       <figure>
-        <div class="arch">
-          {% include landscape.svg %}
-          {% include code.html file="swap.prim" title="swap.prim" command="primordial run swap.prim" output="total: 1
+        {% include code.html file="swap.prim" title="swap.prim" command="primordial run swap.prim" output="total: 1
 total: 11" %}
-        </div>
         <figcaption><span>The heart of a program that changes its own step from 1 to 10</span>
           <a href="{{ site.repo_url }}/blob/main/docs/_includes/examples/swap.prim">The whole program</a></figcaption>
       </figure>
@@ -53,14 +50,14 @@ total: 11" %}
         <div class="heading"><h2>Every case, or no program</h2><p class="eyebrow">02 / Certainty</p></div>
         <p>A case that nobody thought of is an error, not a warning. When a program replaces itself, a constructor that is
           new can't slip into an old catch-all either.</p>
-        <div class="field gold">{% include code.html file="shapes.prim" title="shapes.prim" command="primordial check shapes.prim" wrong=true output="shapes.prim:8:8: error:
-  non-exhaustive patterns in case expression: not matched: Triangle _ _" %}</div>
+        {% include code.html file="shapes.prim" title="shapes.prim" command="primordial check shapes.prim" wrong=true output="shapes.prim:8:8: error:
+  non-exhaustive patterns in case expression: not matched: Triangle _ _" %}
       </section>
       <section>
         <div class="heading"><h2>Effects you can read</h2><p class="eyebrow">03 / Limits</p></div>
         <p>Types list the effects that code may have. Programs name what they need, and a file outside of them says which
           model or terminal that is, so they never see a key or a URL.</p>
-        <div class="field teal">{% include code.html file="effects.prim" title="ask.prim" %}</div>
+        {% include code.html file="effects.prim" title="ask.prim" %}
       </section>
     </div>
 
@@ -69,7 +66,7 @@ total: 11" %}
         <div class="heading"><h2>Familiar ground</h2><p class="eyebrow">04 / Language</p></div>
         <p>Inference, type classes, pattern matching and records whose fields don't clash.
           <code>:</code> means &ldquo;has type&rdquo;, and <code>::</code> builds a list.</p>
-        <div class="field clay">{% include code.html file="records.prim" title="garden.prim" %}</div>
+        {% include code.html file="records.prim" title="garden.prim" %}
       </section>
       <section>
         <div class="heading"><h2>Under the soil</h2><p class="eyebrow">05 / Roots</p></div>

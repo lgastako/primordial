@@ -54,12 +54,10 @@ h1 { font-size: 54px; line-height: .95; letter-spacing: -2.5px; }
 .button.filled, .button:hover { background: var(--ink); color: var(--paper); }
 .button.filled:hover { background: var(--teal); }
 
-.arch { position: relative; padding: 76px 52px 84px; border: 1.5px solid var(--ink); border-radius: 150px 150px 0 0; overflow: hidden; }
-.landscape { position: absolute; inset: 0; width: 100%; height: 100%; }
-figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; margin-top: 8px; font-size: 13px; color: var(--soft); }
+figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; margin-top: 14px; font-size: 13px; color: var(--soft); }
 
 /* Windows with code */
-.window { position: relative; min-width: 0; background: var(--night); color: #efe8cf; border-radius: 10px; overflow: hidden; box-shadow: 0 20px 48px #0c211a80, 0 3px 10px #0c211a55; }
+.window { position: relative; min-width: 0; background: var(--night); color: #efe8cf; border-radius: 10px; overflow: hidden; box-shadow: 0 8px 22px #0c211a45; }
 .bar { position: relative; display: flex; gap: 8px; padding: 13px 15px 5px; }
 .bar i { width: 12px; height: 12px; border-radius: 50%; background: #d9694a; }
 .bar i:nth-child(2) { background: var(--gold); }
@@ -70,7 +68,7 @@ figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap
 .window .highlight { margin: 0; }
 .window .output { padding-top: 13px; padding-bottom: 15px; white-space: pre-wrap; border-top: 1px solid #ffffff1f; background: #0e261f; color: #cfdccd; }
 .window .output b { font-weight: 400; color: #93aa93; }
-.window .output.wrong { color: #f5a183; }
+.window .output.wrong { color: #f5a183; font-size: 13px; text-wrap: pretty; }
 
 /* The classes of Rouge */
 .c1, .cm { color: #93aa93; font-style: italic; }
@@ -82,12 +80,9 @@ figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap
 
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 36px; margin-top: 30px; padding-top: 22px; border-top: 3px double var(--ink); }
 .pair > section { display: flex; flex-direction: column; }
+.pair .window { margin-top: 16px; }
 .heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .heading h2 { font-size: 31px; line-height: 1.1; letter-spacing: -.7px; }
-.field { flex: 1; display: flex; flex-direction: column; justify-content: center; overflow: hidden; margin-top: 16px; padding: 34px 30px; border: 1px solid var(--ink); border-radius: 0 64px 0 0; }
-.field.gold { background: var(--gold); }
-.field.teal { background: #8fb3a0; }
-.field.clay { background: #cf8a66; }
 
 dl > div { padding: 13px 0; border-bottom: 1px solid var(--line); }
 dl > div:first-child { padding-top: 4px; }
@@ -98,7 +93,6 @@ aside h3 { font-size: 25px; line-height: 1.2; color: var(--clay); margin-bottom:
 
 .try { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 36px; align-items: center; margin-top: 30px; padding-top: 26px; border-top: 3px double var(--ink); scroll-margin-top: 12px; }
 .try p:not([class]) { margin-bottom: 12px; }
-.try .window { box-shadow: 0 8px 22px #0c211a45; }
 
 footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--soft); }
 
@@ -117,9 +111,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
   .identity img { width: 42px; height: 42px; }
   h1 { font-size: 40px; letter-spacing: -1.8px; }
   .meta { display: none; }
-  .arch { padding: 60px 14px 70px; border-radius: 80px 80px 0 0; }
-  .field { padding: 22px 14px; border-radius: 0 40px 0 0; }
-  .window pre { font-size: 12.5px; padding-left: 15px; padding-right: 15px; }
+  .window pre, .window .output.wrong { font-size: 12.5px; padding-left: 15px; padding-right: 15px; }
   footer { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
