@@ -1,4 +1,4 @@
--- Which variables an expression is certain to evaluate, as in the Haskell compiler (Primordial.Codegen.Strictness).
+-- Which variables an expression is certain to evaluate.
 --
 -- Work that is certain to be needed can be done straight away, which is cheaper than keeping it for later, and doesn't build chains of it.
 -- The demand of an expression is the set of local variables that are evaluated whenever it is. One that never returns demands

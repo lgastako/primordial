@@ -1,5 +1,4 @@
--- What the type checker finds out, and writing it into the program, so that no later pass has to know about types, as in the
--- Haskell compiler (Primordial.Typecheck.Elaborate).
+-- What the type checker finds out, and writing it into the program, so that no later pass has to know about types.
 --
 -- Which record m.text and m { text = x } mean depends on the type of m. They become a case with the record's constructor.
 --
@@ -142,9 +141,8 @@ data Pieces = Pieces
   , writtenDicts : [Decl]
   } deriving (Eq)
 
--- The definitions of a program, given the pieces of its modules, those first that others import. The order is that of the
--- Haskell compiler, which checks all modules together: what was found out last comes first there, except for what the
--- modules define themselves.
+-- The definitions of a program, given the pieces of its modules, those first that others import. What was
+-- found out last comes first, except for what the modules define themselves: the order that checking all modules together would give.
 assemble : [Pieces] -> [Decl]
 assemble ps = concat (map (\p -> p.own) ps ++ concatMap (\part -> map part latest)
     [ \p -> p.derived, \p -> p.written, \p -> p.defaults, \p -> p.classes, \p -> p.derivedDicts, \p -> p.writtenDicts ])

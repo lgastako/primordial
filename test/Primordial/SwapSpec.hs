@@ -24,7 +24,7 @@ bindings :: Text
 bindings = T.unlines
     [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
     , "  \"Slow\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 100, \"replies\": [\"the reply\"] },"
-    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\" } }" ]
+    , "  \"Compiler\": { \"interface\": \"compiler\" } }" ]
 
 runs :: Text -> IO (Either Text Text)
 runs src = runProgram src bindings

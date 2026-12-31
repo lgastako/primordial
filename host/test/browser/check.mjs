@@ -1,14 +1,14 @@
 // Run programs in a page in a real browser, served by the real command.
 // check-chromium.mjs and check-firefox.mjs do that, each in its browser:
-//   CHROMIUM=chromium PRIMORDIAL_V0=path node --test host/test/browser/check-chromium.mjs
-//   FIREFOX=firefox PRIMORDIAL_V0=path node --test host/test/browser/check-firefox.mjs
+//   CHROMIUM=chromium node --test host/test/browser/check-chromium.mjs
+//   FIREFOX=firefox node --test host/test/browser/check-firefox.mjs
 // They aren't named *.test.mjs because not everyone has the browsers; BrowserSpec.hs
 // runs them, or says that they were skipped.
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -26,7 +26,7 @@ const chatBindings = (replies, more = {}) => ({
   Terminal: { interface: 'tui' },
   Chat: { interface: 'llm', provider: 'fake', replies, ...more },
   Self: { interface: 'self', approve: 'Terminal' },
-  Compiler: { interface: 'compiler', with: 'own' },
+  Compiler: { interface: 'compiler' },
 });
 
 // A directory with a program and bindings for it.
@@ -41,10 +41,8 @@ function setUp(t, source, bindings) {
 const command = (dir, name, ...args) => [name, join(dir, 'p.prim'), '--bindings', join(dir, 'b.json'), ...args];
 
 // Serve what is in the directory: { address, stop }.
-const serve = (t, dir, ...args) => serveIn(t, dir, process.env, ...args);
-
-async function serveIn(t, dir, env, ...args) {
-  const child = spawn(PRIMORDIAL, command(dir, 'serve', '--port', '0', ...args), { env, stdio: ['ignore', 'pipe', 'inherit'] });
+async function serve(t, dir, ...args) {
+  const child = spawn(PRIMORDIAL, command(dir, 'serve', '--port', '0', ...args), { stdio: ['ignore', 'pipe', 'inherit'] });
   const ended = new Promise((resolve) => { child.on('exit', resolve); });
   const stop = () => {
     child.kill('SIGINT');
@@ -219,46 +217,8 @@ main res = do
   ]);
   const swapped = await swap.until('The program has ended');
   assert.match(swapped, /counting by 1: 1 2 3\s+counting by 10: 13 23 33\s+done/);
-  assert.doesNotMatch(swapped, /disagree/);   // both compilers were used
   await read.holds('document.activeElement?.tagName === "INPUT"');
   await read.say('a line', 'read a line');
-});
-
-// A command that runs v0, but does something else before that.
-function commandWith(dir, before) {
-  writeFileSync(join(dir, 'command.sh'), `${before}\nexec "$PRIMORDIAL_V0" "$@"\n`);
-  return ['sh', join(dir, 'command.sh')];
-}
-
-test('the chat bot changes itself in a page whose server does not compile', async (t) => {
-  const bindings = chatBindings([relabel]);
-  const dir = setUp(t, chat, bindings);
-  // v0 can't even say that there are errors, so there is nothing to compare with.
-  bindings.Compiler = { interface: 'compiler', command: commandWith(dir, 'kill -9 $$') };
-  writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
-  const page = await browser.open((await serve(t, dir)).address);
-  await page.until('Enter sends');
-  await page.type('/change my label');
-  await page.key('Enter');
-  await page.until('Ctrl-Y install');
-  await page.key('Ctrl-Y');
-  await page.until('I have changed');
-  await page.say('hello', 'me: hello');
-});
-
-test('a page notices that the two compilers disagree', async (t) => {
-  const bindings = JSON.parse(readFileSync('examples/bindings.swap.json', 'utf8'));
-  const dir = setUp(t, readFileSync('examples/swap.prim', 'utf8'), bindings);
-  bindings.Compiler.command = commandWith(dir, 'printf "\\ntooMany = 1\\n" >> program.prim');
-  writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
-  const temporary = join(dir, 'tmp');
-  mkdirSync(temporary);
-  const page = await browser.open((await serveIn(t, dir, { ...process.env, TMPDIR: temporary })).address);
-  const text = await page.until('The program has ended');
-  assert.match(text, /13 23 33\s+done/);
-  assert.match(text, /the two compilers disagree: .* made a module .* v0 made a module/);
-  const [kept] = readdirSync(temporary).filter((name) => name.startsWith('primordial-disagreement-'));
-  assert.deepEqual(readdirSync(join(temporary, kept)).sort(), ['old.prim', 'program.prim']);
 });
 
 test('a second visitor without the token gets nothing', async (t) => {

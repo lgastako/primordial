@@ -313,5 +313,5 @@ selfChanging =
 
 primordial :: [[Char]] -> IO (Either Text Text)
 primordial args = do
-  (code, out, err) <- command [] "bin/primordial" args
+  (code, out, err) <- command "bin/primordial" args
   pure (if code == ExitSuccess then Right (T.strip out) else Left (T.strip err))

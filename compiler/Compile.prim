@@ -1,4 +1,4 @@
--- The whole compiler: from the text of a program to a module, or the errors as text, as Primordial.Compile in the Haskell compiler.
+-- The whole compiler: from the text of a program to a module, or the errors as text.
 module Compile (prepare, compileModule, compileProgram, typesOf, syntaxOf, parseOld, renderProblem, renderWrong) where
 
 import Bytes (Bytes)

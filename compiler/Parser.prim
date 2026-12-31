@@ -2,7 +2,51 @@
 -- are imported decide about fixities, too.
 --
 -- The next token decides what to parse. Where that isn't enough, one thing is tried and then
--- another (attempt, orElse). The grammar is sketched in the Haskell compiler's parser.
+-- another (attempt, orElse).
+--
+-- The grammar, where { } are the items of a block, and ::= isn't an operator:
+--
+--   program ::= [header] body (header body)*
+--   header  ::= 'module' Con list 'where'
+--   body    ::= { import } { topdecl }
+--   import  ::= 'import' Con ['as' Con] [['hiding'] list]
+--   list    ::= '(' [entity (',' entity)*] ')'
+--   entity  ::= var | '(' op ')' | Con ['(' '..' ')']
+--   topdecl ::= 'data' Con param* ['=' condecl ('|' condecl)*] ['deriving' classes]
+--             | 'type' Con param* '=' type
+--             | 'class' [context] Con var ['where' { decl }]
+--             | 'instance' [context] Con atype ['where' { decl }]
+--             | decl
+--   classes ::= Con | '(' [Con (',' Con)*] ')'
+--   context ::= (Con atype | '(' Con atype (',' Con atype)* ')') '=>'
+--   sigtype ::= [context] type
+--   param   ::= var | '{' var '}'
+--   condecl ::= btype conop btype | Con atype* | Con '{' fields (',' fields)* '}'
+--   fields  ::= var (',' var)* ':' type
+--   decl    ::= fixity | var (',' var)* ':' sigtype | lhs rhs('=')
+--   atype   ::= var | Con | '(' [type (',' type)*] ')' | '[' type ']'
+--             | '{' [Con (',' Con)* ['|' var]] '}'
+--   lhs     ::= var apat* | pat10 varop pat10
+--   rhs(s)  ::= (s exp | ('|' exp s exp)+) ['where' { decl }]
+--   exp     ::= opseq [':' sigtype]
+--   opseq   ::= ['-'] lexp (op ['-'] lexp)*
+--   lexp    ::= '\' apat+ '->' exp | '\' 'case' { alt } | 'let' { decl } 'in' exp
+--             | 'if' exp 'then' exp 'else' exp | 'case' exp 'of' { alt }
+--             | 'do' { stmt }
+--             | aexp+
+--   aexp    ::= atom ('.' var | record(exp))*
+--   atom    ::= var | Con [record(exp)] | literal | '(' ... ')' | '[' ... ']'
+--   record(x) ::= '{' var ['=' x] (',' var ['=' x])* '}'
+--   pat     ::= pat10 (conop pat10)*
+--   pat10   ::= Con apat* | apat
+--   apat    ::= var ['@' apat] | '_' | Con [record(pat)] | literal | '(' ... ')' | '[' ... ']'
+--   alt     ::= pat rhs('->')
+--   stmt    ::= pat '<-' exp | 'let' { decl } | exp
+--
+-- Where a name is used and not defined, it can have a module before it: Shapes.area, Shapes.Shape, x Shapes.<+> y. In an
+-- expression, a dot without spaces after anything else is the access to a field: m.text.
+--
+-- In a guard of a case alternative, an annotation without parentheses has a btype: a -> there ends the guard.
 --
 -- Layout: a block has items that begin in the same column, and every other token of an item has to
 -- be to the right of that. A token that isn't ends the item, and so does one that can't continue it.

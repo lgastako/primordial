@@ -1,5 +1,4 @@
--- Types as the type checker sees them, and how to show them, as in the Haskell compiler
--- (Primordial.Typecheck.Types).
+-- Types as the type checker sees them, and how to show them.
 module Types
   ( Ty(..), TyPred(..), Scheme(..), monoScheme
   , tyInt, tyChar, tyString, tyBool, tyFun, tyList, tyRow, tyTuple, tupleName, isTupleName, unwindApp, metasOf

@@ -11,7 +11,7 @@ import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OwnCompiler } from './compiling.mjs';
+import { Compiler } from './compiling.mjs';
 import { locate, readSource } from './files.mjs';
 import { readModules, readParts } from './parts.mjs';
 import { startCompiler } from './thread.mjs';
@@ -19,7 +19,7 @@ import { startCompiler } from './thread.mjs';
 // The module that a compiler makes of the source in a directory.
 export async function makeOnce(parts, sources) {
   const file = path.join(sources, 'Endpoint.prim');
-  const compiler = new OwnCompiler(startCompiler, async () => parts);
+  const compiler = new Compiler(startCompiler, async () => parts);
   try {
     return Buffer.from((await compiler.run({ wanted: 'module', source: await readSource(file), file, base: null }, undefined, locate)).bytes);
   } finally {

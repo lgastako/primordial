@@ -12,7 +12,7 @@
 // The kinds are bytes, types (one in each line), text (for syntax, tree and text), value (or the runtime error), errors and failed.
 
 import { createInterface } from 'node:readline';
-import { OwnCompiler, Rejected } from '../../compiling.mjs';
+import { Compiler, Rejected } from '../../compiling.mjs';
 import { madeCompiler } from '../../made.mjs';
 import { readParts } from '../../parts.mjs';
 import { Program } from '../../program.mjs';
@@ -39,7 +39,7 @@ const preludes = {
   none: () => 'module Prelude () where\n',
 };
 
-const compilers = Object.fromEntries(Object.entries(preludes).map(([name, change]) => [name, new OwnCompiler(startCompiler, async () => {
+const compilers = Object.fromEntries(Object.entries(preludes).map(([name, change]) => [name, new Compiler(startCompiler, async () => {
   const { module, provided: [[prelude, source], ...libraries] } = parts;
   return { module, provided: [[prelude, change(source)], ...(name === 'none' ? [] : libraries)] };
 })]));

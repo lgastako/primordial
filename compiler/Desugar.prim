@@ -1,6 +1,5 @@
--- From checked and elaborated definitions to Core, as in the Haskell compiler (Primordial.Codegen.Desugar): this finds out what
--- names stand for, compiles patterns, and removes what is only a shorter way to write something. Variables are numbered in the same
--- order as there.
+-- From checked and elaborated definitions to Core: this finds out what
+-- names stand for, compiles patterns, and removes what is only a shorter way to write something.
 --
 -- Errors here are mistakes in the compiler, because the program has passed all checks.
 module Desugar (desugar, globalName) where

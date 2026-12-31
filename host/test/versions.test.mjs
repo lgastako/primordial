@@ -2,11 +2,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNDARY, boundaryOf, fitted } from '../boundary.mjs';
-import { createCompiler } from '../compiler.mjs';
 import { directoryStore } from '../directory.mjs';
 import { memoryStore } from '../store.mjs';
 import { Versions, makeArtifact } from '../versions.mjs';
@@ -178,8 +177,8 @@ const older = (source) => makeArtifact(moduleFor(null, source), source);
 const newer = (source) => makeArtifact(moduleFor(BOUNDARY, source), source);
 
 test('the compiler and the host have the same number for the boundary', async () => {
-  const codegen = readFileSync(new URL('../../src/Primordial/Codegen/Wasm.hs', import.meta.url), 'utf8');
-  assert.equal(Number(/^hostBoundary = (\d+)$/m.exec(codegen)[1]), BOUNDARY);
+  const runtime = readFileSync(new URL('../../compiler/Runtime.prim', import.meta.url), 'utf8');
+  assert.equal(Number(/^hostBoundary = (\d+)$/m.exec(runtime)[1]), BOUNDARY);
   assert.equal(await boundaryOf(moduleFor(12)), 12);
   assert.equal(await boundaryOf(moduleFor(null)), null);
 });
@@ -222,31 +221,4 @@ test('an old version that no longer compiles says how to start another', async (
   await assert.rejects(now.choose(file), /cannot start version 2: .*failed: 1:1: no\n.*--fresh/);
   assert.equal(await now.choose(file, { fresh: true }), file);
   assert.equal(await now.choose(file), file);
-});
-
-test('the compiler is given the source before the change', async (t) => {
-  const exe = join(tempDir(t), 'compiler');
-  // The module is what the arguments after the usual ones are, and what is in old.prim.
-  writeFileSync(exe, '#!/bin/sh\nout="$5"; shift 5; echo "$*" > "$out"; if [ -f old.prim ]; then cat old.prim >> "$out"; fi\n');
-  chmodSync(exe, 0o755);
-  const compiler = createCompiler({ command: [exe], with: 'v0' });
-  const module = async (...args) => new TextDecoder().decode((await compiler.compile(...args)).bytes);
-  assert.equal(await module('new', undefined, 'before'), '--since old.prim\nbefore');
-  assert.equal(await module('new'), '\n');
-  assert.equal(await module('new', undefined, 'new'), '\n');
-});
-
-test('the compiler says if the source before the change does not compile either', async (t) => {
-  const exe = join(tempDir(t), 'compiler');
-  // Compiles what doesn't have "bad" in it: `exe build --program program.prim -o program.wasm`.
-  writeFileSync(exe, '#!/bin/sh\nif grep -q bad "$3"; then echo "1:1: bad" >&2; exit 1; fi\ncp "$3" "$5"\n');
-  chmodSync(exe, 0o755);
-  const compiler = createCompiler({ command: [exe], with: 'v0' });
-  assert.equal((await compiler.compile('good', undefined, 'bad')).source, 'good');
-  await assert.rejects(compiler.compile('bad 2', undefined, 'good'), { message: '1:1: bad' });
-  await assert.rejects(compiler.compile('bad 2'), { message: '1:1: bad' });
-  for (let i = 0; i < 2; i++) {
-    await assert.rejects(compiler.compile('bad 2', undefined, 'bad'), /^Error: 1:1: bad\n\n.*before this change does not compile any more/);
-  }
-  await assert.rejects(compiler.compile('x', AbortSignal.abort(), 'bad'), (e) => !/before this change/.test(e.message));
 });

@@ -1,5 +1,5 @@
 -- Every case analysis has to be exhaustive: case expressions, functions with several equations, patterns of functions, and
--- guards. As in the Haskell compiler (Primordial.Typecheck.Exhaustive).
+-- guards.
 --
 -- This needs the constructors of the data types, but not the types of expressions, so it runs after type checking, on a
 -- program whose patterns are known to fit their values, and which has no do blocks any more (see Elaborate). It is the usual algorithm on a matrix of patterns (Maranget, "Warnings

@@ -1,5 +1,4 @@
--- The types of all definitions of a program, or what is wrong with them, as in the Haskell compiler
--- (Primordial.Typecheck). The names have to be resolved and the scope checked.
+-- The types of all definitions of a program, or what is wrong with them. The names have to be resolved and the scope checked.
 module Typecheck (Context, builtin, both, Found(..), evaluated, checkAfter, typeCheck, typeCheckModule, hasType) where
 
 import Classes (withClasses, withInstances, checkDefaults, checkInstance)

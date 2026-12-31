@@ -1,6 +1,5 @@
--- Checking the scope and the form of the declarations of a module, as in the Haskell compiler
--- (Primordial.Syntax.Scope, which says more about it). This finds what the type checker would otherwise have
--- to cope with, all of it at once, and doesn't change the tree:
+-- Checking the scope and the form of the declarations of a module. This finds what the type checker would
+-- otherwise have to cope with, all of it at once, and doesn't change the tree:
 --
 -- * names that aren't in scope;
 -- * what is there twice: types, constructors, fields, definitions, signatures, variables of patterns;
@@ -9,6 +8,9 @@
 -- * the number 9223372036854775808 without a minus sign (the lexer rejects larger ones);
 -- * type synonyms that refer to themselves;
 -- * classes and instances with something in them that can't be there.
+--
+-- Top-level definitions are in scope in the whole module, those of let and where also in each other, and those of where in all guards of
+-- their equation. Inner ones hide outer ones.
 --
 -- The names have to be resolved, so that those of definitions are Global and all others are local.
 module Scope (Scope(..), scopeOf, checkModule) where

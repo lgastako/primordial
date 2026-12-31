@@ -1,7 +1,7 @@
 // The server behind `primordial serve` (serve.mjs starts it).
 //
 // The page runs the kernel and the program (browser/page.mjs). What a page can't
-// do is done here, for the endpoints the bindings describe: compiling with v0 to compare, talking to
+// do is done here, for the endpoints the bindings describe: talking to
 // language models, and keeping versions of the program in a directory. The page
 // gets the names and interfaces of the bindings but not what is behind them, so
 // keys and addresses stay here.
@@ -60,12 +60,7 @@ function publicBinding(host, name, binding) {
         versions: binding.versions === undefined ? undefined : 'the server',
       };
     case 'compiler':
-      try {
-        const { with: choice } = host.endpoint(name, iface);
-        return { interface: iface, with: choice, timeoutMs: binding.timeoutMs };
-      } catch (e) {
-        return { interface: iface, error: e.message };
-      }
+      return { interface: iface, timeoutMs: binding.timeoutMs };
     case 'llm':
       try {
         host.endpoint(name, iface);
@@ -95,16 +90,10 @@ function operations(host, { name, source, module }) {
     }),
     module: () => module,
     stream: ({ endpoint, messages }, signal) => host.endpoint(endpoint, 'llm').stream(messages, signal),
-    // The page has the compiler that is written in the language itself, and compares (compiling.mjs).
+    // It runs in the page.
     compiler: async ({ endpoint }) => {
       const { module: compiled, provided } = await host.endpoint(endpoint, 'compiler').parts();
       return { base64: compiled.toString('base64'), provided };
-    },
-    compile: ({ endpoint, source: text, base }, signal) =>
-      host.endpoint(endpoint, 'compiler').v0(text, base ?? null, signal),
-    disagree: async ({ endpoint, what, source: text, base }) => {
-      await host.endpoint(endpoint, 'compiler').disagree(String(what), text, base ?? null);
-      return {};
     },
     recompile: async ({ source: text }) => (await host.platform.recompile(text)).bytes,
 

@@ -1,5 +1,5 @@
 -- The inference monad and what is under it: fresh variables, levels, substitution, unification, instantiation and
--- generalisation, as in the Haskell compiler (Primordial.Typecheck.Monad).
+-- generalisation.
 --
 -- Every unification variable has a level, how many lets it was made inside of. When a variable gets a type, the
 -- levels of the variables in that become at most its own. So at the end of a group of definitions, the variables that

@@ -4,6 +4,7 @@
 -- | Compile a program with the compiler in the language itself and run it under Node.
 module Primordial.Run
   ( command
+  , compilerModules
   , runMain
   , runMainInStack
   , runMainInside
@@ -11,7 +12,6 @@ module Primordial.Run
   , runProgramInside
   , runProgramWith
   , runNode
-  , v0
   , withTemporaryDir
   , withWasm
   ) where
@@ -24,17 +24,10 @@ import System.Directory    ( createDirectoryIfMissing
                            , removeDirectoryRecursive
                            , removeFile
                            )
-import System.Environment  ( getEnvironment
-                           , getExecutablePath
-                           )
-import System.FilePath     ( takeDirectory
-                           , (</>)
-                           )
+import System.FilePath     ( (</>) )
 import System.IO.Unsafe    ( unsafePerformIO )
-import System.Process      ( CreateProcess(..)
-                           , proc
-                           , readCreateProcessWithExitCode
-                           , readProcess
+import System.Process      ( readProcess
+                           , readProcessWithExitCode
                            )
 
 import qualified Data.ByteString as BS
@@ -66,21 +59,16 @@ withWasm compile src act = case compile "test.prim" src of
 -- | Run @node script args...@ from the repository root.
 runNode :: FilePath -> [[Char]] -> IO (Either Text Text)
 runNode script args = do
-  (code, out, err) <- command [] "node" (script : args)
+  (code, out, err) <- command "node" (script : args)
   pure $ if code == ExitSuccess
     then Right (T.strip out)
     else Left (T.strip err)
 
--- | Run a program, with more environment variables, and get its exit code, output and errors. What it runs of ours uses the v0 that was
--- built with the tests.
-command :: [([Char], [Char])] -> FilePath -> [[Char]] -> IO (ExitCode, Text, Text)
-command variables exe args = do
-  _       <- evaluate madeCompiler
-  haskell <- v0
-  here    <- getEnvironment
-  let more = variables <> [ ("PRIMORDIAL_V0", haskell) | "PRIMORDIAL_V0" `notElem` map fst variables ]
-  (\(code, out, err) -> (code, cs out, cs err))
-    <$> readCreateProcessWithExitCode (proc exe args) { env = Just (more <> filter ((`notElem` map fst more) . fst) here) } ""
+-- | Run a program and get its exit code, output and errors.
+command :: FilePath -> [[Char]] -> IO (ExitCode, Text, Text)
+command exe args = do
+  _ <- evaluate madeCompiler
+  (\(code, out, err) -> (code, cs out, cs err)) <$> readProcessWithExitCode exe args ""
 
 -- | Where the compiler is that is made from its source. Making it first keeps commands from saying that they do.
 madeCompiler :: [Char]
@@ -88,9 +76,9 @@ madeCompiler = unsafePerformIO $
   readProcess "node" ["--input-type=module", "-e", "import { madeCompiler } from './host/made.mjs'; console.log(await madeCompiler(() => {}))"] ""
 {-# NOINLINE madeCompiler #-}
 
--- | The compiler in Haskell, as an executable.
-v0 :: IO FilePath
-v0 = getExecutablePath <&> \path -> takeDirectory (takeDirectory path) </> "primordial-v0" </> "primordial-v0"
+-- | The names of the modules that come with the compiler, the prelude first.
+compilerModules :: IO [Text]
+compilerModules = filter (not . T.null) . T.lines <$> readFile "prelude/names"
 
 -- | A new temporary directory, whose name begins like this, for as long as the action runs.
 withTemporaryDir :: [Char] -> (FilePath -> IO a) -> IO a

@@ -20,7 +20,7 @@ const bindings = {
   Slow: { interface: 'llm', provider: 'fake', delayMs: 60000 },
   Real: { interface: 'llm', provider: 'openai', baseUrl: 'http://secret.example', model: 'm', apiKeyEnv: 'SECRET_KEY' },
   Odd: { interface: 'llm', provider: 'nonesuch' },
-  Compiler: { interface: 'compiler', command: ['/nowhere/secret-compiler'] },
+  Compiler: { interface: 'compiler', secret: 'x' },
   Self: { interface: 'self', approve: 'Terminal', versions: '/secret/dir' },
   Terminal: { interface: 'tui' },
 };
@@ -96,7 +96,7 @@ test('the page learns what the endpoints are, but not what is behind them', asyn
       Slow: { interface: 'llm' },
       Real: { interface: 'llm' },
       Odd: { interface: 'llm', error: 'unknown llm provider nonesuch' },
-      Compiler: { interface: 'compiler', with: 'both' },
+      Compiler: { interface: 'compiler' },
       Self: { interface: 'self', approve: 'Terminal', versions: 'the server' },
       Terminal: { interface: 'tui' },
     },
@@ -118,7 +118,6 @@ test('relays requests, failures and cancelling', async (t) => {
   assert.equal(await wholeText(api.pieces('Chat', messages)), 'hi');
   assert.deepEqual([...await api.bytes('module')], [0, 97, 115, 109]);
   await assert.rejects(wholeText(api.pieces('Compiler', messages)), /bound as compiler, not llm/);
-  await assert.rejects(api.bytes('compile', { endpoint: 'Compiler', source: 'x' }), /ENOENT/);
   await assert.rejects(api.value('constructor'), /no such operation/);
 
   // Cancelling in the page cancels what the server is doing.
@@ -170,38 +169,31 @@ test('relays the pieces of a reply as they come', async (t) => {
   await assert.rejects(wholeText(api.pieces('Slow', [])), /lost the connection to the server/);
 });
 
-test('the page gets the compiler, errors as such, and can report a disagreement', async (t) => {
+test('the page gets the compiler', async (t) => {
   const s = await serving(t);
   const { api, restore } = pageOf(s);
   t.after(restore);
-  const reported = [];
   const provided = [['Prelude', 'a \u00e9'], ['Bytes', '']];
-  s.host.endpoints.set('Compiler', {
-    parts: async () => ({ module: Buffer.from([0, 200, 255]), provided }),
-    v0: async (source, base) => {
-      if (source === 'bad') throw new Rejected(`wrong since ${base}`);
-      if (source === 'odd') throw new Error('did not run');
-      return new Uint8Array([7]);
-    },
-    disagree: async (...what) => { reported.push(what); },
-  });
+  s.host.endpoints.set('Compiler', { parts: async () => ({ module: Buffer.from([0, 200, 255]), provided }) });
   const parts = await api.compiler('Compiler');
   assert.deepEqual([[...parts.module], parts.provided], [[0, 200, 255], provided]);
-  const compile = (source, base) => api.bytes('compile', { endpoint: 'Compiler', source, base });
-  assert.deepEqual([...await compile('good', null)], [7]);
-  await assert.rejects(compile('bad', 'x'), (e) => e instanceof Rejected && e.message === 'wrong since x');
-  await assert.rejects(compile('odd', null), (e) => !(e instanceof Rejected) && e.message === 'did not run');
-  await api.value('disagree', { endpoint: 'Compiler', what: 'w', source: 's', base: null });
-  assert.deepEqual(reported, [['w', 's', null]]);
   await assert.rejects(api.compiler('Chat'), /bound as llm, not compiler/);
 });
 
-test('the server compiles old versions again for the page', async (t) => {
+test('the server compiles old versions again for the page, and errors arrive as such', async (t) => {
   const host = nodeHost(bindings, { log: () => {} });
-  host.platform = { ...host.platform, recompile: (source) => makeArtifact(new TextEncoder().encode(source), source) };
+  const recompile = async (source) => {
+    if (source === 'bad') throw new Rejected('wrong');
+    if (source === 'odd') throw new Error('did not run');
+    return makeArtifact(new TextEncoder().encode(source), source);
+  };
+  host.platform = { ...host.platform, recompile };
   const { api, restore } = pageOf(await serving(t, host));
   t.after(restore);
-  assert.equal(new TextDecoder().decode(await api.bytes('recompile', { source: 'a \u00e9' })), 'a \u00e9');
+  const again = (source) => api.bytes('recompile', { source });
+  assert.equal(new TextDecoder().decode(await again('a \u00e9')), 'a \u00e9');
+  await assert.rejects(again('bad'), (e) => e instanceof Rejected && e.message === 'wrong');
+  await assert.rejects(again('odd'), (e) => !(e instanceof Rejected) && e.message === 'did not run');
 });
 
 test('the page keeps versions in the directory of the server', async (t) => {

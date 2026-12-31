@@ -29,8 +29,8 @@ a scripted fake) changes the model without recompiling anything. It needs Node 2
 or later (24 is what the tests use), and nothing else: the first time, `bin/primordial` makes the compiler from its
 source, which takes some seconds.
 
-The compiler in Haskell (`make build`) only checks what that compiler makes. Without it, the commands say that they
-couldn't compare; `--with own` leaves the comparison out.
+The compiler is written in the language itself (`compiler/`) and is made from an older one that is compiled already (`seed/`). Only
+the tests need more than Node: `stack test`, because they are written in Haskell.
 
 Set `model` in the bindings to one you have pulled (`ollama list`). If you run the
 program in a container instead of on the machine that runs Ollama, point `baseUrl`

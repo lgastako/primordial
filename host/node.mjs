@@ -20,7 +20,7 @@ const platform = {
   },
   openStore: directoryStore,
   async recompile(source) {
-    const compiler = createCompiler({ with: 'own' });
+    const compiler = createCompiler({});
     try {
       return await compiler.compile(source);
     } finally {

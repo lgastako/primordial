@@ -1,4 +1,4 @@
--- Joining the files of a program into one text, as in the Haskell compiler (Primordial.Join).
+-- Joining the files of a program into one text.
 --
 -- That text is the program for everything else, and it compiles by itself, because a module in it is never looked for in a file. The
 -- program's own file comes first, so its lines keep their numbers, and then the modules by name. A program that is a single file is

@@ -1,4 +1,4 @@
--- Classes and their instances, written and derived, as in the last part of Primordial.Typecheck.Infer in the Haskell compiler.
+-- Classes and their instances, written and derived.
 module Classes (withClasses, Instance, withInstances, checkDefaults, checkInstance) where
 
 import Deps (components)

@@ -1,4 +1,4 @@
--- Printing a syntax tree as source: a port of Primordial.Syntax.Pretty in the Haskell compiler. All operator applications,
+-- Printing a syntax tree as source. All operator applications,
 -- negations and annotations are in parentheses, so printing doesn't depend on fixities, and parsing what is printed gives the same tree.
 module Pretty (renderModule, renderModules, renderExpr) where
 
@@ -284,7 +284,7 @@ literal l = case l of
   LChar c -> Text ("'" <> escaped '\'' c <> "'")
   LString s -> Text (glued (("\"" :: map (escaped '"') (unpack s)) ++ ["\""]))
 
--- With the escapes that the lexer knows. Other than in the Haskell compiler, characters after the control characters stay as they
+-- With the escapes that the lexer knows. Characters after the control characters stay as they
 -- are, also invisible ones.
 escaped : Char -> Char -> String
 escaped quote c

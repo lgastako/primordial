@@ -1,9 +1,8 @@
--- From the text of a program to a checked one, or what is wrong with it: all that Primordial.Compile does in the Haskell
--- compiler before it generates code.
+-- From the text of a program to a checked one, or what is wrong with it, which is all that happens before code is generated.
 --
--- What comes with the compiler is checked only once, each module by itself, and what others have to know about it is kept. The Haskell
--- compiler checks it together with each program. That makes no difference: all definitions in it have signatures, so nothing about them depends on
--- how they are used, and nothing in a program can refer to one before its type is known. (SelfHosted/TypecheckSpec sees to that.)
+-- What comes with the compiler is checked only once, each module by itself, and what others have to know about it is kept. That
+-- makes no difference to checking it together with each program: all definitions in it have signatures, so nothing about them depends on
+-- how they are used, and nothing in a program can refer to one before its type is known. (PassesSpec.hs sees to that.)
 module Check (Checked(..), Wrong(..), Base, prepare, loadedOf, check) where
 
 import Elaborate (Pieces, assemble)

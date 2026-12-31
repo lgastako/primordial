@@ -1,5 +1,4 @@
--- The first piece of the compiler in the language itself: from source text to tokens.
--- It gives the same tokens as the Haskell compiler reads (LexerSpec.hs compares them).
+-- From source text to tokens.
 --
 -- Layout is up to the parser, which can tell from the places of the tokens which block they
 -- belong to, and whether there is a space before one.

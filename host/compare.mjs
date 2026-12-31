@@ -3,14 +3,15 @@
 //   node host/compare.mjs [COMMIT]      with the compiler of that commit, HEAD by default
 //
 // Not a test, because modules may differ. It is for seeing whether a change does what it should, and only that: a mistake in what makes
-// programs faster or smaller doesn't change what they compute, so no test may notice it. Both compilers are given the prelude as it is now.
+// programs faster or smaller doesn't change what they compute, so no test may notice it. Both compilers
+// are given the prelude as it is now.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { makeOnce } from './bootstrap.mjs';
-import { OwnCompiler } from './compiling.mjs';
+import { Compiler } from './compiling.mjs';
 import { compileFiles } from './files.mjs';
 import { root } from './made.mjs';
 import { readModules, readParts } from './parts.mjs';
@@ -41,7 +42,7 @@ try {
 }
 
 async function modulesOf(parts, files) {
-  const compiler = new OwnCompiler(startCompiler, async () => parts);
+  const compiler = new Compiler(startCompiler, async () => parts);
   try {
     const results = [];
     for (const file of files) {

@@ -1,4 +1,4 @@
--- Catch-alls that take in constructors which are new, as in the Haskell compiler (Primordial.Typecheck.NewConstructors).
+-- Catch-alls that take in constructors which are new.
 --
 -- A catch-all covers whatever constructors are left, so when one is added to a type, every catch-all over that type handles it
 -- from then on, and nobody is asked whether that is right. So when a program is a new version of another, the matches that both

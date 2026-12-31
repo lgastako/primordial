@@ -17,15 +17,16 @@ import Test.Hspec      ( Expectation
                        )
 import Test.QuickCheck ( Property
                        , forAll
+                       , withMaxSuccess
+                       , (===)
                        )
 
 import qualified Data.Text as T
 
-import Primordial.Own           ( checkProgramSince )
-import Primordial.Syntax.Gen    ( genModule )
-import Primordial.Typecheck     ( checkNewConstructors
-                                , oldVersion
-                                )
+import Primordial.Own              ( checkProgram
+                                   , checkProgramSince
+                                   )
+import Primordial.SelfHosted.Typed ( genRunnable )
 
 -- | The errors of a program that was made from another, or "" if there are none.
 since :: [Text] -> [Text] -> Text
@@ -37,10 +38,9 @@ accepts old new = since old new `shouldBe` ""
 reports :: Text -> [Text] -> [Text] -> Expectation
 reports why old new = since old new `shouldSatisfy` T.isInfixOf why
 
--- | The check handles every form of syntax.
 prop_nothingIsNewInTheSameProgram :: Property
-prop_nothingIsNewInTheSameProgram = forAll genModule $ \m ->
-  null (checkNewConstructors (oldVersion [m]) m)
+prop_nothingIsNewInTheSameProgram = withMaxSuccess 40 . forAll genRunnable $ \p ->
+  checkProgramSince p "t" p === checkProgram "t" p
 
 before, after, canLogin :: [Text]
 before   = [ "data Status = Active | Gone" ]

@@ -1,4 +1,4 @@
--- Which definition each name of a module stands for, as in the Haskell compiler (Primordial.Syntax.Resolve).
+-- Which definition each name of a module stands for.
 --
 -- Top-level definitions, the module's own and those of others, become Global names, which say what module they
 -- come from. Local variables, type variables, and built-in types and constructors stay plain names. A name that

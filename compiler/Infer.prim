@@ -1,4 +1,4 @@
--- Hindley-Milner inference over the definitions of a program, as in the Haskell compiler (Primordial.Typecheck.Infer).
+-- Hindley-Milner inference over the definitions of a program.
 --
 -- Definitions are inferred a block at a time, in the order of bindingGroups (Deps), and each group gets a type for all
 -- types that it works for. One with a signature is checked against that instead. Signatures are in scope from the start of

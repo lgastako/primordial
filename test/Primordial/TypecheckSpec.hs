@@ -2,8 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Primordial.TypecheckSpec
-  ( prop_totalOnGeneratedModules
-  , spec_typecheck
+  ( spec_typecheck
   ) where
 
 import Primordial.Prelude
@@ -12,9 +11,6 @@ import Test.Hspec      ( Spec
                        , describe
                        , it
                        , shouldBe
-                       )
-import Test.QuickCheck ( Property
-                       , forAll
                        )
 
 import qualified Data.Map.Strict as Map
@@ -25,10 +21,6 @@ import Primordial.Own        ( Prelude'(..)
                              , checkWith
                              , errorsIn
                              , errorsOf
-                             )
-import Primordial.Syntax.Gen ( genModule )
-import Primordial.Typecheck  ( renderTypeErrors
-                             , typeCheck
                              )
 
 -- | The inferred type of a top-level name, or the messages of the errors, those of the parser and
@@ -49,12 +41,6 @@ failsWith :: Text -> Text -> Bool
 failsWith msg src = case typesOf src of
   Left errs -> any (msg `T.isPrefixOf`) errs
   Right _   -> False
-
--- | The checker handles every form of syntax: it neither crashes nor loops.
-prop_totalOnGeneratedModules :: Property
-prop_totalOnGeneratedModules = forAll genModule $ \m -> case typeCheck m of
-  Left errs -> T.length (renderTypeErrors "<generated>" errs) >= 0
-  Right ts  -> Map.size ts >= 0
 
 spec_typecheck :: Spec
 spec_typecheck = do

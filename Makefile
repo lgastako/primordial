@@ -12,11 +12,11 @@ show: ## Show the Makefile
 aliases: ## Show the aliases
 	@sed -n '/^# Aliases/,$$p' Makefile | sed -n '/^[a-zA-Z_-]*: /p'
 
-build: ## Build v0 with -O2, which the compiler is compared with
-	$(STACK) build --ghc-options=-O2
+build: ## Build the tests; the compiler and bin/primordial need no building
+	$(STACK) build --test --no-run-tests
 
-develop: ## Run ghcid on stack ghci, restarting when stack.yaml changes
-	$(GHCID) --command "stack ghci --ghci-options=-fobject-code" --restart stack.yaml
+develop: ## Run ghcid on the tests, restarting when stack.yaml changes
+	$(GHCID) --command "stack ghci --test --ghci-options=-fobject-code" --restart stack.yaml
 
 run: ## Run bin/primordial (pass ARGS=...)
 	bin/primordial $(ARGS)

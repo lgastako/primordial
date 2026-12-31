@@ -1,4 +1,4 @@
--- Which file each line of a program comes from, for error messages, as in the Haskell compiler (Primordial.Syntax.Files).
+-- Which file each line of a program comes from, for error messages.
 --
 -- A program of several files is compiled as one text. Positions are those in that text, and only showing one turns it into one in a file.
 module Files (Files, oneFile, filesFrom, rootFile, showPlace, renderError) where

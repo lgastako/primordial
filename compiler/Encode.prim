@@ -1,4 +1,4 @@
--- WebAssembly modules as bytes, with the instructions for garbage collection, as Primordial.Wasm.Encode does in the Haskell compiler.
+-- WebAssembly modules as bytes, with the instructions for garbage collection.
 --
 -- There is no tree of instructions here: each one is made as the bytes that it is, because a block needs no length in front of it.
 module Encode

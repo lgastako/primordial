@@ -26,7 +26,7 @@ export async function locate(file, name) {
   return [found, await readSource(found)];
 }
 
-// What a compiler (OwnCompiler) makes of a program, given its file and perhaps that of the version before it: { bytes, source }, { types } or
+// What a compiler (Compiler) makes of a program, given its file and perhaps that of the version before it: { bytes, source }, { types } or
 // { text }, as compile-thread.mjs gives them. Says so if the old version can't be read.
 export async function compileFiles(compiler, { wanted, file, since }) {
   compiler.prepare();

@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The compiler in the language itself, compared with the seed (@seed/@), which is an older one. This doesn't need v0.
+-- | The compiler in the language itself, compared with the seed (@seed/@), which is an older one.
 --
 -- They have to agree on which programs are right, on types, on where the errors are, and on what programs compute. Modules and the
 -- words of errors can differ, or no change to those would be possible without a new seed. When the language is changed on purpose and this
@@ -12,6 +12,7 @@ module Primordial.SelfHosted.SeedSpec
   , prop_seedKinds
   , prop_seedMistakes
   , prop_seedNames
+  , prop_seedOlder
   , prop_seedOperators
   , prop_seedSyntax
   , prop_seedValues
@@ -39,6 +40,7 @@ import Test.QuickCheck ( Gen
                        , ioProperty
                        , vectorOf
                        , withMaxSuccess
+                       , (.&&.)
                        , (===)
                        )
 
@@ -66,6 +68,7 @@ import Primordial.SelfHosted.Typed  ( acrossModules
                                     , newConstructors
                                     , runnableCorners
                                     , spoiled
+                                    , withOlder
                                     )
 
 -- | What they have to agree on: the places of the errors, or the types. And what @main@ is, if that is asked for.
@@ -89,7 +92,10 @@ compared running programs =
   uncurry (L.zip3 programs) <$> concurrently (verdicts running programs Current) (verdicts running programs Seed)
 
 agreed :: [(Text, Verdict, Verdict)] -> Property
-agreed results = conjoin [ counterexample (cs p) (current === seed) | (p, current, seed) <- results ]
+agreed results = conjoin [ counterexample (cs p) (current === seed .&&. finished current) | (p, current, seed) <- results ]
+  where
+    -- If both crash, that is no agreement.
+    finished (types, _) = either (not . any ("the compiler failed" `T.isInfixOf`)) (const True) types
 
 -- | Our own programs, without the compiler: "Primordial.CompilerSpec" has the seed compile that.
 smallRoots :: IO [Text]
@@ -138,6 +144,13 @@ prop_seedFiles = withMaxSuccess 1 . forAllBlind (vectorOf 150 genFiles) $ \progr
   [ counterexample (show p) (verdict Current === verdict Seed)
   | p@(own, others) <- programs
   , let verdict which = first places (typesFrom which (Request Usual "types" "d/p.prim" own [ (n, ("d/" <> cs n <> ".prim", t)) | (n, t) <- others ] Nothing)) ]
+
+-- | Programs with a version that they were made from, which often has fewer constructors.
+prop_seedOlder :: Property
+prop_seedOlder = withMaxSuccess 1 . forAllBlind (vectorOf 60 (genRunnable >>= withOlder)) $ \pairs -> conjoin
+  [ counterexample (cs p) (verdict Current === verdict Seed)
+  | p <- pairs, (new, old) <- [T.breakOn "\1" p]
+  , let verdict which = first places (typesFrom which (Request Usual "types" "t" new [] (Just (T.drop 1 old)))) ]
 
 spec_seedOurs :: Spec
 spec_seedOurs = describe "the compiler and the seed" $

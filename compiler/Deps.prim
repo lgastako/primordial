@@ -11,7 +11,7 @@ import Syntax
 -- circle: has several nodes, or one that refers to itself. A node is a value, its key, and the keys that it
 -- refers to; no two have the same key, and keys without a node don't matter.
 --
--- The order is that of Haskell's Data.Graph, so that the compilers agree. (Kosaraju's algorithm: go
+-- The order is that of Haskell's Data.Graph. (Kosaraju's algorithm: go
 -- through the graph with all edges turned around, and then through the graph itself, beginning with
 -- what was finished last.) Both ways are loops with a stack of their own.
 components : Ord k => [(a, k, [k])] -> [([a], Bool)]

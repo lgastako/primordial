@@ -23,86 +23,6 @@ source-repository head
   type: git
   location: https://github.com/lgastako/primordial
 
-library
-  exposed-modules:
-      Primordial.Codegen.Core
-      Primordial.Codegen.Desugar
-      Primordial.Codegen.Strictness
-      Primordial.Codegen.Wasm
-      Primordial.Compile
-      Primordial.Join
-      Primordial.Prelude
-      Primordial.Syntax
-      Primordial.Syntax.AST
-      Primordial.Syntax.Builtins
-      Primordial.Syntax.Deps
-      Primordial.Syntax.Files
-      Primordial.Syntax.Fixity
-      Primordial.Syntax.Lexer
-      Primordial.Syntax.Parser
-      Primordial.Syntax.Pretty
-      Primordial.Syntax.Resolve
-      Primordial.Syntax.Scope
-      Primordial.Typecheck
-      Primordial.Typecheck.Deriving
-      Primordial.Typecheck.Elaborate
-      Primordial.Typecheck.Exhaustive
-      Primordial.Typecheck.Infer
-      Primordial.Typecheck.Kinds
-      Primordial.Typecheck.Monad
-      Primordial.Typecheck.NewConstructors
-      Primordial.Typecheck.Types
-      Primordial.Wasm.Encode
-  other-modules:
-      Paths_primordial
-  hs-source-dirs:
-      src
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
-  build-depends:
-      base >=4.7 && <5
-    , bytestring
-    , containers
-    , directory
-    , file-embed
-    , filepath
-    , generic-lens
-    , lens
-    , megaparsec
-    , prettyprinter
-    , process
-    , protolude
-    , text
-    , uuid
-    , vector
-  default-language: Haskell2010
-
-executable primordial-v0
-  main-is: Main.hs
-  other-modules:
-      Paths_primordial
-  hs-source-dirs:
-      app
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
-  build-depends:
-      base >=4.7 && <5
-    , bytestring
-    , containers
-    , directory
-    , file-embed
-    , filepath
-    , generic-lens
-    , lens
-    , megaparsec
-    , optparse-applicative
-    , prettyprinter
-    , primordial
-    , process
-    , protolude
-    , text
-    , uuid
-    , vector
-  default-language: Haskell2010
-
 test-suite primordial-test
   type: exitcode-stdio-1.0
   main-is: Driver.hs
@@ -122,30 +42,18 @@ test-suite primordial-test
       Primordial.MapSpec
       Primordial.ModulesSpec
       Primordial.Own
+      Primordial.Prelude
       Primordial.RecordsSpec
       Primordial.ResolveSpec
       Primordial.Run
-      Primordial.SelfHosted.CodegenSpec
-      Primordial.SelfHosted.Compared
-      Primordial.SelfHosted.CompileSpec
-      Primordial.SelfHosted.DepsSpec
-      Primordial.SelfHosted.FixitySpec
-      Primordial.SelfHosted.JoinSpec
-      Primordial.SelfHosted.KindsSpec
-      Primordial.SelfHosted.LexerSpec
-      Primordial.SelfHosted.ParserSpec
-      Primordial.SelfHosted.PrettySpec
+      Primordial.SelfHosted.PassesSpec
       Primordial.SelfHosted.Programs
-      Primordial.SelfHosted.ResolveSpec
       Primordial.SelfHosted.Run
       Primordial.SelfHosted.SeedSpec
-      Primordial.SelfHosted.Shown
-      Primordial.SelfHosted.TypecheckSpec
       Primordial.SelfHosted.Typed
       Primordial.SwapSpec
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec
-      Primordial.Syntax.Gen
       Primordial.Syntax.Helpers
       Primordial.Syntax.ParserSpec
       Primordial.Syntax.ScopeSpec
@@ -165,14 +73,10 @@ test-suite primordial-test
     , bytestring
     , containers
     , directory
-    , file-embed
     , filepath
     , generic-lens
     , hspec
     , lens
-    , megaparsec
-    , prettyprinter
-    , primordial
     , process
     , protolude
     , tasty
@@ -181,5 +85,4 @@ test-suite primordial-test
     , tasty-quickcheck
     , text
     , uuid
-    , vector
   default-language: Haskell2010

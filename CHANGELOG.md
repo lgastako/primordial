@@ -9,7 +9,9 @@ and this project adheres to the
 ## Unreleased
 
 - **Changed:** the command is `bin/primordial`, a Node script that uses this source directory. It makes the compiler from its source
-  when that has changed. The Haskell compiler is an executable of its own, `primordial-v0`, that is only used for comparing.
+  when that has changed.
+- **Removed:** the compiler in Haskell, and with it the comparison of the two: `--with`, and `"with"` and `"command"` in the bindings
+  of a compiler. The tag `v0` is the last commit that has it.
 - **Changed:** `parse` uses the compiler in the language itself, so `--ast` prints the tree with the names that it has there.
 - `do` works for every monad, also a program's own. `primordial parse` shows it as it was written, and a statement
   that has the wrong type, or an effect that isn't allowed, is reported where it is.

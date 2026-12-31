@@ -6,13 +6,12 @@
 module Primordial.SelfHosted.Run
   ( allSources
   , applied
-  , examplesIn
+  , codeGenerator
   , frontEnd
-  , ourPrograms
   , ourRoots
   , preparedBase
   , quoted
-  , usingAll
+  , typeChecker
   ) where
 
 import Primordial.Prelude
@@ -29,11 +28,10 @@ import qualified Data.List as L
 import qualified Data.Text as T
 import qualified Numeric   as N
 
-import Primordial.Own        ( joinedText )
-import Primordial.Run        ( runMainInStack )
-import Primordial.Syntax.AST ( compilerModules
-                             , preludeModule
-                             )
+import Primordial.Own ( joinedText )
+import Primordial.Run ( compilerModules
+                      , runMainInStack
+                      )
 
 -- | What a function from strings to strings, written with these modules of the compiler, makes of
 -- each source. The stack is as small as in a browser.
@@ -78,27 +76,15 @@ ourPrograms = allFiles >>= \paths -> for paths $ \path -> do
 
 -- | Without those that are modules of another one, which has all of them in it, and without what comes with the compiler.
 ourRoots :: IO [Text]
-ourRoots = ourPrograms <&> \programs ->
-  let modules = map headers programs
-      elsewhere i n = or [ n `elem` ns | (j, ns) <- zip [0 :: Int ..] modules, j /= i ]
-  in [ p | (i, p, ns) <- L.zip3 [0 ..] programs modules, not (maybe False (\n -> n `elem` compilerModules || elsewhere i n) (own p ns)) ]
+ourRoots = liftA2 roots compilerModules ourPrograms
   where
+    roots provided programs =
+      let modules       = map headers programs
+          elsewhere i n = or [ n `elem` ns | (j, ns) <- zip [0 :: Int ..] modules, j /= i ]
+      in [ p | (i, p, ns) <- L.zip3 [0 ..] programs modules, not (maybe False (\n -> n `elem` provided || elsewhere i n) (own p ns)) ]
     headers p = [ T.takeWhile C.isAlphaNum n | l <- T.lines p, Just n <- [T.stripPrefix "module " l] ]
     -- The name of the first module, if the program has a header.
     own p ns = if any ("module " `T.isPrefixOf`) (take 1 (dropWhile (\l -> T.null l || "--" `T.isPrefixOf` l) (T.lines p))) then head ns else Nothing
-
--- | The programs in one of our own specs: its strings with several lines, and its lists of strings, whose elements are the
--- lines. What isn't a literal is left out, so some of them are no programs.
-examplesIn :: FilePath -> IO [Text]
-examplesIn path = ordNub . go . T.unpack <$> readFile path
-  where
-    go s = case s of
-      [] -> []
-      '[' : _ | [(ls@(_ : _), rest)] <- reads s -> T.unlines (map T.pack ls) : go rest
-      -- The character for a quote isn't the beginning of a string.
-      '\'' : '"' : '\'' : rest -> go rest
-      '"' : _ | [(t, rest)] <- reads s -> [ T.pack t | '\n' `elem` t ] <> go rest
-      _ : rest -> go rest
 
 -- * Loading programs
 
@@ -109,11 +95,16 @@ frontEnd = ["Lexer", "Syntax", "Parser", "Fixity", "Builtins", "Errors", "Deps",
 -- | An expression for what comes with the compiler: a @Result Problem Base@, given to @Load.load@.
 preparedBase :: IO Text
 preparedBase = do
-  sources <- for compilerModules $ \n -> (,) n <$> readFile (cs ("prelude/" <> n <> ".prim"))
+  names   <- compilerModules
+  sources <- for names $ \n -> (,) n <$> readFile (cs ("prelude/" <> n <> ".prim"))
   let source n = quoted (fromMaybe "" (L.lookup n sources))
-  pure $ "Load.prepare " <> source preludeModule <> " ["
-    <> T.intercalate ", " [ "(" <> quoted n <> ", " <> source n <> ")" | n <- compilerModules, n /= preludeModule ] <> "]"
+  pure $ "Load.prepare " <> source "Prelude" <> " ["
+    <> T.intercalate ", " [ "(" <> quoted n <> ", " <> source n <> ")" | n <- names, n /= "Prelude" ] <> "]"
 
--- | A program that needs all that comes with the compiler.
-usingAll :: Text
-usingAll = T.unlines ([ "import " <> n | n <- compilerModules ] <> [ "main = 1" ])
+-- | The modules of the compiler up to the one that checks a whole program.
+typeChecker :: [Text]
+typeChecker = frontEnd <> ["Helpers", "Types", "Kinds", "Elaborate", "Deriving", "Unify", "Infer", "Classes", "Typecheck", "Parts", "Exhaustive", "NewConstructors", "Check"]
+
+-- | And those that code is generated with.
+codeGenerator :: [Text]
+codeGenerator = typeChecker <> ["Steps", "Core", "Desugar", "Strictness", "Encode", "Runtime", "Generate"]

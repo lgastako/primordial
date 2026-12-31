@@ -1,6 +1,8 @@
 -- What every program can use although nothing defines it in the language, with its types. The names count
--- as the prelude's (see Resolve). It is a copy of the table in the Haskell compiler (Primordial.Syntax.Builtins,
--- which says more about it), and DepsSpec.hs compares the two.
+-- as the prelude's (see Resolve). Only what can't be written in the language should be here.
+--
+-- ==, < and the like compare values of all types by their structure. Programs never see these, because the prelude's classes have methods
+-- with the same names. They are for modules that are compiled without the usual prelude, as in tests.
 module Builtins (primitiveTypes, dataTypes, signatures, onlyForPrelude) where
 
 import Prelude hiding (all)

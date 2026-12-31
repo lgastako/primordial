@@ -15,25 +15,13 @@ export class Rejected extends Error {}
 // How long a program may take to compile, unless the binding says so.
 export const TIMEOUT_MS = 60000;
 
-const CHOICES = ['both', 'v0', 'own'];
-
-// An endpoint for a binding, given
-//   v0              the builder that has v0 compile
-//   disagree, uncompared   what to do if the two don't agree, or if v0 can't say (buildWithBoth)
-//   startCompiler, parts   see OwnCompiler
-export function compilerEndpoint(binding, { v0, disagree, uncompared, startCompiler, parts }) {
-  const { with: choice = 'both', timeoutMs } = binding;
-  if (!CHOICES.includes(choice)) {
-    throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
-  }
-  if (choice === 'v0') return { with: choice, compile: compileWith(v0) };
-  const own = new OwnCompiler(startCompiler, parts, timeoutMs);
-  const build = (source, base, signal) => own.build(source, base, signal);
+// An endpoint for a binding, given what a Compiler needs.
+export function compilerEndpoint({ timeoutMs }, { startCompiler, parts }) {
+  const compiler = new Compiler(startCompiler, parts, timeoutMs);
   return {
-    with: choice,
-    compile: compileWith(choice === 'own' ? build : buildWithBoth(build, v0, disagree, uncompared)),
-    prepare: () => own.prepare(),
-    close: () => own.close(),
+    compile: compileWith((source, base, signal) => compiler.build(source, base, signal)),
+    prepare: () => compiler.prepare(),
+    close: () => compiler.close(),
   };
 }
 
@@ -64,62 +52,13 @@ export function compileWith(build) {
   };
 }
 
-// A builder that has both compilers build everything, at the same time, and compares: both make the
-// same bytes, or both find errors. (The words of the errors can differ.) What the one in the
-// language says counts; v0 is only there to notice mistakes. If they don't agree, `disagree` is told what happened, and
-// the source and its base. If v0 could not do its work, `uncompared` is told why.
-export function buildWithBoth(own, v0, disagree, uncompared = () => {}) {
-  return async (source, base, signal) => {
-    const [counts, other] = await Promise.all([own, v0].map(async (build) => {
-      try {
-        return { bytes: await build(source, base, signal) };
-      } catch (error) {
-        return { error };
-      }
-    }));
-    // If it was cancelled nobody wants to know.
-    if (!signal?.aborted) {
-      try {
-        if (!other.bytes && !(other.error instanceof Rejected)) {
-          await uncompared(other.error.message);
-        } else {
-          const what = disagreement(counts, other);
-          if (what) await disagree(what, source, base);
-        }
-      } catch { /* that it couldn't be reported is no reason to stop */ }
-    }
-    if (counts.error) throw counts.error;
-    return counts.bytes;
-  };
-}
-
-// What there is to say if the two didn't make the same, or null. Each is { bytes } or { error }, and has `types` if the bytes are not a
-// module but types.
-export function disagreement(own, v0) {
-  if (agree(own, v0)) return null;
-  if (own.types && v0.types) return 'they give definitions different types';
-  return `${said(own, 'the one written in the language itself')}, but ${said(v0, 'v0')}`;
-}
-
-function agree(a, b) {
-  if (a.bytes && b.bytes) return a.bytes.length === b.bytes.length && a.bytes.every((x, i) => x === b.bytes[i]);
-  return a.error instanceof Rejected && b.error instanceof Rejected;
-}
-
-function said({ bytes, error, types }, who) {
-  if (types) return `${who} found no errors`;
-  if (bytes) return `${who} made a module of ${bytes.length} bytes`;
-  return error instanceof Rejected ? `${who} found errors` : `${who} failed (${error.message})`;
-}
-
-// The compiler that is written in the language itself, in a thread of its own (compile-thread.mjs),
-// which is started when it is first needed and then kept, because the prelude has to be
+// The compiler, in a thread of its own (compile-thread.mjs), which is started when it is first needed and then kept, because the prelude has to be
 // read and checked only once. It is not used again after a failure: a trap can leave values behind that are only
 // half evaluated.
 //
 //   startCompiler   like startThread in program.mjs
 //   parts()         what the thread is loaded from, as a promise
-export class OwnCompiler {
+export class Compiler {
   constructor(startCompiler, parts, timeout = TIMEOUT_MS) {
     this.startCompiler = startCompiler;
     this.parts = parts;

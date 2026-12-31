@@ -1,4 +1,4 @@
--- From Core to a WebAssembly module, as in the Haskell compiler (Primordial.Codegen.Wasm).
+-- From Core to a WebAssembly module.
 --
 -- All values are (ref null eq):
 --

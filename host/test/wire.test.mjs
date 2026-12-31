@@ -15,7 +15,7 @@ if (!wasm) {
   fs.writeFileSync(src, 'main : Int\nmain = 0\n');
   wasm = path.join(dir, 'p.wasm');
   try {
-    execFileSync('bin/primordial', ['build', src, '-o', wasm, '--with', 'own'], { stdio: 'pipe' });
+    execFileSync('bin/primordial', ['build', src, '-o', wasm], { stdio: 'pipe' });
     built = true;
   } catch (_) {
     built = false;

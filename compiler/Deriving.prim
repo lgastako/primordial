@@ -1,5 +1,4 @@
--- The methods of derived instances, as if they had been written in the program (with resolved names), as in the Haskell
--- compiler (Primordial.Typecheck.Deriving).
+-- The methods of derived instances, as if they had been written in the program (with resolved names).
 module Deriving (derivable, derivedMethods, tidySpan) where
 
 import Helpers (each)

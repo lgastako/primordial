@@ -1,6 +1,5 @@
 -- The language that code is generated from: a small, untyped, lazy lambda calculus with constructors, primitive operations and
--- pattern matching. It has the shape of the one in the Haskell compiler (Primordial.Codegen.Core), constructor for constructor,
--- so that the two can be compared.
+-- pattern matching.
 --
 -- Arguments, fields of constructors and what a let binds are evaluated when they are needed, and at most once. Primitive operations
 -- evaluate all their operands, and matching evaluates as much of a value as the pattern looks at.

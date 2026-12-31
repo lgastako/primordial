@@ -1,5 +1,5 @@
 -- Kinds: whether something in a type is a type itself, a row of effects, or a type constructor that still has to be
--- given those. As in the Haskell compiler (Primordial.Typecheck.Kinds).
+-- given those.
 --
 -- The kinds of the parameters of data types and synonyms are inferred from how they are declared: a parameter is a
 -- row if it is marked as one (data Eff {r} a), if it is the rest of a row, or if it is passed to a parameter that is

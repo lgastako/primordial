@@ -9,7 +9,7 @@
 
 import fs from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { OwnCompiler, Rejected } from './compiling.mjs';
+import { Compiler, Rejected } from './compiling.mjs';
 import { compileFiles } from './files.mjs';
 import { readParts } from './parts.mjs';
 import { startCompiler } from './thread.mjs';
@@ -18,7 +18,7 @@ const { values: options, positionals: [dir, wanted, file] } = parseArgs({
   allowPositionals: true,
   options: { since: { type: 'string' }, out: { type: 'string' }, source: { type: 'string' } },
 });
-const compiler = new OwnCompiler(startCompiler, () => readParts(dir));
+const compiler = new Compiler(startCompiler, () => readParts(dir));
 try {
   const answer = await compileFiles(compiler, { wanted, file, since: options.since });
   if (answer.types) for (const line of answer.types) console.log(line);

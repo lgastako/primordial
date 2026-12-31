@@ -3,7 +3,7 @@
 // Each module says which number of it it was compiled for, so that a stored version
 // from before a change is noticed, and not run to fail in some confusing way.
 
-// Increase this along with `hostBoundary` in src/Primordial/Codegen/Wasm.hs.
+// Increase this along with `hostBoundary` in compiler/Runtime.prim.
 export const BOUNDARY = 1;
 
 const decoder = new TextDecoder();

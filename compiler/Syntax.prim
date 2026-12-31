@@ -1,5 +1,4 @@
--- The syntax tree. It has the shape of the one in the Haskell compiler (Primordial.Syntax.AST),
--- constructor for constructor, so that the two can be compared (see ParserSpec.hs).
+-- The syntax tree.
 module Syntax
   ( Span(..), joinSpan, noSpan, Name(..), unName, writtenName, isConName, isOperatorName
   , mainModule, preludeModule, compilerModules, nameOfModule, moduleOf

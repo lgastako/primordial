@@ -2,8 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Primordial.Typecheck.ExhaustiveSpec
-  ( prop_totalOnGeneratedModules
-  , spec_exhaustive
+  ( spec_exhaustive
   ) where
 
 import Primordial.Prelude
@@ -13,30 +12,15 @@ import Test.Hspec      ( Spec
                        , it
                        , shouldBe
                        )
-import Test.QuickCheck ( Property
-                       , forAll
-                       )
-
-import qualified Data.Text as T
 
 import Primordial.Own            ( checkProgram
                                  , errorsIn
                                  , errorsOf
                                  )
-import Primordial.Syntax.AST     ( Name( Name ) )
-import Primordial.Syntax.Gen     ( genModule )
-import Primordial.Typecheck      ( checkExhaustive
-                                 , renderExhaustiveErrors
-                                 )
 
 -- | The messages of the errors of a program, also those of other passes, so that they can't go unnoticed.
 messagesOf :: Text -> [Text]
 messagesOf = either (errorsIn "t") (const []) . checkProgram "t"
-
--- | The check handles every form of syntax, even ill-typed or ill-scoped.
-prop_totalOnGeneratedModules :: Property
-prop_totalOnGeneratedModules = forAll genModule $ \m ->
-  T.length (renderExhaustiveErrors "<generated>" (checkExhaustive (Name "otherwise") m)) >= 0
 
 spec_exhaustive :: Spec
 spec_exhaustive = do

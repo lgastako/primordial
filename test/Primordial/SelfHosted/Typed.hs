@@ -8,7 +8,6 @@
 module Primordial.SelfHosted.Typed
   ( acrossModules
   , classBasis
-  , cornerPrograms
   , genRunnable
   , genTyped
   , misplaced
@@ -239,10 +238,6 @@ basis =
     r      = Row [] (Just (True, "r"))
     opt t  = Con "Opt" [t]
     tree t = Con "Tree" [t]
-
--- | Each of the 'corners' as a program.
-cornerPrograms :: [Text]
-cornerPrograms = map (T.unlines . (fst basis <>)) corners <> map (T.unlines . (fst (basisWith True) <>)) (corners <> classCorners)
 
 -- | The same for the real prelude. What they call @g@ is their @main@.
 runnableCorners :: [Text]
@@ -638,7 +633,7 @@ withOlder src = do
           (\k -> if k > 0 then Just l else Nothing) <$> choose (0, 2 :: Int)
       | otherwise = pure (Just l)
 
--- | Programs that use much of what comes with the compiler, which the compiler in the language itself has checked before: right and wrong ones.
+-- | Programs that use much of what comes with the compiler, which the compiler has checked before: right and wrong ones.
 acrossModules :: ([Text], [Text])
 acrossModules = (map T.unlines
   [ [ "class Monad m => Logs m where", "  note : String -> m ()", "  notes : [String] -> m ()", "  notes xs = foldr (\\x rest -> note x >>= \\_ -> rest) (pure ()) xs", "data W a = W [String] a deriving (Eq, Ord, Show)", "instance Functor W where", "  map f (W l a) = W l (f a)", "instance Pointed W where", "  pure a = W [] a", "instance Applicative W where", "  W l f <*> W k a = W (l ++ k) (f a)", "instance Monad W where", "  W l a >>= f = case f a of", "    W k b -> W (l ++ k) b", "instance Logs W where", "  note s = W [s] ()", "twice m = do", "  note \"a\"", "  x <- m", "  notes [\"b\", \"c\"]", "  pure (x, x)", "main = show (twice (W [] 1))" ]

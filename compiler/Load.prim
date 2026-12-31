@@ -1,5 +1,4 @@
--- From the text of a program to its modules, with their names resolved and their scope checked. The first part
--- of what Primordial.Compile does in the Haskell compiler.
+-- From the text of a program to its modules, with their names resolved and their scope checked.
 --
 -- Some modules come with the compiler: the prelude, which every program uses, and libraries, for programs that
 -- import them. They can't be embedded here, so their sources have to be given.
