@@ -1,7 +1,7 @@
 // The server behind `primordial serve` (serve.mjs starts it).
 //
 // The page runs the kernel and the program (browser/page.mjs). What a page can't
-// do is done here, for the endpoints the bindings describe: compiling with v0, talking to
+// do is done here, for the endpoints the bindings describe: compiling with v0 to compare, talking to
 // language models, and keeping versions of the program in a directory. The page
 // gets the names and interfaces of the bindings but not what is behind them, so
 // keys and addresses stay here.

@@ -26,7 +26,7 @@ const chatBindings = (replies, more = {}) => ({
   Terminal: { interface: 'tui' },
   Chat: { interface: 'llm', provider: 'fake', replies, ...more },
   Self: { interface: 'self', approve: 'Terminal' },
-  Compiler: { interface: 'compiler', with: 'v0' },
+  Compiler: { interface: 'compiler', with: 'own' },
 });
 
 // A directory with a program and bindings for it.
@@ -233,7 +233,8 @@ function commandWith(dir, before, after) {
 test('the chat bot changes itself in a page whose server does not compile', async (t) => {
   const bindings = chatBindings([relabel]);
   const dir = setUp(t, chat, bindings);
-  bindings.Compiler = { interface: 'compiler', with: 'own', command: commandWith(dir, '[ "$1" != build ] || exit 1', '') };
+  // v0 can't even say that there are errors, so there is nothing to compare with.
+  bindings.Compiler = { interface: 'compiler', command: commandWith(dir, '[ "$1" != build ] || kill -9 $$', '') };
   writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
   const page = await browser.open((await serve(t, dir)).address);
   await page.until('Enter sends');
@@ -245,7 +246,7 @@ test('the chat bot changes itself in a page whose server does not compile', asyn
   await page.say('hello', 'me: hello');
 });
 
-test('a wrong compiler in the page is noticed, and v0 counts', async (t) => {
+test('a wrong compiler in the page is noticed', async (t) => {
   const bindings = JSON.parse(readFileSync('examples/bindings.swap.json', 'utf8'));
   const dir = setUp(t, readFileSync('examples/swap.prim', 'utf8'), bindings);
   bindings.Compiler.command = commandWith(dir, '', '[ "$1" != compiler ] || printf "\\ntooMany = 1\\n" >> "$3/Prelude.prim"');

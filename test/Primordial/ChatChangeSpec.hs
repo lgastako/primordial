@@ -53,7 +53,7 @@ chatJson edit versions args script answers replies = do
     , "  \"answers\": [" <> T.intercalate "," (map quoted answers) <> "] },"
     , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> T.intercalate "," replies <> "] },"
     , "  \"Self\": { \"interface\": \"self\", \"approve\": \"Terminal\"" <> kept <> " },"
-    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"v0\", \"command\": [" <> show (build </> "primordial" </> "primordial") <> "] } }" ]
+    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\", \"command\": [" <> show (build </> "primordial" </> "primordial") <> "] } }" ]
   pure (either ("FAILED: " <>) identity r)
   where
     kept = maybe "" (\dir -> ", \"versions\": " <> show dir) versions

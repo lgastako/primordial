@@ -150,32 +150,36 @@ test('says so if the program did not compile before the change either', async ()
     ['bad', 'bad old'], ['bad old', null], ['worse bad', 'bad old'], ['broken', 'bad old']]);
 });
 
-test('with both compilers, v0 counts, and a disagreement is reported', async () => {
+test('with both compilers, the one in the language counts, and a disagreement is reported', async () => {
   const module = (...bytes) => async () => new Uint8Array(bytes);
   const fails = (e) => async () => { throw e; };
   const wrong = (message) => fails(new Rejected(message));
   const broken = fails(new Error('the compiler failed: x'));
-  // [own, v0, what comes of it, what is reported]
+  // [own, v0, what comes of it, what is reported, why nothing was compared]
   const cases = [
     [module(1, 2), module(1, 2), [1, 2], null],
-    [wrong('a'), wrong('b'), 'b', null],
-    [module(1, 3), module(1, 2), [1, 2], /itself made a module of 2 bytes, but v0 made a module of 2 bytes/],
-    [module(1), module(1, 2), [1, 2], /1 bytes, but v0 made a module of 2/],
-    [module(1, 2, 3), module(1, 2), [1, 2], /3 bytes/],
-    [module(1), wrong('b'), 'b', /made a module of 1 bytes, but v0 found errors$/],
-    [wrong('a'), module(1), [1], /itself found errors, but v0 made/],
-    [broken, module(1), [1], /itself failed \(the compiler failed: x\), but/],
-    [broken, wrong('b'), 'b', /itself failed/],
-    [module(1), fails(new Error('no v0')), 'no v0', null],
+    [wrong('a'), wrong('b'), 'a', null],
+    [module(1, 3), module(1, 2), [1, 3], /itself made a module of 2 bytes, but v0 made a module of 2 bytes/],
+    [module(1), module(1, 2), [1], /1 bytes, but v0 made a module of 2/],
+    [module(1, 2, 3), module(1, 2), [1, 2, 3], /3 bytes/],
+    [module(1), wrong('b'), [1], /made a module of 1 bytes, but v0 found errors$/],
+    [wrong('a'), module(1), 'a', /itself found errors, but v0 made/],
+    [broken, module(1), 'the compiler failed: x', /itself failed \(the compiler failed: x\), but/],
+    [broken, wrong('b'), 'the compiler failed: x', /itself failed/],
+    // If v0 can't say, that is no disagreement, but nothing was compared.
+    [module(1), fails(new Error('no v0')), [1], null, 'no v0'],
+    [wrong('a'), fails(new Error('no v0')), 'a', null, 'no v0'],
   ];
-  for (const [own, v0, result, report] of cases) {
+  for (const [own, v0, result, report, reason] of cases) {
     const reports = [];
+    const reasons = [];
     const build = buildWithBoth(own, v0, async (...what) => {
       reports.push(what);
       throw new Error('the disk is full');
-    });
+    }, (why) => { reasons.push(why); });
     const found = await build('s', 'b').then((b) => [...b], (e) => e.message);
     assert.deepEqual(found, result);
+    assert.deepEqual(reasons, reason ? [reason] : []);
     assert.equal(reports.length, report ? 1 : 0, String(report));
     if (report) {
       assert.match(reports[0][0], report);
@@ -185,9 +189,9 @@ test('with both compilers, v0 counts, and a disagreement is reported', async () 
   // Cancelling is no disagreement, whichever notices it first.
   const abort = new AbortController();
   abort.abort();
-  const build = buildWithBoth(fails(new Error('cancelled')), module(1), () => { reported = true; });
+  const build = buildWithBoth(fails(new Error('cancelled')), module(1), () => { reported = true; }, () => { reported = true; });
   let reported = false;
-  await build('s', null, abort.signal);
+  await assert.rejects(build('s', null, abort.signal), /cancelled/);
   assert.equal(reported, false);
 });
 

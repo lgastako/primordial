@@ -19,9 +19,9 @@ const CHOICES = ['both', 'v0', 'own'];
 
 // An endpoint for a binding, given
 //   v0              the builder that has v0 compile
-//   disagree        what to do if the two don't agree (buildWithBoth)
+//   disagree, uncompared   what to do if the two don't agree, or if v0 can't say (buildWithBoth)
 //   startCompiler, parts   see OwnCompiler
-export function compilerEndpoint(binding, { v0, disagree, startCompiler, parts }) {
+export function compilerEndpoint(binding, { v0, disagree, uncompared, startCompiler, parts }) {
   const { with: choice = 'both', timeoutMs } = binding;
   if (!CHOICES.includes(choice)) {
     throw new Error(`"with" in a compiler binding must be one of ${CHOICES.map((c) => `"${c}"`).join(', ')}`);
@@ -31,7 +31,7 @@ export function compilerEndpoint(binding, { v0, disagree, startCompiler, parts }
   const build = (source, base, signal) => own.build(source, base, signal);
   return {
     with: choice,
-    compile: compileWith(choice === 'own' ? build : buildWithBoth(build, v0, disagree)),
+    compile: compileWith(choice === 'own' ? build : buildWithBoth(build, v0, disagree, uncompared)),
     prepare: () => own.prepare(),
     close: () => own.close(),
   };
@@ -65,23 +65,26 @@ export function compileWith(build) {
 }
 
 // A builder that has both compilers build everything, at the same time, and compares: both make the
-// same bytes, or both find errors. (The words of the errors can differ.) What v0 says counts
-// in any case, so a mistake in the other one can't get into a program. If they
-// don't agree, `disagree` is told what happened, and the source and its base.
-export function buildWithBoth(own, v0, disagree) {
+// same bytes, or both find errors. (The words of the errors can differ.) What the one in the
+// language says counts; v0 is only there to notice mistakes. If they don't agree, `disagree` is told what happened, and
+// the source and its base. If v0 could not do its work, `uncompared` is told why.
+export function buildWithBoth(own, v0, disagree, uncompared = () => {}) {
   return async (source, base, signal) => {
-    const [mine, counts] = await Promise.all([own, v0].map(async (build) => {
+    const [counts, other] = await Promise.all([own, v0].map(async (build) => {
       try {
         return { bytes: await build(source, base, signal) };
       } catch (error) {
         return { error };
       }
     }));
-    // Without v0 there is nothing to compare with, and if it was cancelled nobody wants to know.
-    const compared = !signal?.aborted && (counts.bytes || counts.error instanceof Rejected);
-    if (compared && !agree(mine, counts)) {
+    // If it was cancelled nobody wants to know.
+    if (!signal?.aborted) {
       try {
-        await disagree(`${said(mine, 'the one written in the language itself')}, but ${said(counts, 'v0')}`, source, base);
+        if (!other.bytes && !(other.error instanceof Rejected)) {
+          await uncompared(other.error.message);
+        } else if (!agree(counts, other)) {
+          await disagree(`${said(counts, 'the one written in the language itself')}, but ${said(other, 'v0')}`, source, base);
+        }
       } catch { /* that it couldn't be reported is no reason to stop */ }
     }
     if (counts.error) throw counts.error;

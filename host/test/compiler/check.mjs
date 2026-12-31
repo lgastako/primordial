@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCompiler } from '../../compiler.mjs';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
+import { nodeHost } from '../../node.mjs';
 import { startCompiler } from '../../thread.mjs';
 
 const command = [process.env.PRIMORDIAL];
@@ -62,7 +63,7 @@ test('a program that is nested too deeply is a failure of the compiler, and the 
   assert.ok((await small.build(nested(100), null)).length > 1000);
 });
 
-test('a wrong compiler is noticed, and what it makes is not used', async (t) => {
+test('a wrong compiler is noticed', async (t) => {
   // It has a prelude with a definition too many.
   const dir = mkdtempSync(join(tmpdir(), 'prim-wrong-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -73,9 +74,9 @@ test('a wrong compiler is noticed, and what it makes is not used', async (t) => 
   t.after(() => both.close());
   const alone = createCompiler({ command: wrong, with: 'own' });
   t.after(() => alone.close());
-  const right = await outcome(v0, main);
-  assert.notEqual(await outcome(alone, main), right);
-  assert.equal(await outcome(both, main), right);
+  const wrongly = await outcome(alone, main);
+  assert.notEqual(wrongly, await outcome(v0, main));
+  assert.equal(await outcome(both, main), wrongly);
   assert.equal(logged.length, 1);
   const [, kept] = /^the two compilers disagree .* v0 made a module .* kept in (\S+)$/.exec(logged[0]);
   assert.equal(readFileSync(join(kept, 'program.prim'), 'utf8'), main);
@@ -83,6 +84,13 @@ test('a wrong compiler is noticed, and what it makes is not used', async (t) => 
   // They agree that this is wrong.
   assert.equal(await outcome(both, `${main}x = y\n`), await outcome(v0, `${main}x = y\n`));
   assert.equal(logged.length, 1);
+});
+
+test('a stored version that no longer fits the host is compiled by it', async () => {
+  process.env.PRIMORDIAL_COMPILER = process.env.PRIMORDIAL;
+  const { platform } = nodeHost({});
+  assert.equal((await platform.recompile(main)).hash, await outcome(own, main));
+  await assert.rejects(platform.recompile('x = y\n'), (e) => e instanceof Rejected);
 });
 
 test('the compilers agree about the chat bot', async (t) => {

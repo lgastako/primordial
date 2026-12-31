@@ -93,7 +93,7 @@ type AsProgram = Bool
 type Since = Maybe FilePath
 
 -- | Which compiler to use: v0, which is this executable, the one that is written in the language
--- itself, or both, to compare them. Then v0 counts.
+-- itself, or both, to compare them. Then the one in the language counts.
 data With = Both | V0 | Own
   deriving (Show)
 
@@ -157,7 +157,7 @@ buildP = Build
 
 withP :: Parser With
 withP = option (eitherReader which) (long "with" <> metavar "COMPILER" <> value Both
-  <> help "both (default): compare the two compilers, and use what v0 makes; v0; or own, the one that is written in the language itself")
+  <> help "own, the one that is written in the language itself; v0; or both (default): use what own makes, and compare it with v0")
   where
     which = \case
       "both" -> Right Both
@@ -300,43 +300,45 @@ accepted = \case
 
 outcome :: With -> Wanted -> FilePath -> Since -> IO Outcome
 outcome with wanted file since = case with of
-  V0  -> byV0
-  Own -> do
-    (own, notes) <- byOwn
-    own <$ unless (T.null notes) (putErrText notes)
+  V0  -> byV0 >>= noted
+  Own -> byOwn >>= noted
   Both -> do
     -- Files that can't be read end this one, so there is nothing to compare then.
-    (counts, (own, _)) <- concurrently byV0 byOwn
-    counts <$ unless (agree own counts) (disagree own counts)
+    ((v0, _), result@(own, _)) <- concurrently byV0 byOwn
+    unless (agree own v0) (disagree own v0)
+    noted result
   where
     byOwn = compileFiles wanted file since
     byV0  = compileWithV0 wanted file since
+    noted (result, notes) = result <$ unless (T.null notes) (putErrText notes)
     -- The words of the errors aren't compared.
     agree (Rejected _) (Rejected _) = True
     agree a b                       = a == b
-    disagree own counts = putErrText . unwords $
-      [ "the two compilers disagree about this program: the one written in the language itself", said own <> ", but v0", said counts <> "."
-      , "v0 counts. This is a mistake in primordial." ]
+    disagree own v0 = putErrText . unwords $
+      [ "the two compilers disagree about this program: the one written in the language itself", said own <> ", but v0", said v0 <> "."
+      , "The one in the language counts. This is a mistake in primordial." ]
     said = \case
       Made bytes _ -> "made a module of " <> show (BS.length bytes) <> " bytes"
       Typed _      -> "found no errors"
       Rejected _   -> "found errors"
       Broken why   -> "failed (" <> why <> ")"
 
-compileWithV0 :: Wanted -> FilePath -> Since -> IO Outcome
+-- | Also gives what there is to say about the old version, as 'compileFiles' does.
+compileWithV0 :: Wanted -> FilePath -> Since -> IO (Outcome, Text)
 compileWithV0 wanted file since = do
-  (files, src) <- readProgram file
-  old          <- join <$> for since (readOld >=> \case
-    Right o -> pure (Just o)
-    Left err
-      | wanted == Types -> die err
-      -- The language may have changed since then, which is no reason not to go on.
-      | otherwise       -> Nothing <$ putErrText ("not compared with the old version, because it can't be read:\n" <> err))
-  let result = case wanted of
-        AProgram  -> (`Made` src) <$> compileProgramSince old files src
-        AnyModule -> (`Made` src) <$> compileModuleSince old files src
-        Types     -> Typed . map (\(name, t) -> name <> " : " <> renderScheme t) . checkedDefinitions <$> checkProgramSince old files src
-  evaluate (either Rejected identity result)
+  program <- joinedProgram file
+  before  <- for since readOld
+  case (program, before) of
+    (Left err, _)                               -> pure (Rejected err, "")
+    (_, Just (Left err)) | wanted == Types      -> pure (Rejected err, "")
+    -- The language may have changed since then, which is no reason not to go on.
+    (Right p, Just (Left err))                  -> (, "not compared with the old version, because it can't be read:\n" <> err) <$> judged p Nothing
+    (Right p, _)                                -> (, "") <$> judged p (rightToMaybe =<< before)
+  where
+    judged (files, src) old = evaluate . either Rejected identity $ case wanted of
+      AProgram  -> (`Made` src) <$> compileProgramSince old files src
+      AnyModule -> (`Made` src) <$> compileModuleSince old files src
+      Types     -> Typed . map (\(name, t) -> name <> " : " <> renderScheme t) . checkedDefinitions <$> checkProgramSince old files src
 
 -- | Run a script under Node, with the terminal inherited. A missing node is
 -- reported by 'requireNode'.

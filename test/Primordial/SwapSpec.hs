@@ -31,7 +31,7 @@ bindings = do
   pure $ T.unlines
     [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
     , "  \"Slow\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 100, \"replies\": [\"the reply\"] },"
-    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"v0\", \"command\": ["
+    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\", \"command\": ["
         <> show (build </> "primordial" </> "primordial") <> "] } }" ]
 
 runs :: Text -> IO (Either Text Text)

@@ -1,7 +1,7 @@
 // The compiler endpoint under Node: source text in, an artifact or the errors out. There are
 // two compilers, and the binding says which to use:
 //
-//   "with": "both"  this is the default: each checks the other, and v0 counts
+//   "with": "both"  this is the default: the one in the language counts, and v0 checks it
 //   "with": "v0"    the primordial executable: the one that started this host, unless the
 //                   binding names another with "command": ["path", "arg", ...]
 //   "with": "own"   the one that is written in the language itself (compiling.mjs). The
@@ -31,7 +31,7 @@ export function createCompiler(binding, { log = () => {} } = {}) {
     return found;
   };
   // A page does the same with these (server.mjs, browser/platform.mjs).
-  const given = { v0: executable(command, timeout), disagree: reportTo(log), parts };
+  const given = { v0: executable(command, timeout), disagree: reportTo(log), uncompared: (why) => log(`not compared with v0: ${plain(why)}`), parts };
   const endpoint = compilerEndpoint(binding, { ...given, startCompiler });
   return {
     ...endpoint,
@@ -43,15 +43,16 @@ export function createCompiler(binding, { log = () => {} } = {}) {
   };
 }
 
+// It could have come from a page, and goes to a terminal.
+const plain = (text) => text.replace(/\p{Cc}/gu, ' ');
+
 // What to do when the compilers disagree: say so, and keep the program, because one of them has a mistake.
 function reportTo(log) {
   return async (what, source, base) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'primordial-disagreement-'));
     await fs.writeFile(path.join(dir, 'program.prim'), source);
     if (base !== null) await fs.writeFile(path.join(dir, 'old.prim'), base);
-    // It could have come from a page, and goes to a terminal.
-    const plain = what.replace(/\p{Cc}/gu, ' ');
-    log(`the two compilers disagree about a program: ${plain}. v0 counts. This is a mistake in primordial; the program is kept in ${dir}`);
+    log(`the two compilers disagree about a program: ${plain(what)}. The one in the language counts. This is a mistake in primordial; the program is kept in ${dir}`);
   };
 }
 

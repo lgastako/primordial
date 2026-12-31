@@ -638,7 +638,7 @@ workspace can reach Hackage, Stackage and GHC downloads, so Stack works there to
 
 Step 2 of the bootstrapping plan: the lexer (git-bug 0c10a44), the parser (23930ea), fixities (591caa3), name
 resolution (5090432), the scope check (bc40e00), the type checker (f1591b9) and code generation (1a1e6aa). It is a complete compiler, which compiles itself
-to the module that v0 makes of it. The compiler endpoint and the commands use it (git-bug 6b12457); see "Two compilers" below. v0 still counts. How
+to the module that v0 makes of it. The compiler endpoint and the commands use it (git-bug 6b12457); see "Two compilers" below. What it makes counts, and v0 only compares. How
 to do without v0, in steps, is in git-bug be4b75b.
 
 - **They have to agree with v0**, so a change to the syntax has to be made in both. The specs in `test/Primordial/SelfHosted/`
@@ -1098,22 +1098,23 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 The compiler endpoint has v0 (`primordial build --program`, by the executable that started the host or the binding's
 `command`) and the compiler in the language itself. The design is in git-bug 6b12457.
 
-- The binding's `"with"` says which to use. **`"both"`** is the default: both compile everything, and **what v0 makes counts**. If
-  the other one makes other bytes, or only one of them finds errors, the log says so and the program is kept in
+- The binding's `"with"` says which to use. **`"both"`** is the default: both compile everything, and **what the one in
+  the language makes counts** (since 2026-12-30), also its errors; v0 only compares. If v0 makes other bytes, or only one of them finds errors, the log says so and the program is kept in
   `primordial-disagreement-*` in the temporary directory. That is always a mistake in primordial. The words of errors aren't compared.
-  `"own"` is only the one in the language, `"v0"` only v0, which is faster for tests that aren't about the compiler.
-- The approval screen shows the source, not the module, so it can't protect from a wrong compiler. The comparison does.
+  If v0 could not do its work, the log says that nothing was compared, and the program is used all the same, so a page can compile without the server.
+  `"own"` is only the one in the language, which is enough for tests that aren't about the compiler, and `"v0"` only v0.
+- The approval screen shows the source, not the module, so it can't protect from a wrong compiler. The comparison only says so in the log; the program is used.
 - **The one in the language is a function that the host applies** (`compile-thread.mjs`), not a program. It has no effects and no
   endpoints, and the boundary has nothing to do with it. The host knows that a `Bytes` is one string in a constructor.
 - `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it when the library is
   built (`Primordial.SelfHosted`), so a mistake in `compiler/` can end the build. In `ghci` without object code that takes long.
 - **The commands** `build`, `check`, `run` and `serve` have the same choice, `--with both|v0|own`, and compare by default, too. They run `host/compile.mjs` under
-  Node for that, which takes some 0.3 s longer than v0 alone. The endpoint's v0 is `build --with v0`.
+  Node for that, which takes some 0.3 s longer than v0 alone, and they need Node. The endpoint's v0 is `build --with v0`.
 - **Its thread is kept**, because the prelude is read and checked only once, and compiles one program at a time. Cancelling, the
   binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
 - Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses, which v0 accepts, so with `"both"` that is reported
-  as a disagreement.
-- Stored versions that no longer fit the host are always compiled again by v0.
+  as a disagreement. The program can't be compiled then.
+- Stored versions that no longer fit the host are always compiled again by the one in the language.
 
 ### Threads (`host/program.mjs`, `host/evaluate.mjs`, `host/thread.mjs`)
 
@@ -1190,7 +1191,7 @@ The compiler endpoint has v0 (`primordial build --program`, by the executable th
 
 - **The kernel, grants, approval screen and version rules run in the page**, and the program in a
   web worker (`browser/worker.mjs`), and so does the compiler in the language itself (`browser/compile-worker.mjs`).
-  The server compiles with v0, talks to language models, keeps the
+  The server compiles with v0 to compare, talks to language models, keeps the
   versions and serves the files; `browser/remote.mjs` is the page's side of that (model replies
   are relayed piece by piece, as lines of JSON). The page is told the names and interfaces of the
   bindings but not what is behind them (`publicBinding`), so keep it that way when bindings get

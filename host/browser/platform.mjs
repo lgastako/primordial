@@ -1,6 +1,6 @@
 // The host's platform in a browser (node.mjs is the one for Node): programs run
 // in web workers, and so does the compiler; the terminal and the console are parts of the page, and
-// compiling with v0, language models and the store of versions are relayed to the server.
+// comparing with v0, language models and the store of versions are relayed to the server.
 
 import { compilerEndpoint } from '../compiling.mjs';
 import { makeArtifact } from '../versions.mjs';
@@ -23,13 +23,14 @@ export function browserPlatform({ server, screen, log, quit }) {
       llm: relayed((endpoint) => ({
         stream: (messages, signal) => server.pieces(endpoint, messages, signal),
       })),
-      // Only v0 needs the server.
+      // Only v0 needs the server, and it only compares.
       compiler: (binding, io) => relayed((endpoint) => compilerEndpoint(binding, {
         v0: (source, base, signal) => server.bytes('compile', { endpoint, source, base }, signal),
         disagree: async (what, source, base) => {
-          io.log(`the two compilers disagree: ${what}. v0 counts. The server has kept the program.`);
+          io.log(`the two compilers disagree: ${what}. The one in the language counts. The server has kept the program.`);
           await server.value('disagree', { endpoint, what, source, base });
         },
+        uncompared: (why) => io.log(`not compared with v0: ${why}`),
         startCompiler,
         parts: () => server.compiler(endpoint),
       }))(binding),

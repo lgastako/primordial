@@ -12,10 +12,6 @@ module Primordial.CompilerSpec
 
 import Primordial.Prelude
 
-import System.Directory   ( getPermissions
-                          , setOwnerExecutable
-                          , setPermissions
-                          )
 import System.Environment ( getEnvironment
                           , getExecutablePath
                           , lookupEnv
@@ -32,6 +28,7 @@ import Test.Hspec         ( Spec
                           , describe
                           , it
                           , shouldBe
+                          , shouldSatisfy
                           )
 
 import qualified Data.ByteString as BS
@@ -102,16 +99,19 @@ spec_compilerCommands = describe "the commands" $ do
         BS.readFile out
       length (ordNub modules) `shouldBe` 1
 
-  it "say so if the compilers disagree, and v0 counts" $
+  it "say so if the compilers disagree, and the one in the language counts" $
     withTemporaryDir "primordial-tests-disagree" $ \dir -> do
       -- Something else than node, which finds errors in every program.
-      BS.writeFile (dir </> "node") "#!/bin/sh\necho wrong >&2\nexit 1\n"
-      getPermissions (dir </> "node") >>= setPermissions (dir </> "node") . setOwnerExecutable True
+      -- Another process writes it: a file that this one has open can't be run, and processes that are started for other tests in the
+      -- meantime would keep it open.
+      written <- readCreateProcessWithExitCode (proc "sh" ["-c", "printf '#!/bin/sh\\necho wrong >&2\\nexit 1\\n' > \"$0\" && chmod +x \"$0\"", dir </> "node"]) ""
+      written `shouldBe` (ExitSuccess, "", "")
       path <- fromMaybe "" <$> lookupEnv "PATH"
       let with which = command [("PATH", dir <> ":" <> path)] ["check", "examples/basics.prim", "--with", which]
       (code, out, err) <- with "both"
-      (code, out) `shouldBe` (ExitSuccess, "ok\n")
-      T.isInfixOf "in the language itself found errors, but v0 found no errors. v0 counts." err `shouldBe` True
+      (code, out) `shouldBe` (ExitFailure 1, "")
+      err `shouldSatisfy` T.isInfixOf "in the language itself found errors, but v0 found no errors. The one in the language counts."
+      err `shouldSatisfy` T.isSuffixOf "\nwrong\n"
       with "v0" >>= (`shouldBe` (ExitSuccess, "ok\n", ""))
       with "own" >>= (`shouldBe` (ExitFailure 1, "", "wrong\n"))
 

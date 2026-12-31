@@ -19,7 +19,14 @@ const platform = {
     compiler: createCompiler,
   },
   openStore: directoryStore,
-  recompile: (source) => createCompiler({ with: 'v0' }).compile(source),
+  async recompile(source) {
+    const compiler = createCompiler({ with: 'own' });
+    try {
+      return await compiler.compile(source);
+    } finally {
+      await compiler.close();
+    }
+  },
   startThread,
   log: (msg) => process.stderr.write(msg + '\n'),
 };
