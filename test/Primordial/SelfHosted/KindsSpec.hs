@@ -42,6 +42,8 @@ import Primordial.Compile          ( Access( Exported )
                                    , Resolved(..)
                                    , resolveProgram
                                    )
+import Primordial.SelfHosted.Programs ( genKinds
+                                      )
 import Primordial.SelfHosted.Run   ( applied
                                    , frontEnd
                                    , ourPrograms
@@ -178,7 +180,7 @@ expected src = case resolveProgram Exported "t" src of
       _                   -> []
 
 prop_selfHostedKinds :: Property
-prop_selfHostedKinds = withMaxSuccess 1 . forAll (vectorOf 300 genProgram) $ \programs -> ioProperty $ do
+prop_selfHostedKinds = withMaxSuccess 1 . forAll (vectorOf 300 genKinds) $ \programs -> ioProperty $ do
   found <- kindsOf programs
   let wanted = map expected programs
       -- What the kinds of the program's own types and classes have in them.
@@ -188,44 +190,6 @@ prop_selfHostedKinds = withMaxSuccess 1 . forAll (vectorOf 300 genProgram) $ \pr
     Right fs -> tabulate "kinds" (concatMap (map cs . seen) wanted) . conjoin $
       counterexample "wrong number of results" (length fs == length programs) :
       [ counterexample (cs (s <> "\n" <> difference f w)) (f == w && "Map.fromList" `T.isPrefixOf` w) | (s, f, w) <- L.zip3 programs fs wanted ]
-
--- | Declarations that refer to each other. Parameters are used as anything, also as different things.
-genProgram :: Gen Text
-genProgram = do
-  n  <- choose (1, 5)
-  ds <- for [1 .. n] $ \i -> do
-    ps <- sublistOf ["a", "b", "r", "f"]
-    let vars = if null ps then [] else ps
-        t    = genType n vars (3 :: Int)
-    marks <- for ps (\p -> frequency [(6, pure p), (if p == "r" then 2 else 0, pure ("{" <> p <> "}"))])
-    frequency
-      [ (3, (\ts -> T.unwords (["data T" <> show i] <> marks <> ["= C" <> show i] <> ts)) <$> (choose (0, 3) >>= \k -> vectorOf k t))
-      , (2, (\u -> T.unwords (["type T" <> show i] <> marks <> ["=", u])) <$> t) ]
-  k  <- choose (0, 3 :: Int)
-  cls <- for [1 .. k] $ \i -> do
-    supers <- sublistOf [ "K" <> show j | j <- [1 .. k], j /= i ]
-    t      <- genType n ["a", "b", "f", "r"] 3
-    ctx    <- elements ["", "Eq b => ", "Functor f => ", "K1 b => ", "K" <> show k <> " f => "]
-    pure (T.unlines
-      [ "class " <> (if null supers then "" else "(" <> T.intercalate ", " [ s <> " a" | s <- supers ] <> ") => ") <> "K" <> show i <> " a where"
-      , "  m" <> show i <> " : " <> ctx <> "a' -> " <> t <> " -> a" ])
-  sigs <- for [1 .. 2 :: Int] $ \i -> (\ctx t -> "s" <> show i <> " : " <> ctx <> t <> "\ns" <> show i <> " = s" <> show i)
-    <$> elements ["", "Monad f => ", "(Eq a, Functor b) => "] <*> genType n ["a", "b", "f", "r"] 4
-  pure (T.unlines (ds <> cls <> sigs))
-
-genType :: Int -> [Text] -> Int -> Gen Text
-genType types vars n
-  | n <= 0    = frequency ((3, elements ["Int", "Bool", "Console"]) : [ (6, elements vars) | not (null vars) ])
-  | otherwise = frequency $
-      [ (2, genType types vars 0), (1, (\a b -> "(" <> a <> " -> " <> b <> ")") <$> sub <*> sub), (1, (\a -> "[" <> a <> "]") <$> sub)
-      , (1, (\a b -> "(" <> a <> ", " <> b <> ")") <$> sub <*> sub)
-      , (3, (\r a -> "(Eff " <> r <> " " <> a <> ")") <$> row <*> sub)
-      , (2, (\c a -> "(" <> c <> " " <> a <> ")") <$> elements ["Maybe", "Result Int", "Handle", "Map Int"] <*> sub)
-      , (5, (\i as -> "(" <> T.unwords (("T" <> show i) : as) <> ")") <$> choose (1, types) <*> (choose (0, 3) >>= \k -> vectorOf k (frequency [(3, sub), (1, row)]))) ]
-      <> [ (4, (\v as -> "(" <> T.unwords (v : as) <> ")") <$> elements vars <*> (choose (1, 2) >>= \k -> vectorOf k sub)) | not (null vars) ]
-  where
-    sub = genType types vars (n - 1)
-    row = frequency ([(1, pure "{Llm, Console}")] <> [ (3, elements vars) | not (null vars) ] <> [ (2, (\v -> "{Llm | " <> v <> "}") <$> elements vars) | not (null vars) ])
 
 spec_selfHostedKinds :: Spec
 spec_selfHostedKinds = describe "kinds in the language itself" $

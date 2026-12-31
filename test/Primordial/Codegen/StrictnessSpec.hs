@@ -61,6 +61,8 @@ cases =
     , "[1, 2]", "(CAlt (CMatch 1 (CPBind 3) (CMatch 2 (CPCon 0 True []) (CLocal 3))) (CAlt (CMatch 1 (CPBind 4) (CMatch 2 (CPCon 1 True [CPBind 5, CPBind 6]) (CApp (CGlobal \"f\") [add (CLocal 4) (CApp (CGlobal \"g\") [CLocal 5]), CLocal 6]))) (CError \"no match\")))", "[True, True]" )
   , ( "demands what each equation uses under a name of its own"
     , "[1, 2]", "(CAlt (CMatch 1 (CPBind 3) (CMatch 2 (CPInt 0) (CLocal 3))) (CInt 0))", "[False, True]" )
+  , ( "takes an error in one branch to demand everything, but the other branch only what it uses"
+    , "[1, 2, 3]", "(CIf (isZero 1) (CError \"no match\") (CLocal 2))", "[True, True, False]" )
   ]
 
 spec_strictness :: Spec

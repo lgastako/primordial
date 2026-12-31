@@ -15,16 +15,11 @@ import Test.Hspec      ( Spec
                        , it
                        , shouldBe
                        )
-import Test.QuickCheck ( Gen
-                       , Property
-                       , choose
+import Test.QuickCheck ( Property
                        , conjoin
                        , counterexample
-                       , elements
                        , forAll
-                       , frequency
                        , ioProperty
-                       , oneof
                        , property
                        , tabulate
                        , vectorOf
@@ -35,6 +30,8 @@ import qualified Data.List       as L
 import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
+import Primordial.SelfHosted.Programs ( genOperators
+                                      )
 import Primordial.SelfHosted.Run   ( allSources
                                    , applied
                                    )
@@ -86,7 +83,7 @@ preludeFixities = do
     Right ms -> Map.fromList [ (n, f) | m <- toList ms, DFixity _ f ns <- moduleDecls m, n <- ns ] <> defaultFixities
 
 prop_selfHostedFixity :: Property
-prop_selfHostedFixity = withMaxSuccess 3 . forAll (vectorOf 300 genSource) $ \sources -> ioProperty $ do
+prop_selfHostedFixity = withMaxSuccess 3 . forAll (vectorOf 300 genOperators) $ \sources -> ioProperty $ do
   env   <- Map.insert (Qualified "S" "<+>") (OpFixity AssocRight 6) <$> preludeFixities
   found <- arranged env sources
   pure $ case found of
@@ -96,57 +93,6 @@ prop_selfHostedFixity = withMaxSuccess 3 . forAll (vectorOf 300 genSource) $ \so
       in tabulate "outcomes" [ T.unpack (T.takeWhile (/= ' ') w) | w <- wanted ] . conjoin $
         counterexample "wrong number of results" (length fs == length sources) :
         [ counterexample (cs (s <> "\n" <> difference f w)) (f == w) | (s, f, w) <- L.zip3 sources fs wanted ]
-
--- | A small module with operator sequences. Many break a rule of the fixities, but all can be parsed.
-genSource :: Gen Text
-genSource = do
-  top  <- fixityLines
-  body <- frequency
-    [ (4, ("x = " <>) <$> expr 3)
-    , (1, (\p e -> "f (" <> p <> ") = " <> e) <$> pat 2 <*> expr 2)
-    , (1, (\o e -> "a " <> o <> " b = a\ny = " <> e) <$> varOp <*> expr 2)
-    , (1, (\e f w -> "x\n  | " <> e <> " = " <> f <> "\n  where\n    z = 1\n" <> T.unlines (map ("    " <>) w)) <$> expr 1 <*> expr 2 <*> fixityLines)
-    , (1, (\e w f -> "x = do\n  y <- " <> e <> "\n  let\n    z = 1\n" <> T.unlines (map ("    " <>) w) <> "  " <> f) <$> expr 1 <*> fixityLines <*> expr 2)
-    ]
-  pure (T.unlines (top <> [body]))
-  where
-    fixityLines = choose (0, 2 :: Int) >>= \n -> vectorOf n $ do
-      word <- elements ["infixl", "infixr", "infix"]
-      p    <- choose (0, 9 :: Int)
-      o    <- oneof [varOp, conOp]
-      pure (word <> " " <> show p <> " " <> o)
-
-    varOp = elements ["+", "-", "*", "<>", "==", "&&", "||", "$", ".", "<+>", "++", "`div`", "`f`", ">>="]
-    conOp = elements ["::", ":+", ":|", "`Con`"]
-    anyOp = frequency [(8, varOp), (3, conOp), (1, pure "S.<+>"), (1, pure "`S.f`")]
-
-    -- Short ones are often right, long ones rarely.
-    sequenceOf operator item = do
-      n    <- frequency [(3, choose (0, 2)), (2, choose (3, 6 :: Int))]
-      x    <- item
-      rest <- vectorOf n ((\o y -> " " <> o <> " " <> y) <$> operator <*> item)
-      pure (T.concat (x : rest))
-
-    expr :: Int -> Gen Text
-    expr n = sequenceOf anyOp $ frequency [(6, operand n), (1, ("-" <>) <$> operand n)]
-
-    operand n
-      | n <= 0    = elements ["a", "b", "1", "f x", "Con"]
-      | otherwise = frequency
-          [ (8, operand 0)
-          , (1, (\e -> "(" <> e <> ")") <$> expr (n - 1))
-          , (1, (\e f -> "[" <> e <> ", " <> f <> "]") <$> expr (n - 1) <*> expr (n - 1))
-          , (1, (\e -> "g m.a { b = " <> e <> " }") <$> expr (n - 1))
-          , (1, (\p e -> "(\\(" <> p <> ") -> " <> e <> ")") <$> pat (n - 1) <*> expr (n - 1))
-          , (1, (\e f g -> "(if " <> e <> " then " <> f <> " else " <> g <> ")") <$> expr (n - 1) <*> expr (n - 1) <*> expr (n - 1))
-          , (1, (\o e -> "(let infixr 6 " <> o <> " in " <> e <> ")") <$> varOp <*> expr (n - 1))
-          , (1, (\p e -> "(case a of " <> p <> " -> " <> e <> ")") <$> pat (n - 1) <*> expr (n - 1))
-          ]
-
-    pat :: Int -> Gen Text
-    pat n = sequenceOf conOp $ if n <= 0 then elements ["a", "_", "1", "Con b"] else frequency
-      [ (4, pat 0 >>= \p -> pure ("(" <> p <> ")")), (4, elements ["a", "_", "2"]), (1, (\p -> "w@(" <> p <> ")") <$> pat (n - 1))
-      , (1, (\p -> "[" <> p <> "]") <$> pat (n - 1)), (1, (\p -> "R { q = " <> p <> " }") <$> pat (n - 1)) ]
 
 spec_selfHostedFixity :: Spec
 spec_selfHostedFixity = describe "fixities in the language itself" $ do

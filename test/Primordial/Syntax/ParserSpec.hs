@@ -129,8 +129,9 @@ spec_parser = do
       exprAs "\"tab\\there \\u{7} \\u{e9}\"" `shouldBe` Right "\"tab\\there \\u{7} \233\""
     it "parses character literals, including quotes" $
       exprAs "['x', '\\'', '\"']" `shouldBe` Right "['x', '\\'', '\"']"
-    it "rejects surrogate code points" $
-      exprAs "'\\u{D800}'" `shouldSatisfy` isLeft
+    it "rejects surrogate code points" $ do
+      for_ ["D800", "DBFF", "DC00", "DFFF"] $ \c -> exprAs ("'\\u{" <> c <> "}'") `shouldSatisfy` isLeft
+      exprAs "\"\\u{D7FF}\\u{E000}\"" `shouldBe` Right "\"\xD7FF\xE000\""
 
   describe "lexical details" $ do
     it "skips line comments and nested block comments" $

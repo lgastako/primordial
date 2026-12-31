@@ -138,6 +138,7 @@ test-suite primordial-test
       Primordial.SelfHosted.LexerSpec
       Primordial.SelfHosted.ParserSpec
       Primordial.SelfHosted.PrettySpec
+      Primordial.SelfHosted.Programs
       Primordial.SelfHosted.ResolveSpec
       Primordial.SelfHosted.Run
       Primordial.SelfHosted.SeedSpec

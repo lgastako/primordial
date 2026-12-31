@@ -65,6 +65,10 @@ spec_new_constructors = describe "new constructors" $ do
     for_ [ "_", "other" ] $ \p -> do
       let f = [ "f : Status -> Int -> Int", "f Active 1 = 1", "f " <> p <> " _ = 2" ]
       reports "t:4:1: error:\n  'Trial' is new" (before <> f) (after <> f)
+  it "are noticed in the methods of an instance, also in another module" $ do
+    let program ds = [ "import A", "main = A.isFine A.Active", "module A (Status(..), Fine(..)) where", "class Fine a where", "  isFine : a -> Bool" ] <> ds
+          <> [ "instance Fine Status where", "  isFine Active = True", "  isFine _ = False" ]
+    reports "t:9:3: error:\n  'Trial' is new" (program before) (program after)
   it "are noticed inside of other patterns" $ do
     let both = [ "f a b = case (a, b) of", "  (Active, Active) -> 1", "  (Gone, _) -> 2", "  _ -> 3" ]
         inner = [ "f m = case m of", "  Nothing -> 0", "  Just Active -> 1", "  Just _ -> 2" ]

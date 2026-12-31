@@ -17,19 +17,12 @@ import Test.Hspec       ( Spec
                         , shouldBe
                         , shouldSatisfy
                         )
-import Test.QuickCheck  ( Gen
-                        , Property
-                        , choose
+import Test.QuickCheck  ( Property
                         , conjoin
                         , counterexample
-                        , elements
                         , forAll
-                        , frequency
                         , ioProperty
                         , property
-                        , shuffle
-                        , sublistOf
-                        , suchThat
                         , tabulate
                         , vectorOf
                         , withMaxSuccess
@@ -43,6 +36,8 @@ import Primordial.Compile          ( Access( Exported )
                                    , Resolved(..)
                                    , resolveProgram
                                    )
+import Primordial.SelfHosted.Programs ( genNames
+                                      )
 import Primordial.SelfHosted.Run   ( applied
                                    , frontEnd
                                    , ourPrograms
@@ -102,7 +97,7 @@ expected src
       Repeated s message first' -> (s, (message, Just first'))
 
 prop_selfHostedResolve :: Property
-prop_selfHostedResolve = withMaxSuccess 1 . forAll (vectorOf 300 genProgram) $ \programs -> ioProperty $ do
+prop_selfHostedResolve = withMaxSuccess 1 . forAll (vectorOf 300 genNames) $ \programs -> ioProperty $ do
   found <- resolved programs
   pure $ case found of
     Left e   -> counterexample (cs e) (property False)
@@ -119,232 +114,6 @@ prop_selfHostedResolve = withMaxSuccess 1 . forAll (vectorOf 300 genProgram) $ \
       Left _  -> []
 
 -- * Programs
-
--- | How programs are made.
-data Style = Style
-  { careful :: Bool    -- ^ whether there should be no mistakes
-  , usable  :: [Text]  -- ^ what the imported modules are called here
-  , locals  :: [Text]  -- ^ variables in scope
-  , tyVars  :: [Text]  -- ^ type variables in scope
-  }
-
--- | Several small modules that import each other. They use the same few names for everything, so that in the
--- careless ones much is ambiguous, private, missing, repeated or in the wrong place. Others are right, or
--- right but for a few declarations.
-genProgram :: Gen Text
-genProgram = do
-  (isCareful, spoiled) <- elements [(True, False), (True, True), (False, True)]
-  others  <- frequency $ (1, pure []) : (6, sublistOf ["A", "B", "C"]) :
-    careless isCareful [(1, pure ["A", "B", "A"]), (1, elements [["Map"], ["B", "Prelude"], ["Main"]])]
-  header  <- frequency $ (5, pure []) : (1, (: []) <$> genHeader isCareful "Main") : careless isCareful [(1, (: []) <$> genHeader isCareful "A")]
-  body    <- genBody isCareful others
-  extra   <- if spoiled then genMistakes else pure []
-  rest    <- for (zip [1 ..] others) $ \(i, n) -> do
-    h <- genHeader isCareful n
-    -- Mostly only those after it, or nearly everything would be a circle.
-    b <- frequency ((6, pure (drop i others)) : careless isCareful [(1, pure others)]) >>= genBody isCareful
-    pure (h : b)
-  pure (T.unlines (header <> body <> extra <> concat rest))
-
--- | Choices that can be mistakes.
-careless :: Bool -> [a] -> [a]
-careless isCareful choices = if isCareful then [] else choices
-
-genHeader :: Bool -> Text -> Gen Text
-genHeader isCareful n = do
-  -- A type can be listed twice, with its constructors and without.
-  es <- frequency $ (3, elements [["f", "g", "h", "T(..)", "R(..)", "K(..)", "(<+>)"], ["T", "f", "g", "h", "R", "T(..)", "K(..)", "R(..)", "(<+>)"]]) :
-    careless isCareful [(3, choose (0, 6) >>= \k -> vectorOf k genEntity)]
-  pure ("module " <> n <> " (" <> T.intercalate ", " es <> ") where")
-
-genEntity :: Gen Text
-genEntity = frequency
-  [ (8, elements ["f", "g", "h", "(<+>)", "T", "T(..)", "R(..)", "K(..)", "K", "S"])
-  , (2, elements ["D", "D(..)", "m", "map", "Maybe(..)", "Maybe", "Eq", "(<>)", "S(..)", "(:+)", "Bool(..)", "ord", "primEq"]) ]
-
-genBody :: Bool -> [Text] -> Gen [Text]
-genBody isCareful others = do
-  k  <- choose (0, 3)
-  -- With what each module is called here.
-  (is, names) <- if isCareful
-    then unzip <$> for others (\n -> elements
-      [ ("import " <> n, n), ("import " <> n, n), ("import " <> n <> " ()", n), ("import " <> n <> " as " <> n <> "2", n <> "2") ])
-    else (\is' -> (is', others)) <$> vectorOf k genImport
-  n  <- choose (1, 6)
-  -- What headers list has to be there.
-  let basic = ["f = 1", "g = 2", "h = 3", "a <+> b = f", "data T a = D | E a", "data R = R { x : Int, y : Int }", "class K a where", "  m : a -> Int"]
-      style = Style isCareful (if isCareful then names else []) [] []
-  ds <- for [1 .. n] (genDecl style)
-  basic' <- if isCareful then pure basic else elements [basic, []]
-  pure (is <> basic' <> concat ds)
-  where
-    genImport = do
-      m     <- frequency ([ (4, pure n) | n <- others ] <> [(2, pure "Prelude"), (1, elements ["Map", "Set", "Handlers", "A", "Missing"])])
-      alias <- frequency [(4, pure ""), (1, (" as " <>) <$> elements ["S", "A", "Prelude"])]
-      es    <- choose (0, 4) >>= \k -> vectorOf k genEntity
-      items <- frequency
-        [ (3, pure ""), (if m == "Prelude" then 1 else 4, pure (" (" <> T.intercalate ", " es <> ")"))
-        , (if m == "Prelude" then 6 else 1, pure (" hiding (" <> T.intercalate ", " es <> ")")) ]
-      pure ("import " <> m <> alias <> items)
-
--- | Declarations that are wrong, whatever else there is.
-genMistakes :: Gen [Text]
-genMistakes = (\k -> concat . take k) <$> choose (1, 3) <*> shuffle
-  [ ["w1 = 1", "w2 = 2", "w1 = 3", "w1 = 4"], ["w3 : Int"], ["w4 : Int", "w4, w4 : Missing", "w4 = 1"], ["w5 a = 1", "w5 = 2", "w5 a b = 3"]
-  , ["w6 a a = a"], ["w7 (E a b) = a"], ["w8 (R a) = nope"], ["w9 (Just) = 1"], ["w10 (D a, E a) = b"], ["w11 (True { x = b }) = 1"], ["w12 (a :: b :: a) = 1"]
-  , ["w13 = \\a (b, a) -> c"], ["w14 = let a = 1", "          b : Int", "          a = c", "      in b"], ["w15 = case 1 of", "  a | b -> c", "    where", "      b = d", "  _ -> a"]
-  , ["w16 = 9223372036854775808"], ["w17 = -9223372036854775808"], ["w18 9223372036854775808 = 1 - 9223372036854775808"]
-  , ["w19 = do", "  a <- a", "  (b, b) <- a", "  let c = d", "      d = c", "  let c = 1", "      c = 2", "  e"]
-  , ["w20 = nope <-> (1 `nope` 2) :- 3"], ["w21 = (1 : Missing a)"], ["w22 : Missing a => a", "w22 = 1"], ["w23 = Missing { x = nope }"], ["w24 (Missing { x = 1 }) = 1"]
-  , ["w25 a", "  | b = c", "  | a = b", "  where", "    b = c", "    b = a"], ["w26 = nope { x = nope }.x"], ["w27 = [nope, (nope, if nope then nope else -nope)]"]
-  , ["data T = W1"], ["data W2 = W2 | W3 | W2"], ["data W4 a b a b = W4 a"], ["data W5 = W5 a (List b)"], ["data W6 = W6 { x : Int, y : a, x : Int }"]
-  , ["data W7 = W7 { x : Int } | W8 | W9 { x : Int }"], ["data W10 = W10 deriving (Eq, Nope, Nope)"], ["data W11 {r} = W11 (Eff {T, Nope | r} (Eff {T | s} ()))"]
-  , ["type W12 = Int", "type W12 = Bool"], ["data W13 = D", "class W13 a where", "  w : a"], ["type W14 a a = (a, b)"], ["type W15 = [W16]", "type W17 = W15 -> Int", "type W16 = Eff {W17} ()"]
-  , ["type W18 = W18"]
-  , ["class W20 a"], ["class (Eq a, Eq b, Nope a, Eq [a]) => W21 a"], ["class W22 a where", "  w1, w22 : Int", "  w23 = 1"], ["class W24 a where", "  m : a", "  m : a -> a", "  m = nope", "  f : a", "  m a = 1"]
-  , ["class W25 a where", "  infixl 3 <+>", "  w25 : Eq b => (a, b)", "  w25 a = 1", "  w25 = 1"]
-  , ["class W26 a where", "  w26 : Eff {T | a} ()"]  -- this one is right: it mentions a
-  , ["instance K (T a) where", "  m : Int", "  m a a = 1", "  g = 1", "  m a = 1"], ["instance (Eq a, Nope b) => K (T b) where", "  m = nope"], ["instance Nope T where", "  infixl 3 <+>"], ["instance K Nope where", "  m a = 1", "  m = a"]
-  ]
-
--- | A name of one of the modules that can be used, if there is one.
-named :: Style -> [Text] -> [(Int, Gen Text)]
-named style names = [ (2, (\m n -> m <> "." <> n) <$> elements (usable style) <*> elements names) | not (null (usable style)) ]
-
--- | One of the declarations of a module. The careful ones have the number in their names.
-genDecl :: Style -> Int -> Gen [Text]
-genDecl style i = frequency $
-  [ (6, do
-      f         <- defined
-      ps        <- few' style
-      (ws, own) <- genWhere
-      e         <- expr (binding own (binding (concatMap snd ps) style)) 3
-      ws'       <- ws (binding own (binding (concatMap snd ps) style))
-      pure ([f <> " " <> T.unwords (map fst ps) <> " = " <> e] <> ws'))
-  , (1, (\f c e d -> [f, "  | " <> c <> " = " <> e, "  | otherwise = " <> d]) <$> defined <*> expr style 1 <*> expr style 2 <*> expr style 1)
-  , (3, (\f t e -> [f <> " : " <> t] <> [ f <> " = " <> e | careful style ]) <$> defined <*> signature <*> expr style 1)
-  , (2, (\t u cls -> ["data " <> own' "T" <> " a = " <> own' "D" <> " " <> t <> " | " <> own' "E" <> " " <> u <> " | a :+" <> plus <> " Int" <> cls])
-          <$> ty ["a"] 0 <*> ty ["a"] 0 <*> deriv)
-  , (2, (\t cls -> ["data " <> own' "R" <> " = " <> own' "R" <> " { x : " <> t <> ", y : Int }" <> cls]) <$> ty [] 1 <*> deriv)
-  , (1, pure ["data " <> own' "Q" <> " = " <> own' "Q" <> " { x : Int }"])
-  , (1, (\t -> ["type " <> own' "S" <> " = " <> t]) <$> ty [] 2)
-  , (1, (\c t e -> ["class " <> c <> " a => " <> own' "K" <> " a where", "  " <> own' "m" <> " : a -> " <> t, "  " <> own' "m" <> " _ = " <> e])
-          <$> className style <*> ty ["a"] 1 <*> expr style 1)
-  , (2, (\c t f e -> ["instance " <> c <> " " <> t <> " where", "  " <> f <> " = " <> e])
-          <$> (if careful style then pure "K" else className style)
-          <*> elements (["(T a)", "R", "Int", "[a]", "(Maybe a)", "(a, b)"] <> careless (careful style) ["A.R", "(S.T a)"]) <*> variable style <*> expr style 1)
-  ] <> careless (careful style) [ (1, (\e -> ["infixr 5 <+>", "a <+> b = " <> e]) <$> expr style 2) ]
-  where
-    own' :: Text -> Text
-    own' n    = if careful style then n <> show i else n
-    plus :: Text
-    plus      = if careful style then T.replicate i "+" else ""
-    defined   = if careful style then pure ("f" <> show i) else variable style
-    ty vs     = type' style { tyVars = vs }
-    deriv     = elements (["", " deriving (Eq)", " deriving (Eq, K)"] <> careless (careful style) [" deriving (A.K)"])
-    signature = (<>) <$> frequency [(3, pure ""), (1, (<> " a => ") <$> className style)] <*> ty ["a", "b"] 2
-    -- Given what is in scope in it, and what it defines.
-    genWhere  = frequency
-      [ (4, pure (const (pure []), []))
-      , (1, (\f -> (\inner -> (\e t -> ["  where", "    " <> f <> " = " <> e, "    g : " <> t, "    g = 1"]) <$> expr inner 1 <*> ty ["a"] 1, [f, "g"])) <$> elements ["f", "h", "a"]) ]
-
-binding :: [Text] -> Style -> Style
-binding vs style = style { locals = vs <> locals style }
-
-className :: Style -> Gen Text
-className style = frequency $
-  [(5, elements ["Eq", "K", "K", "Prelude.Eq", "Ord"])] <> named style ["K"] <> careless (careful style) [(1, elements ["A.K", "T"])]
-
--- | Patterns that bind different variables, if that matters.
-few' :: Style -> Gen [(Text, [Text])]
-few' style = (choose (0, 2) >>= \n -> vectorOf n (pat style)) `suchThat` \ps ->
-  not (careful style) || (let vs = concatMap snd ps in ordNub vs == vs)
-
-variable :: Style -> Gen Text
-variable style = elements (["f", "g", "h", "m", "x"] <> careless (careful style) ["map"])
-
-used :: Style -> Gen Text
-used style = frequency $
-  [(12, elements (["f", "g", "h", "map", "not", "ord", "m"] <> locals style <> locals style <> careless (careful style) ["a", "b", "x"])), (1, elements ["Prelude.map", "Prelude.ord"])]
-  <> named style ["f", "g", "m"] <> careless (careful style)
-    [(2, elements ["A.f", "B.g", "S.h", "Prelude.f", "Map.insert", "Z.f", "T.f", "primEq", "Prelude.primEq"])]
-
-con :: Style -> Gen Text
-con style = frequency $
-  [(8, elements ["D", "E", "R", "Just", "True", "Nothing"]), (1, elements ["Prelude.Just", "Prelude.True"])]
-  <> named style ["D", "R"] <> careless (careful style) [(1, elements ["Q", "Missing"]), (2, elements ["A.D", "B.R", "S.D"])]
-
-type' :: Style -> Int -> Gen Text
-type' style n
-  | n <= 0    = frequency $ [(6, elements (["Int", "T", "R", "K", "String", "Bool"] <> tyVars style <> careless (careful style) ["a", "S"])), (1, pure "Prelude.Int")]
-      <> named style ["T", "R"] <> careless (careful style) [(1, elements ["A.T", "B.R", "Z.T", "Missing"])]
-  | otherwise = frequency
-      [ (3, type' style 0)
-      , (1, (\a b -> "(" <> a <> " -> " <> b <> ")") <$> sub <*> sub)
-      , (1, (\a b -> "(" <> a <> " " <> b <> ")") <$> elements (["T", "Maybe"] <> tyVars style <> careless (careful style) ["A.T", "f"]) <*> sub)
-      , (1, (\a -> "[" <> a <> "]") <$> sub)
-      , (1, (\a b -> "(" <> a <> ", " <> b <> ")") <$> sub <*> sub)
-      , (1, elements (["(Eff {Llm, Console} ())"] <> [ "(Eff {T | " <> v <> "} Int)" | v <- tyVars style ]
-          <> careless (careful style) ["(Eff {A.T | r} Int)", "(Eff {T} a)", "(Eff {Llm, Console | r} ())"])) ]
-  where
-    sub = type' style (n - 1)
-
--- | A pattern, and the variables in it.
-pat :: Style -> Gen (Text, [Text])
-pat style = frequency $
-  [ (5, elements [("a", ["a"]), ("b", ["b"]), ("x", ["x"]), ("f", ["f"]), ("_", []), ("1", [])])
-  , (2, (\c (p, vs) -> ("(" <> c <> " " <> p <> ")", vs)) <$> unary <*> elements [("a", ["a"]), ("h", ["h"]), ("_", [])])
-  , (1, (\p q -> ("(" <> p <> ", " <> q <> ")", [p])) <$> elements ["a", "m"] <*> constant)
-  , (1, (\p -> ("g@[" <> p <> "]", ["g"])) <$> constant)
-  , (1, pure ("(a :: b)", ["a", "b"]))
-  , (2, elements [("(R { x = a })", ["a"]), ("(R { x, y })", ["x", "y"]), ("(R { y = 1, x = h })", ["h"])]) ] <> careless (careful style)
-  [ (1, elements [("(a :+ b)", ["a", "b"]), ("(a A.:+ b)", ["a", "b"])])
-  , (1, (\c fs -> ("(" <> c <> " { " <> fs <> " })", [])) <$> elements ["R", "Q", "A.R", "D"] <*> elements ["x = a", "z = 1", "x = 1, x = 2"]) ]
-  where
-    unary    = if careful style then elements ["E", "Just", "Prelude.Just"] else con style
-    constant = if careful style then elements ["D", "Nothing", "True", "Prelude.True"] else con style
-
-expr :: Style -> Int -> Gen Text
-expr style n
-  | n <= 0    = frequency [(5, used style), (2, con style), (1, elements ["1", "\"s\"", "'c'"])]
-  | otherwise = frequency $
-      [ (4, expr style 0)
-      , (3, (\f x -> "(" <> f <> " " <> x <> ")") <$> sub <*> sub)
-      , (3, (\l o r -> "(" <> l <> " " <> o <> " " <> r <> ")") <$> sub <*> operator <*> sub)
-      , (1, (\e -> "(-" <> e <> ")") <$> sub)
-      , (1, (\a b -> "(" <> a <> ", " <> b <> ")") <$> sub <*> sub)
-      , (1, (\a b -> "[" <> a <> ", " <> b <> "]") <$> sub <*> sub)
-      , (2, pat style >>= \(p, vs) -> (\e -> "(\\" <> p <> " -> " <> e <> ")") <$> within vs)
-      , (2, do
-          f       <- variable style
-          (p, vs) <- pat style
-          e       <- expr (binding (f : vs) style) (n - 1)
-          b       <- expr (binding [f] style) (n - 1)
-          pure ("(let " <> f <> " " <> p <> " = " <> e <> " in " <> f <> " " <> b <> ")"))
-      , (1, (\c t e -> "(if " <> c <> " then " <> t <> " else " <> e <> ")") <$> sub <*> sub <*> sub)
-      , (2, pat style >>= \(p, vs) -> (\e b -> "(case " <> e <> " of " <> p <> " -> " <> b <> ")") <$> sub <*> within vs)
-      , (1, doBlock)
-      , (1, (\e t -> "(" <> e <> " : " <> t <> ")") <$> sub <*> type' style { tyVars = ["a", "b"] } 1)
-      , (2, (\e f -> "(" <> e <> ")" <> f) <$> sub <*> elements [".x", ".y", ".z", ".x.y"])
-      , (2, (\e fs -> "(R { " <> T.replace "E" e fs <> " })") <$> sub <*> elements ["x = E, y = 1", "y = E, x = 2"])
-      , (2, (\v e fs -> "(" <> v <> " { " <> T.replace "E" e fs <> " })") <$> elements (["f"] <> locals style) <*> sub <*> elements ["x = E", "y = E, x = 2"])
-      ] <> [ (1, elements ["(R { x, y = x })", "(x { x })"]) | "x" `elem` locals style || not (careful style) ]
-      <> careless (careful style)
-      [ (2, (\c e fs -> "(" <> c <> " { " <> T.replace "E" e fs <> " })") <$> elements ["R", "Q", "A.R", "D", "Missing", "a"] <*> sub
-              <*> elements ["x = E", "z = E", "x = E, x = 1", "x = E, y = 1"]) ]
-  where
-    sub       = expr style (n - 1)
-    within vs = expr (binding vs style) (n - 1)
-    operator  = frequency $ [(9, elements (["+", "<>", "<+>", "::", ".", "$", "`f`", "`D`", "=="] <> careless (careful style) [":+"]))] <> named style ["<+>"] <>
-      careless (careful style) [(1, elements ["A.<+>", "`Z.f`"])]
-    -- Far to the right, because it can be in a let that is.
-    line      = "\n" <> T.replicate 300 " "
-    doBlock   = do
-      e       <- expr style 0
-      (p, vs) <- pat style
-      q       <- variable style
-      let inner = binding (q : vs) style
-      (\d f -> "(do" <> line <> p <> " <- " <> e <> line <> "let " <> q <> " = " <> d <> line <> f <> ")") <$> expr inner 0 <*> expr inner 0
 
 -- * Examples
 

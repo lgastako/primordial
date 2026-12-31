@@ -11,6 +11,7 @@ module Primordial.SelfHosted.Typed
   , cornerPrograms
   , genRunnable
   , genTyped
+  , misplaced
   , newConstructors
   , runnableCorners
   , spoiled
@@ -706,3 +707,31 @@ spoiled start src = do
   where
     isWord c = C.isAlphaNum c || c == '_' || c == '\''
     keywords = [ "let", "in", "case", "of", "if", "then", "else", "where", "data", "type", "class", "instance", "module", "import", "do", "deriving", "hiding", "as", "infixl", "infixr", "infix" ]
+
+-- | A source with a token that is missing, doubled, or swapped with another, or with a line that is indented differently.
+misplaced :: Text -> Gen Text
+misplaced src = do
+  let tokens = T.groupBy (\a b -> kind a == kind b && kind a /= 3) src
+      count  = length tokens
+      solid  = [ i | (i, t) <- zip [0 :: Int ..] tokens, not (T.all C.isSpace t) ]
+      ls     = T.lines src
+  i <- elements (if null solid then [0] else solid)
+  j <- elements (if null solid then [0] else solid)
+  l <- choose (0, length ls - 1)
+  let changed f = T.concat [ f k t | (k, t) <- zip [0 ..] tokens ]
+      line f    = T.unlines [ if k == l then f x else x | (k, x) <- zip [0 ..] ls ]
+      at k      = fromMaybe "" (tokens `atMay` k)
+  if count == 0 then pure src else elements
+    [ changed (\k t -> if k == i then "" else t)
+    , changed (\k t -> if k == i then t <> " " <> t else t)
+    , changed (\k t -> if k == i then at j else if k == j then at i else t)
+    , line (" " <>), line (T.drop 1) ]
+  where
+    -- Brackets and the like are tokens of their own.
+    kind :: Char -> Int
+    kind c
+      | C.isAlphaNum c || c == '_' || c == '\'' = 0
+      | c == '\n'                              = 1
+      | C.isSpace c                            = 2
+      | c `elem` ("()[]{},\"`" :: [Char])       = 3
+      | otherwise                              = 4

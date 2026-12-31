@@ -134,6 +134,10 @@ spec_scope = do
         ["cyclic type synonym declarations: 'A', 'B'"]
     it "reports a self-referential type synonym" $
       messagesOf "type A = (Int, A)\n" `shouldBe` ["cyclic type synonym declarations: 'A'"]
+    it "takes the first of two synonyms with the same name when looking for cycles" $
+      messagesOf "type A = Int\ntype A = B\ntype B = A\n" `shouldBe` ["multiple declarations of type 'A' (first at 1:1)"]
+    it "reports what can't be in an instance" $
+      messagesOf "class C a where\n  c : a\ninstance C Int where\n  infixl 3 <+>\n  c : Int\n  c = 1\n" `shouldBe` replicate 2 "an instance can't contain this"
     it "allows recursive data types, and synonyms that use them" $
       messagesOf "data L = Nil | Cons Int L\ntype P = (L, L)\n" `shouldBe` []
     it "allows synonyms that refer to later synonyms" $

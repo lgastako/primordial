@@ -16,13 +16,8 @@ import Test.Hspec      ( Spec
                        , it
                        , shouldBe
                        )
-import Test.QuickCheck ( Gen
-                       , Property
-                       , choose
-                       , elements
+import Test.QuickCheck ( Property
                        , forAll
-                       , frequency
-                       , sublistOf
                        , vectorOf
                        , withMaxSuccess
                        )
@@ -36,14 +31,14 @@ import Primordial.SelfHosted.Compared ( agree
                                       , codeGenerator
                                       , judged
                                       )
+import Primordial.SelfHosted.Programs ( Files'
+                                      , genFiles
+                                      )
 import Primordial.SelfHosted.Run      ( applied )
 import Primordial.Syntax.AST          ( Pos(..)
                                       , Span(..)
                                       )
 import Primordial.Syntax.Files        ( renderError )
-
--- | The text of a program's own file, and other files by the names of modules. Files are looked for in d.
-type Files' = (Text, [(Text, Text)])
 
 written :: Files' -> Text
 written (own, others) = T.intercalate "\1" (own : concat [ [n, text] | (n, text) <- others ])
@@ -108,22 +103,3 @@ spec_selfHostedJoin = describe "joining files in the language itself" $ do
 prop_selfHostedJoin :: Property
 prop_selfHostedJoin = withMaxSuccess 1 . forAll (map (map written) (vectorOf 100 genFiles)) $ \programs ->
   agreeing (joined programs) programs (map expected programs)
-
--- | Files that import each other. Some are missing, and a few aren't what they should be.
-genFiles :: Gen Files'
-genFiles = do
-  own    <- body "x"
-  header <- elements ["", "", "module P (x) where\n"]
-  there  <- sublistOf modules
-  others <- for there $ \n -> do
-    called <- frequency [(20, pure n), (1, elements modules)]
-    (n,) . (("module " <> called <> " (y) where\n") <>) <$> body "y"
-  more   <- frequency [(4, pure ""), (1, ("module D (y) where\n" <>) <$> body "y")]
-  pure (header <> own <> (if T.null more then "" else "\n" <> more), others)
-  where
-    modules = ["A", "B", "C", "D", "E"]
-    body v = do
-      k       <- choose (0, 3 :: Int)
-      imports <- vectorOf k (frequency [(12, elements modules), (1, elements ["Map", "List"])])
-      end     <- elements ["", "\n", "\n\n", "\n-- end"]
-      pure (T.concat [ "import " <> n <> "\n" | n <- imports ] <> v <> " = 1" <> end)

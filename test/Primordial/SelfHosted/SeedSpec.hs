@@ -7,7 +7,13 @@
 -- words of errors can differ, or no change to those would be possible without a new seed. When the language is changed on purpose and this
 -- notices, replace the seed, and say so in the commit.
 module Primordial.SelfHosted.SeedSpec
-  ( prop_seedMistakes
+  ( prop_seedFiles
+  , prop_seedGrouping
+  , prop_seedKinds
+  , prop_seedMistakes
+  , prop_seedNames
+  , prop_seedOperators
+  , prop_seedSyntax
   , prop_seedValues
   , prop_seedValuesMistakes
   , spec_seedCorners
@@ -23,11 +29,13 @@ import Test.Hspec      ( Spec
                        , shouldBe
                        , shouldSatisfy
                        )
-import Test.QuickCheck ( Property
+import Test.QuickCheck ( Gen
+                       , Property
                        , conjoin
                        , counterexample
                        , elements
                        , forAllBlind
+                       , frequency
                        , ioProperty
                        , vectorOf
                        , withMaxSuccess
@@ -41,14 +49,20 @@ import Primordial.Own               ( Compiler(..)
                                     , Prelude'(..)
                                     , Request(..)
                                     , Types
-                                    , errorsOf
                                     , typesBy
                                     , typesFrom
                                     , valueBy
                                     )
+import Primordial.SelfHosted.Programs ( genFiles
+                                      , genGrouping
+                                      , genKinds
+                                      , genNames
+                                      , genOperators
+                                      )
 import Primordial.SelfHosted.Run    ( ourRoots )
 import Primordial.SelfHosted.Typed  ( acrossModules
                                     , genRunnable
+                                    , misplaced
                                     , newConstructors
                                     , runnableCorners
                                     , spoiled
@@ -63,10 +77,11 @@ verdicts running programs which = for programs $ \p -> do
   value <- if running && isRight types then Just <$> evaluate (valueBy which "t" p) else pure Nothing
   pure (types, value)
 
+-- | Where the errors are, in all files of a program.
 places :: Text -> [Text]
-places e = case errorsOf "t" e of
+places e = case [ place | l <- T.lines e, (place, rest) <- [T.breakOn ": error:" l], not (T.null rest) ] of
   [] -> [e]   -- something else went wrong
-  es -> map (fst . T.breakOn ": error:") es
+  ps -> ps
 
 -- | Each program with what the two make of it.
 compared :: Bool -> [Text] -> IO [(Text, Verdict, Verdict)]
@@ -99,6 +114,30 @@ prop_seedValuesMistakes = withMaxSuccess 1 . forAllBlind (vectorOf 40 (genRunnab
 prop_seedMistakes :: Property
 prop_seedMistakes = withMaxSuccess 1 . ioProperty $ smallRoots <&> \roots ->
   forAllBlind (vectorOf 40 (elements roots >>= spoiled 0)) (ioProperty . map agreed . compared False)
+
+-- | How operators are grouped shows in the values of these.
+prop_seedGrouping :: Property
+prop_seedGrouping = withMaxSuccess 1 . forAllBlind (vectorOf 16 genGrouping) $ \programs -> ioProperty $ do
+  results <- compared True programs
+  pure $ conjoin (agreed results : [ counterexample (cs p <> show types) (isJust value) | (p, (types, value), _) <- results ])
+
+-- | Most of these are wrong, but not all.
+prop_seedOperators, prop_seedNames, prop_seedKinds, prop_seedSyntax :: Property
+prop_seedOperators = verdictsOf 600 genOperators
+prop_seedNames     = verdictsOf 400 genNames
+prop_seedKinds     = verdictsOf 400 genKinds
+prop_seedSyntax    = withMaxSuccess 1 . ioProperty $ do
+  roots <- smallRoots
+  pure . verdictsOf 300 $ frequency [(1, elements roots), (4, genRunnable), (2, genNames)] >>= misplaced
+
+verdictsOf :: Int -> Gen Text -> Property
+verdictsOf n gen = withMaxSuccess 1 . forAllBlind (vectorOf n gen) $ ioProperty . map agreed . compared False
+
+prop_seedFiles :: Property
+prop_seedFiles = withMaxSuccess 1 . forAllBlind (vectorOf 150 genFiles) $ \programs -> conjoin
+  [ counterexample (show p) (verdict Current === verdict Seed)
+  | p@(own, others) <- programs
+  , let verdict which = first places (typesFrom which (Request Usual "types" "d/p.prim" own [ (n, ("d/" <> cs n <> ".prim", t)) | (n, t) <- others ] Nothing)) ]
 
 spec_seedOurs :: Spec
 spec_seedOurs = describe "the compiler and the seed" $

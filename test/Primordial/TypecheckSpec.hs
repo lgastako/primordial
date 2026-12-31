@@ -278,6 +278,8 @@ spec_typecheck = do
       rejects "'r' can't be a type here" "data T r = T r (Eff r ())\n"
       rejects "'r' can't be a type here" "data T {r} = T r\n"
       rejects "'r' can't be a type here" "type T {r} = [r]\n"
+    it "rejects a parameter that would have to take itself, instead of going on for ever" $
+      rejects "'T' takes a type constructor with 1 argument here" "data T x = C (T (x Int)) (x Int)\n"
     it "infers which parameters are rows" $ do
       let isRowIn d t = accepts (d <> "f : " <> t <> " -> Int\nf _ = 1\n")
           isTypeIn d t = rejects "'T' takes a type here" (d <> "f : " <> t <> " -> Int\nf _ = 1\n")

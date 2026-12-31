@@ -157,6 +157,53 @@ spec_codegen = describe "generated code, run under Node" $ do
       T.unlines
         [ "main : Int"
         , "main = if 1 == 2 && 1 `div` 0 == 1 || 3 == 3 then 5 else 6" ] `evalsTo` "5"
+  -- Whether a variable is known to be evaluated depends on the way that the program took to get there.
+  describe "values that are evaluated in one branch and used after it" $
+    it "are evaluated once, whichever way it goes" $
+      T.unlines
+        [ "f : Bool -> Bool -> Int -> Int"
+        , "f c d x = if c then x + 1 else if d then x + 2 else 0"
+        , ""
+        , "g : Bool -> Int -> Int"
+        , "g c x = (if c then x + 1 else 2) + x"
+        , ""
+        , "h : Bool -> Int -> Int"
+        , "h c x = (if c then 2 else x + 1) + x"
+        , ""
+        , "k : Int -> Int -> Int"
+        , "k c x = (case c of"
+        , "  1 -> x"
+        , "  _ -> 1) + x"
+        , ""
+        , "l : Int -> Int -> Int"
+        , "l c x = (case c of"
+        , "  1 -> 1"
+        , "  _ -> x) + x"
+        , ""
+        , "m : Int -> Int -> Int"
+        , "m a b"
+        , "  | a == 1 = b + 1"
+        , "m a b = b * 2 + a"
+        , ""
+        , "n : Int -> Maybe Int"
+        , "n x = let y = x `div` 2 in case x of"
+        , "  4 | y == 2 -> Just y"
+        , "  _ -> if x == 1 then Just (y + 1) else Nothing"
+        , ""
+        , "stop : Bool -> Int -> Int"
+        , "stop c y = if c then let z = z + 1 in z else y"
+        , ""
+        , "big : Char -> Int"
+        , "big c = case c of"
+        , "  '\\u{f600}' -> 1"
+        , "  '\\u{1f600}' -> 2"
+        , "  _ -> 3"
+        , ""
+        , "two : Int -> Int"
+        , "two = \\x -> x `div` 2"
+        , ""
+        , "main = ([f (1 > 2) (2 > 1) (two 10), f (1 < 2) (2 > 1) (two 10)], [g (1 < 2) (two 6), g (2 < 1) (two 6), h (1 < 2) (two 6), h (2 < 1) (two 6)], [k 1 (two 8), k 2 (two 8), l 1 (two 8), l 2 (two 8)], [m 1 (two 4), m 3 (two 4)], map n [4, 1, 3], stop False (two 1), map big ['\\u{f600}', '\\u{1f600}', 'a'])" ] `evalsTo`
+          "[0,[1,7,[1,6,[0]]],[1,7,[1,5,[1,5,[1,7,[0]]]]],[1,8,[1,5,[1,5,[1,8,[0]]]]],[1,3,[1,7,[0]]],[1,[1,2],[1,[1,1],[1,[0],[0]]]],0,[1,1,[1,2,[1,3,[0]]]]]"
   describe "strings" $
     it "has literals and compares them" $
       T.unlines

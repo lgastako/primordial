@@ -719,7 +719,7 @@ to do without v0, in steps, is in git-bug be4b75b.
     repository (155 KB). Until then the compiler is written in the language of the seed. So what is new in the language can be used in `compiler/` only after a
     commit that adds it, and then one that replaces the seed (`make seed`); say in the message which commit it was made from.
   - `SelfHosted/SeedSpec` compares the compiler with the seed, without v0: which programs are right, their types, the places of errors, and what programs
-    compute (`genRunnable` in `Typed` makes ones that end). Modules and the words of errors may differ. If a deliberate change to the language is noticed
+    compute (`genRunnable` in `Typed` makes ones that end). `Programs.hs` has the generators for the front end, and `misplaced` in `Typed` those for wrong syntax. Modules and the words of errors may differ. If a deliberate change to the language is noticed
     there, that is another reason to replace the seed.
   - `prelude/names` has the modules that come with the compiler in order, for those that can't ask v0.
 - The modules have to be the same as v0's, **byte for byte**. `SelfHosted/CodegenSpec` compares them, and before them Core and the signatures of all functions, to

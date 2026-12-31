@@ -108,6 +108,9 @@ spec_exhaustive = do
         ["non-exhaustive patterns in case expression: not matched: _ :: _"]
       messagesOf "f xs = case xs of\n  [] -> 0\n  [_] -> 1\n" `shouldBe`
         ["non-exhaustive patterns in case expression: not matched: _ :: _ :: _"]
+    it "puts a list in parentheses where it is the first element of another" $
+      messagesOf "f xs = case xs of\n  [] -> 0\n  [] :: _ -> 1\n" `shouldBe`
+        ["non-exhaustive patterns in case expression: not matched: (_ :: _) :: _"]
     it "reports a missing tuple component" $
       messagesOf "f p = case p of\n  (True, _) -> 1\n" `shouldBe`
         ["non-exhaustive patterns in case expression: not matched: (False, _)"]
