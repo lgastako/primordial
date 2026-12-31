@@ -30,11 +30,8 @@ library
       Primordial.Codegen.Strictness
       Primordial.Codegen.Wasm
       Primordial.Compile
-      Primordial.Host
       Primordial.Join
       Primordial.Prelude
-      Primordial.SelfHosted
-      Primordial.SelfHosted.Source
       Primordial.Syntax
       Primordial.Syntax.AST
       Primordial.Syntax.Builtins
@@ -79,7 +76,7 @@ library
     , vector
   default-language: Haskell2010
 
-executable primordial
+executable primordial-v0
   main-is: Main.hs
   other-modules:
       Paths_primordial

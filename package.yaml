@@ -47,7 +47,7 @@ library:
   source-dirs: src
 
 executables:
-  primordial:
+  primordial-v0:
     main:                Main.hs
     source-dirs:         app
     ghc-options:

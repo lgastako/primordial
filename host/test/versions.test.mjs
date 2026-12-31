@@ -231,9 +231,9 @@ test('the compiler is given the source before the change', async (t) => {
   chmodSync(exe, 0o755);
   const compiler = createCompiler({ command: [exe], with: 'v0' });
   const module = async (...args) => new TextDecoder().decode((await compiler.compile(...args)).bytes);
-  assert.equal(await module('new', undefined, 'before'), '--since old.prim --with v0\nbefore');
-  assert.equal(await module('new'), '--with v0\n');
-  assert.equal(await module('new', undefined, 'new'), '--with v0\n');
+  assert.equal(await module('new', undefined, 'before'), '--since old.prim\nbefore');
+  assert.equal(await module('new'), '\n');
+  assert.equal(await module('new', undefined, 'new'), '\n');
 });
 
 test('the compiler says if the source before the change does not compile either', async (t) => {

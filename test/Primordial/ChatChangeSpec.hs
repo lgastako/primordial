@@ -11,10 +11,7 @@ import Data.UUID.V4       ( nextRandom )
 import System.Directory   ( getTemporaryDirectory
                           , removePathForcibly
                           )
-import System.Environment ( getExecutablePath )
-import System.FilePath    ( takeDirectory
-                          , (</>)
-                          )
+import System.FilePath    ( (</>) )
 import Test.Hspec         ( Spec
                           , describe
                           , it
@@ -46,14 +43,13 @@ chatReplying = chatJson identity Nothing []
 chatJson :: (Text -> Text) -> Maybe FilePath -> [[Char]] -> [Text] -> [Text] -> [Text] -> IO Text
 chatJson edit versions args script answers replies = do
   src   <- edit . decodeUtf8 <$> BS.readFile "examples/chat.prim"
-  build <- takeDirectory . takeDirectory <$> getExecutablePath
   r <- runProgramWith args src $ T.unlines
     [ "{ \"Terminal\": { \"interface\": \"tui\", \"implementation\": \"headless\", \"width\": 110, \"height\": 40,"
     , "  \"printFrames\": \"all\", \"script\": [" <> T.intercalate "," script <> "],"
     , "  \"answers\": [" <> T.intercalate "," (map quoted answers) <> "] },"
     , "  \"Chat\": { \"interface\": \"llm\", \"provider\": \"fake\", \"replies\": [" <> T.intercalate "," replies <> "] },"
     , "  \"Self\": { \"interface\": \"self\", \"approve\": \"Terminal\"" <> kept <> " },"
-    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\", \"command\": [" <> show (build </> "primordial" </> "primordial") <> "] } }" ]
+    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\" } }" ]
   pure (either ("FAILED: " <>) identity r)
   where
     kept = maybe "" (\dir -> ", \"versions\": " <> show dir) versions

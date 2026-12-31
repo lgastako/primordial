@@ -197,7 +197,7 @@ test('with both compilers, the one in the language counts, and a disagreement is
 
 test('a binding has to name a compiler that there is', async () => {
   assert.throws(() => createCompiler({ command: ['x'], with: 'v1' }), /"with" in a compiler binding must be one of/);
-  const missing = createCompiler({ command: ['/nowhere/primordial'], with: 'own' });
+  const missing = createCompiler({ with: 'own' }, { compilerDir: async () => '/nowhere' });
   missing.prepare();
   await assert.rejects(missing.compile('main = 1'), /could not get the compiler: .*ENOENT/);
   await missing.close();

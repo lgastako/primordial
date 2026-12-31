@@ -19,6 +19,7 @@ module Primordial.Own
   , compileProgramWith
   , errorsIn
   , errorsOf
+  , joinedText
   , syntaxWith
   , treeWith
   , typesBy
@@ -44,9 +45,6 @@ import qualified Data.Char             as C
 import qualified Data.Text             as T
 import qualified Numeric               as N
 
-import Primordial.Host       ( withTemporaryDir )
-import Primordial.SelfHosted ( writeCompiler )
-
 -- | The one that this source has, or the seed (@seed/@), an older one, with the prelude that it came with.
 data Compiler = Current | Seed
 
@@ -58,7 +56,7 @@ data Prelude'
 
 data Request = Request
   { prelude :: Prelude'
-  , wanted  :: Text                          -- ^ program, module, types, syntax, tree or value
+  , wanted  :: Text                          -- ^ program, module, types, syntax, tree, text or value
   , file    :: FilePath
   , source  :: Text
   , files   :: [(Text, (FilePath, Text))]    -- ^ those of other modules, by name
@@ -95,6 +93,10 @@ syntaxWith, treeWith :: Prelude' -> FilePath -> Text -> Either Text Text
 syntaxWith with path src = decodeUtf8 <$> answer (Request with "syntax" path src [] Nothing)
 treeWith with path src   = decodeUtf8 <$> answer (Request with "tree" path src [] Nothing)
 
+-- | The text of all files of a program, given those of other modules, too.
+joinedText :: [(Text, (FilePath, Text))] -> FilePath -> Text -> Either Text Text
+joinedText others path src = decodeUtf8 <$> answer (Request None "text" path src others Nothing)
+
 typesBy :: Compiler -> FilePath -> Text -> Either Text Types
 typesBy which path src = typesFrom which (Request Usual "types" path src [] Nothing)
 
@@ -120,8 +122,14 @@ answer :: Request -> Either Text ByteString
 answer = answerOf Current
 
 answerOf :: Compiler -> Request -> Either Text ByteString
-answerOf which request = unsafePerformIO . withMVar (case which of { Current -> running; Seed -> runningSeed }) $ \(toIt, fromIt) -> do
-  BS.hPut toIt (encodeUtf8 (json request) <> "\n")
+answerOf which request = unsafePerformIO $ do
+  -- Its source can be an answer, too (joinedText), so it has to be complete before this waits for its turn.
+  line <- evaluate (encodeUtf8 (json request) <> "\n")
+  withMVar (case which of { Current -> running; Seed -> runningSeed }) (asked line)
+
+asked :: ByteString -> (Handle, Handle) -> IO (Either Text ByteString)
+asked request (toIt, fromIt) = do
+  BS.hPut toIt request
   hFlush toIt
   line <- decodeUtf8 <$> B8.hGetLine fromIt
   case T.words line of
@@ -134,7 +142,7 @@ answerOf which request = unsafePerformIO . withMVar (case which of { Current -> 
 
 -- | It ends when this process does, because then its input ends.
 running, runningSeed :: MVar (Handle, Handle)
-running     = unsafePerformIO $ withTemporaryDir "primordial-tests-own" $ \dir -> writeCompiler dir >> started dir
+running     = unsafePerformIO (started "made")
 runningSeed = unsafePerformIO (started "seed")
 {-# NOINLINE running #-}
 {-# NOINLINE runningSeed #-}

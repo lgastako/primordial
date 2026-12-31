@@ -137,9 +137,12 @@ the rewrite stays straightforward.
 - Makefile targets:
   - `make build` builds with `-O2`.
   - `make develop` runs ghcid on `stack ghci`.
-  - `make run ARGS=...` runs the executable.
+  - `make run ARGS=...` runs `bin/primordial`.
+  - `make compare` shows which modules a change to `compiler/` changes, and `make seed` replaces the seed; see "The compiler in
+    the language itself".
   - `make watch` runs `stack test --fast --file-watch`.
-- The CLI (`app/Main.hs`) uses optparse-applicative subcommands.
+- **The command is `bin/primordial`**, a Node script (`host/cli.mjs`) that needs this directory but not Stack. `app/Main.hs` is only
+  `primordial-v0`, which the host runs for comparing (`host/v0.mjs`), so build again after a change to v0.
 - **Always commit your work as you complete it**: when a coherent piece is done and
   `stack test` passes, commit it, without waiting to be asked. Don't push unless
   John asks. Keep unrelated changes in separate commits.
@@ -443,7 +446,7 @@ raw tree. `primordial check FILE` also runs the scope check, the type checker an
 the exhaustiveness check (with the language's prelude in scope), and prints `ok` or
 the errors; `--types` prints the inferred type of every top-level definition of the
 file instead of `ok`, and `--since OLD` compares it with an older version. `primordial build FILE [-o OUT]` compiles to a `.wasm`;
-`primordial run FILE --bindings B.json` compiles and runs it under the embedded
+`primordial run FILE --bindings B.json` compiles and runs it under the
 JavaScript host, and `primordial serve FILE --bindings B.json` serves it to a browser.
 `examples/basics.prim` is a tour of the current syntax, `examples/modules.prim` has two
 files, and `examples/chat.prim` is the chat bot.
@@ -550,7 +553,7 @@ files, and `examples/chat.prim` is the chat bot.
 - **A module is a file**: `Shapes.prim`, in the directory of the program's file (with that exact case, also
   where the file system ignores it). Names are a single
   word for now. The file holds that module and nothing else.
-- **The files are joined into one text** (`Primordial.Join`): the program's own file first, so that its
+- **The files are joined into one text** (`Primordial.Join`, `Join.prim`): the program's own file first, so that its
   lines keep their numbers, then the modules by name. That text is the program for everything else:
   the hash of a version, `selfSource`, the approval screen, `/change`. A program of one file is that file,
   unchanged.
@@ -563,7 +566,7 @@ files, and `examples/chat.prim` is the chat bot.
   - Headers have to start at the left margin, with the rest of the header indented. The approval screen
     and `merge` in the chat bot find modules by that, without parsing.
 - **Some modules come with the compiler**, in `prelude/`: the prelude and the libraries `Bytes`, `Handlers`, `List` (`sort`, `sortOn`), `Map` and `Set`.
-  They are embedded and never part of the program's text. A library is only compiled with programs that
+  They are never part of the program's text. A library is only compiled with programs that
   need it. A module of a program can't have one of these names, and a file with the name is an error where the
   module is imported, because it would silently not be used. So a new library can break programs that have a module
   of that name.
@@ -715,6 +718,8 @@ to do without v0, in steps, is in git-bug be4b75b.
   syntax or the errors, or to the file that it needs next. The host knows the order of the constructors there (`compile-thread.mjs`).
 - **`seed/`** is a compiled compiler, with the prelude that it goes with (git-bug be4b75b). `host/bootstrap.mjs` makes the compiler from it: the seed compiles
   `compiler/` to A, A compiles it to B, and B has to compile it to B again. A test sees to it that this is what v0 makes.
+  - Everything uses `madeCompiler` (`host/made.mjs`), which does that when `seed/`, `compiler/` or `prelude/` have changed, in some 10 s, and keeps the
+    result in `ignored/compiler/`. So a mistake in `compiler/` shows at the next command, or in the first tests.
   - **Replace the seed only when `compiler/` or `prelude/` is to use something that the seed can't compile**, because each one stays in the history of the
     repository (155 KB). Until then the compiler is written in the language of the seed. So what is new in the language can be used in `compiler/` only after a
     commit that adds it, and then one that replaces the seed (`make seed`); say in the message which commit it was made from.
@@ -722,6 +727,9 @@ to do without v0, in steps, is in git-bug be4b75b.
     compute (`genRunnable` in `Typed` makes ones that end). `Programs.hs` has the generators for the front end, and `misplaced` in `Typed` those for wrong syntax. Modules and the words of errors may differ. If a deliberate change to the language is noticed
     there, that is another reason to replace the seed.
   - `prelude/names` has the modules that come with the compiler in order, for those that can't ask v0.
+  - **`make compare`** (`REV=...`, HEAD by default) shows for which programs in `examples/` and `compiler/` the compiler makes other modules than
+    that of the commit did. Use it after changes to `Strictness`, `Desugar`, `Generate` or `Runtime`: a mistake that only makes programs slower, or
+    use more memory, is hardly noticed by tests.
 - The modules have to be the same as v0's, **byte for byte**. `SelfHosted/CodegenSpec` compares them, and before them Core and the signatures of all functions, to
   show in which pass a difference comes up. `SelfHosted/CompileSpec` compares errors, and has the compiler compile itself.
   - Generating code takes some 0.13 s in Node for a small program, almost all of it for the prelude, 0.2 s for the chat bot and 1 s for the compiler itself (a module of 667 KB).
@@ -830,7 +838,7 @@ git-bug 7868887.
 ## The language's prelude (`prelude/Prelude.prim`)
 
 Not to be confused with `Primordial.Prelude` (the Haskell one). It is source in the
-language itself, embedded in the compiler with file-embed and compiled with every program,
+language itself, which the compiler gets from the host (v0 embeds it), compiled with every program,
 as **a module of its own: nothing in a program can change it**. (A program that defines one of
 its names has to hide it to use that; see "Design decisions".) Its header lists what it exports, and
 helpers stay out of it. **A new name in that list can break programs that define and use the same
@@ -924,7 +932,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 - Structural comparison (`primEq`, `primLt`, ...) is the runtime `cmp`; it forces as it goes and traps on
   functions. Only the prelude's instances use it, for primitive types.
 
-## Effects and the host (`host/`, `Primordial.Host`)
+## Effects and the host (`host/`)
 
 - **`Eff` is an ordinary prelude data type** (effects as data), not a builtin:
   `data Eff r a = Done a | Perform (Wire -> Eff r a) String Wire | Fork (String -> Eff r a) (Eff r Wire)`
@@ -1059,8 +1067,7 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
   - `ownOp` makes operations that only handlers know. Both put `own.` in front of the name, so they are
     never taken for one of the host's, and the host refuses them.
   - Clauses have no state from one operation to the next.
-- `primordial run` unpacks the embedded host (`host/`) into a temp directory and
-  runs it with Node 22+ (24 is installed here; WasmGC and tail calls are needed).
+- The host runs under Node 22+ (24 is installed here; WasmGC and tail calls are needed).
 - **The host is split by platform**, so that it can also run in a browser (git-bug b80f3f9).
   `bindings.mjs` (the `Host`), `kernel.mjs`, `program.mjs`, `evaluate.mjs` and everything they
   import must not need Node; `portable.test.mjs` checks that. What depends on Node goes in the
@@ -1097,8 +1104,8 @@ a WasmGC module, guided by `Strictness`; `Wasm.Encode` is our own binary encoder
 
 ### Two compilers (`host/compiling.mjs`, `host/compiler.mjs`)
 
-The compiler endpoint has v0 (`primordial build --program`, by the executable that started the host or the binding's
-`command`) and the compiler in the language itself. The design is in git-bug 6b12457.
+The compiler endpoint has v0 (`primordial-v0 build --program`, or the binding's `command`; `host/v0.mjs`, which also knows
+`PRIMORDIAL_V0`) and the compiler in the language itself. The design is in git-bug 6b12457.
 
 - The binding's `"with"` says which to use. **`"both"`** is the default: both compile everything, and **what the one in
   the language makes counts** (since 2026-12-30), also its errors; v0 only compares. If v0 makes other bytes, or only one of them finds errors, the log says so and the program is kept in
@@ -1108,10 +1115,9 @@ The compiler endpoint has v0 (`primordial build --program`, by the executable th
 - The approval screen shows the source, not the module, so it can't protect from a wrong compiler. The comparison only says so in the log; the program is used.
 - **The one in the language is a function that the host applies** (`compile-thread.mjs`), not a program. It has no effects and no
   endpoints, and the boundary has nothing to do with it. The host knows that a `Bytes` is one string in a constructor.
-- `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries. v0 compiles it when the library is
-  built (`Primordial.SelfHosted`), so a mistake in `compiler/` can end the build. In `ghci` without object code that takes long.
-- **The commands** `build`, `check`, `run` and `serve` have the same choice, `--with both|v0|own`, and compare by default, too. They run `host/compile.mjs` under
-  Node for that, which takes some 0.3 s longer than v0 alone, and they need Node. The endpoint's v0 is `build --with v0`.
+- `primordial compiler -o DIR` writes it as a module, with the sources of the prelude and the libraries.
+- **The commands** `build`, `check`, `run` and `serve` have the same choice, `--with both|v0|own`, and compare by default, too. Without v0 they say that
+  nothing was compared. `parse` only uses the one in the language.
 - **Its thread is kept**, because the prelude is read and checked only once, and compiles one program at a time. Cancelling, the
   binding's `timeoutMs` and a trap end it, and the next program gets another: a trap can leave half-evaluated values behind.
 - Nesting is limited by the stack: in Chromium it fails somewhere between 200 and 400 parentheses, which v0 accepts, so with `"both"` that is reported
@@ -1224,7 +1230,7 @@ ANSI terminal against a fake TTY, the LLM adapters against local HTTP servers, w
 round trips), and the Haskell specs run whole programs under the headless host with
 the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To test the prelude's private parts, or
 send the host a request that no program can make, use `runMainInside` and `runProgramInside`: there
-nothing of the prelude is private (`Open` in `test/Primordial/Own.hs`; the executable doesn't offer it).
+nothing of the prelude is private (`Open` in `test/Primordial/Own.hs`; the command doesn't offer it).
 Tests of what programs do, and of their errors, use the compiler in the language itself, through `Primordial.Own`, which keeps one Node process
 (`host/test/compiler/answer.mjs`) for it. Only `SelfHosted/` uses v0, and what needs the generators in
 `Syntax/Gen.hs`. The specs in `Syntax/` and `StrictnessSpec` have the written expectations for single passes, and test the compiler in the language itself. The headless
@@ -1239,7 +1245,7 @@ suite.
 
 `host/test/compiler/check.mjs` compares the two compilers in the host, also with one that is deliberately wrong (`CompilerSpec.hs`
 starts it). `host/test/browser/check.mjs` runs programs in headless Chromium and Firefox, served by the real
-executable (`check-chromium.mjs` and `check-firefox.mjs` start it). `driver.mjs` says what a driver
+command (`check-chromium.mjs` and `check-firefox.mjs` start it). `driver.mjs` says what a driver
 has to offer; `chromium.mjs` uses the DevTools protocol and `firefox.mjs` WebDriver BiDi, with real
 key events, clipboard and input method in both. `BrowserSpec.hs` runs them, or reports `PENDING` for a
 browser that isn't installed (`firefox-esr` in Debian). Tests that use the clipboard or an input method

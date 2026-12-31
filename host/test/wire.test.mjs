@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // These tests need a compiled program. The Haskell test suite passes one in
-// WIRE_TEST_WASM; run on its own, build one with the executable.
+// WIRE_TEST_WASM; run on its own, build one.
 let wasm = process.env.WIRE_TEST_WASM;
 let built = Boolean(wasm);
 if (!wasm) {
@@ -15,7 +15,7 @@ if (!wasm) {
   fs.writeFileSync(src, 'main : Int\nmain = 0\n');
   wasm = path.join(dir, 'p.wasm');
   try {
-    execFileSync('stack', ['exec', 'primordial', '--', 'build', src, '-o', wasm], { stdio: 'pipe' });
+    execFileSync('bin/primordial', ['build', src, '-o', wasm, '--with', 'own'], { stdio: 'pipe' });
     built = true;
   } catch (_) {
     built = false;

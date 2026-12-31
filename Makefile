@@ -12,22 +12,25 @@ show: ## Show the Makefile
 aliases: ## Show the aliases
 	@sed -n '/^# Aliases/,$$p' Makefile | sed -n '/^[a-zA-Z_-]*: /p'
 
-build: ## Build with -O2
+build: ## Build v0 with -O2, which the compiler is compared with
 	$(STACK) build --ghc-options=-O2
 
 develop: ## Run ghcid on stack ghci, restarting when stack.yaml changes
 	$(GHCID) --command "stack ghci --ghci-options=-fobject-code" --restart stack.yaml
 
-run: ## Run the primordial executable (pass ARGS=...)
-	$(STACK) exec -- primordial $(ARGS)
+run: ## Run bin/primordial (pass ARGS=...)
+	bin/primordial $(ARGS)
 
 seed: ## Replace the seed (seed/) by the compiler as it is now; see CLAUDE.md for when to
-	$(STACK) exec -- primordial compiler -o seed
+	bin/primordial compiler -o seed
+
+compare: ## Show which modules a change to compiler/ changes, compared with REV (HEAD)
+	node host/compare.mjs $(REV)
 
 watch: ## Run the tests continuously (stack test --fast --file-watch)
 	$(STACK) test --fast --file-watch
 
-.PHONY: help show aliases build develop run seed watch
+.PHONY: help show aliases build compare develop run seed watch
 
 # Aliases
 

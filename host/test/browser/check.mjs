@@ -1,7 +1,7 @@
-// Run programs in a page in a real browser, served by the real executable.
+// Run programs in a page in a real browser, served by the real command.
 // check-chromium.mjs and check-firefox.mjs do that, each in its browser:
-//   CHROMIUM=chromium PRIMORDIAL=path node --test host/test/browser/check-chromium.mjs
-//   FIREFOX=firefox PRIMORDIAL=path node --test host/test/browser/check-firefox.mjs
+//   CHROMIUM=chromium PRIMORDIAL_V0=path node --test host/test/browser/check-chromium.mjs
+//   FIREFOX=firefox PRIMORDIAL_V0=path node --test host/test/browser/check-firefox.mjs
 // They aren't named *.test.mjs because not everyone has the browsers; BrowserSpec.hs
 // runs them, or says that they were skipped.
 
@@ -16,7 +16,7 @@ import { directoryStore } from '../../directory.mjs';
 import { Versions, makeArtifact } from '../../versions.mjs';
 import { firstMatch } from './driver.mjs';
 
-const { PRIMORDIAL } = process.env;
+const PRIMORDIAL = 'bin/primordial';
 const chat = readFileSync('examples/chat.prim', 'utf8');
 const relabel = '```\nspeaker : Role -> String\nspeaker System = "system: "\nspeaker User = "me: "\nspeaker Assistant = "bot: "\n```';
 
@@ -224,9 +224,9 @@ main res = do
   await read.say('a line', 'read a line');
 });
 
-// A command that runs the executable, but not quite: some lines of a shell script do something else.
-function commandWith(dir, before, after) {
-  writeFileSync(join(dir, 'command.sh'), `${before}\n"$PRIMORDIAL" "$@" || exit 1\n${after}\n`);
+// A command that runs v0, but does something else before that.
+function commandWith(dir, before) {
+  writeFileSync(join(dir, 'command.sh'), `${before}\nexec "$PRIMORDIAL_V0" "$@"\n`);
   return ['sh', join(dir, 'command.sh')];
 }
 
@@ -234,7 +234,7 @@ test('the chat bot changes itself in a page whose server does not compile', asyn
   const bindings = chatBindings([relabel]);
   const dir = setUp(t, chat, bindings);
   // v0 can't even say that there are errors, so there is nothing to compare with.
-  bindings.Compiler = { interface: 'compiler', command: commandWith(dir, '[ "$1" != build ] || kill -9 $$', '') };
+  bindings.Compiler = { interface: 'compiler', command: commandWith(dir, 'kill -9 $$') };
   writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
   const page = await browser.open((await serve(t, dir)).address);
   await page.until('Enter sends');
@@ -246,10 +246,10 @@ test('the chat bot changes itself in a page whose server does not compile', asyn
   await page.say('hello', 'me: hello');
 });
 
-test('a wrong compiler in the page is noticed', async (t) => {
+test('a page notices that the two compilers disagree', async (t) => {
   const bindings = JSON.parse(readFileSync('examples/bindings.swap.json', 'utf8'));
   const dir = setUp(t, readFileSync('examples/swap.prim', 'utf8'), bindings);
-  bindings.Compiler.command = commandWith(dir, '', '[ "$1" != compiler ] || printf "\\ntooMany = 1\\n" >> "$3/Prelude.prim"');
+  bindings.Compiler.command = commandWith(dir, 'printf "\\ntooMany = 1\\n" >> program.prim');
   writeFileSync(join(dir, 'b.json'), JSON.stringify(bindings));
   const temporary = join(dir, 'tmp');
   mkdirSync(temporary);

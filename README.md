@@ -19,14 +19,18 @@
 ## Try it
 
 ```
-primordial run examples/chat.prim --bindings examples/bindings.json
+bin/primordial run examples/chat.prim --bindings examples/bindings.json
 ```
 
 runs a chat bot in a split-window terminal. The program only knows the endpoint
 names `Terminal` and `Chat`; `examples/bindings.json` points `Chat` at a local
 Ollama, and changing that file (to an OpenAI-compatible service or Anthropic, or
 a scripted fake) changes the model without recompiling anything. It needs Node 22
-or later (24 is what the tests use).
+or later (24 is what the tests use), and nothing else: the first time, `bin/primordial` makes the compiler from its
+source, which takes some seconds.
+
+The compiler in Haskell (`make build`) only checks what that compiler makes. Without it, the commands say that they
+couldn't compare; `--with own` leaves the comparison out.
 
 Set `model` in the bindings to one you have pulled (`ollama list`). If you run the
 program in a container instead of on the machine that runs Ollama, point `baseUrl`
@@ -39,7 +43,7 @@ uses a small one in Python that needs no model at all, and [docs/providers.md](d
 says how to write one.
 
 ```
-primordial run examples/swap.prim --bindings examples/bindings.swap.json
+bin/primordial run examples/swap.prim --bindings examples/bindings.swap.json
 ```
 
 runs a program that edits its own source, compiles it and replaces itself with the
@@ -48,7 +52,7 @@ result, carrying its state over.
 ### Modules
 
 ```
-primordial run examples/modules.prim --bindings examples/bindings.swap.json
+bin/primordial run examples/modules.prim --bindings examples/bindings.swap.json
 ```
 
 runs a program in two files. `examples/Shapes.prim` begins with what it exports:
@@ -84,7 +88,7 @@ composing a constructor with a function needs spaces: `Just . f`.
 ### In a browser
 
 ```
-primordial serve examples/chat.prim --bindings examples/bindings.json
+bin/primordial serve examples/chat.prim --bindings examples/bindings.json
 ```
 
 prints an address; open it, and the chat bot runs in the page instead of the terminal. The

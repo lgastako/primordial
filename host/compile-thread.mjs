@@ -18,7 +18,7 @@
 import { Runtime } from './wasm.mjs';
 import { arrayToList, listToArray } from './wire.mjs';
 
-const WANTED = ['program', 'module', 'types', 'syntax', 'tree'];
+const WANTED = ['program', 'module', 'types', 'syntax', 'tree', 'text'];
 
 let rt;
 let compile;   // what is left of the function once it has the prelude and the libraries

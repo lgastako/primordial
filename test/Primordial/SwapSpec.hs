@@ -7,10 +7,6 @@ module Primordial.SwapSpec
 
 import Primordial.Prelude
 
-import System.Environment ( getExecutablePath )
-import System.FilePath    ( takeDirectory
-                          , (</>)
-                          )
 import Test.Hspec         ( Spec
                           , describe
                           , it
@@ -23,19 +19,15 @@ import qualified Data.Text       as T
 
 import Primordial.Run ( runProgram )
 
--- | Bindings with everything a program needs to replace itself. The compiler
--- is the executable built along with this test suite.
-bindings :: IO Text
-bindings = do
-  build <- takeDirectory . takeDirectory <$> getExecutablePath
-  pure $ T.unlines
+-- | Bindings with everything a program needs to replace itself.
+bindings :: Text
+bindings = T.unlines
     [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
     , "  \"Slow\": { \"interface\": \"llm\", \"provider\": \"fake\", \"delayMs\": 100, \"replies\": [\"the reply\"] },"
-    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\", \"command\": ["
-        <> show (build </> "primordial" </> "primordial") <> "] } }" ]
+    , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"own\" } }" ]
 
 runs :: Text -> IO (Either Text Text)
-runs src = bindings >>= runProgram src
+runs src = runProgram src bindings
 
 -- | Resolves an endpoint or ends the program quietly.
 need :: [Text]
@@ -109,7 +101,7 @@ spec_swap = describe "hot swapping" $ do
     fails "recurses too deeply" [ "consolePrint out (showInt (length2 (replicate 100000000 1)))", "where", "  length2 xs = case xs of", "    [] -> 0", "    _ :: r -> 1 + length2 r" ]
       "old: runtime error: stack overflow (recursion too deep)"
     it "computes for ever" $ do
-      b <- T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" <$> bindings
+      let b = T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" bindings
       r <- runProgram (swapTo "WInt 1" (version [ "consolePrint out \"new\"", "consolePrint out (showInt (spin 0))", "where", "  spin n = if n < 0 then n else spin (n + 1)" ])) b
       r `shouldBe` Right "new\nold: it was still computing after 0.3 s"
     fails "declines the state" [ "selfDecline self \"not this\"", "consolePrint out \"unreachable\"" ]
@@ -141,12 +133,12 @@ spec_swap = describe "hot swapping" $ do
       (version (collect "new: ")) <> T.unlines shownDef)
       >>= (`shouldBe` Right "new: the reply\nold: the new version ended before it confirmed\nold: the reply")
   it "leaves a stream with the old version, which reads on if the new one fails" $ do
-    b <- withReply "[\"a\", {\"wait\": 100}, \"b\", {\"wait\": 100}, \"c\"]"
+    let b = withReply "[\"a\", {\"wait\": 100}, \"b\", {\"wait\": 100}, \"c\"]"
     runProgram (swapWith openStream "taskToWire task" [ "text <- textOf (Wait (pure task))", "consolePrint out (\"old: \" <> text)" ]
       (version (collectPiece <> [ "consolePrint out (\"new: \" <> text)" ]) <> T.unlines textOf) <> T.unlines textOf) b
       >>= (`shouldBe` Right "new: a, then no stream\nold: the new version ended before it confirmed\nold: abc")
   it "stops the stream of the old version once the new one has confirmed" $ do
-    b <- withReply "[{\"wait\": 60000}, \"a\"]"
+    let b = withReply "[{\"wait\": 60000}, \"a\"]"
     runProgram (swapWith openStream "taskToWire task" []
       (version ([ "selfConfirm self" ] <> collectPiece <> [ "consolePrint out (\"new: \" <> text)" ]) <> T.unlines textOf)) b
       >>= (`shouldBe` Right "new: , then cancelled")
@@ -161,14 +153,14 @@ spec_swap = describe "hot swapping" $ do
         >>= (`shouldBe` Right "tick 1\nnew")
     it "does not hand one over" $ do
       -- The fork must still be waiting when the program ends, however slow the machine is.
-      b <- T.replace "\"delayMs\": 100" "\"delayMs\": 60000" <$> bindings
+      let b = T.replace "\"delayMs\": 100" "\"delayMs\": 60000" bindings
       runProgram (ticking "WList [taskToWire ticks]" [] (version [ "selfConfirm self" ])) b
         >>= (`shouldBe` Right "tick 1\nold: the state has a fork in it, which can't be handed over because its code is this version's")
     it "goes back when one of the new version traps or computes for ever" $ do
       let forking body = swapTo "WNull" (version ([ "_ <- forkTask stringCodec (" <> body <> ")" ] <> waitSlow <> [ "pure ()" ]))
       runs (forking "consolePrint out (showInt (1 `div` 0)) `bindEff` (\\_ -> pure \"\")")
         >>= (`shouldBe` Right "old: runtime error: divide by zero")
-      b <- T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" <$> bindings
+      let b = T.replace "\"approve\": false" "\"approve\": false, \"trialTimeoutMs\": 300" bindings
       runProgram (forking "let spin n = if n < 0 then n else spin (n + 1) in consolePrint out (showInt (spin 0)) `bindEff` (\\_ -> pure \"\")") b
         >>= (`shouldBe` Right "old: it was still computing after 0.3 s")
     it "does not let one confirm" $
@@ -205,7 +197,7 @@ spec_swap = describe "hot swapping" $ do
       , "  Ok llm -> llmComplete llm []"
       , "  Err _ -> pure (Ok \"\")"
       , "_ <- pure ()" ]
-    withReply reply = T.replace "\"the reply\"" reply . T.replace "\"delayMs\": 100, " "" <$> bindings
+    withReply reply = T.replace "\"the reply\"" reply (T.replace "\"delayMs\": 100, " "" bindings)
     openStream =
       [ "slow <- resolve res llm \"Slow\""
       , "stream <- case slow of"

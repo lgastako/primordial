@@ -1,6 +1,5 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections     #-}
 
 -- | Programs of several modules, in one text and in several files.
 module Primordial.ModulesSpec
@@ -14,11 +13,7 @@ import System.Directory   ( createDirectory
                           , getTemporaryDirectory
                           , removePathForcibly
                           )
-import System.Environment ( getExecutablePath )
-import System.FilePath    ( takeDirectory
-                          , (</>)
-                          )
-import System.Process     ( readProcessWithExitCode )
+import System.FilePath    ( (</>) )
 import Test.Hspec         ( Expectation
                           , Spec
                           , describe
@@ -28,15 +23,16 @@ import Test.Hspec         ( Expectation
                           )
 
 import qualified Data.ByteString as BS
-import qualified Data.Map.Strict as Map
 import qualified Data.Text       as T
 
 import Primordial.Own     ( checkFiles
                           , checkProgram
                           , compileProgram
+                          , joinedText
                           )
-import Primordial.Join    ( joinProgram )
-import Primordial.Run     ( runMain )
+import Primordial.Run     ( command
+                          , runMain
+                          )
 
 infix 1 `gives`, `rejected`, `says`
 
@@ -72,15 +68,11 @@ shapes =
 -- | The files of a program, the first of which is the program itself.
 joined :: [(FilePath, [Text])] -> Either Text (Text, Either Text ())
 joined files = case files of
-  []               -> Left "no files"
+  []                 -> Left "no files"
   (path, src) : more -> do
-    let others :: Map FilePath Text
-        others = Map.fromList [ (p, T.unlines t) | (p, t) <- more ]
-        locate :: Text -> Identity (Maybe (FilePath, Text))
-        locate name = pure (("d/" <> cs name <> ".prim",) <$> Map.lookup (cs name <> ".prim") others)
-    (_, text) <- runIdentity (joinProgram locate path (T.unlines src))
-    let named = [ (n, found) | (p, _) <- more, Just n <- [T.stripSuffix ".prim" (cs p)], Just found <- [runIdentity (locate n)] ]
-    pure (text, void (checkFiles named path (T.unlines src)))
+    let others = [ (n, ("d/" <> p, T.unlines t)) | (p, t) <- more, Just n <- [T.stripSuffix ".prim" (cs p)] ]
+    text <- joinedText others path (T.unlines src)
+    pure (text, void (checkFiles others path (T.unlines src)))
 
 says :: [(FilePath, [Text])] -> Text -> Expectation
 says files why = (joined files >>= snd) `shouldSatisfy` either (T.isInfixOf why) (const False)
@@ -222,7 +214,7 @@ spec_modules = do
         has n  = [ "module " <> n <> " (y) where", "y = 1" ]
     it "are left alone if it is only one" $ do
       fst <$> joined [("p.prim", ["import Nowhere", "main = 1"])] `shouldBe` Right "import Nowhere\nmain = 1\n"
-      runIdentity (joinProgram (\_ -> pure Nothing) "p" "main = 1") & map snd & (`shouldBe` Right "main = 1")
+      joinedText [] "p" "main = 1" `shouldBe` Right "main = 1"
     it "are joined by name after the program, each once" $ do
       let files = [ ("p.prim", uses "B"), ("A.prim", has "A"), ("B.prim", ["module B (y) where", "import C", "import A", "y = A.y + C.y"])
                   , ("C.prim", ["module C (y) where", "import A", "y = A.y"]), ("Unused.prim", ["not even source"]) ]
@@ -239,7 +231,7 @@ spec_modules = do
       with' [ "y = 1 + 'c'" ] `says` "d/A.prim:2:"
       with' [ "y = case True of", "  True -> 1" ] `says` "d/A.prim:2:5: error:\n  non-exhaustive"
       with' [ "y = 1 == 2 == 3" ] `says` "d/A.prim:2:"
-      with' [ "y = (" ] `says` "d/A.prim:3:1:"
+      with' [ "y = (" ] `says` "d/A.prim:2:6:"
       [ ("d/p.prim", uses "A" <> [ "z = nope" ]), ("A.prim", has "A") ] `says` "d/p.prim:3:5: error:"
     it "have to be the modules they are named after" $ do
       let why = "d/A.prim:1:1: error:\n  this file has to hold the module 'A' and nothing else"
@@ -319,9 +311,7 @@ selfChanging =
   , "      selfConfirm me"
   , "      main res" ]
 
--- | Run the executable that was built with the tests.
 primordial :: [[Char]] -> IO (Either Text Text)
 primordial args = do
-  build <- takeDirectory . takeDirectory <$> getExecutablePath
-  (code, out, err) <- readProcessWithExitCode (build </> "primordial" </> "primordial") args ""
-  pure (if code == ExitSuccess then Right (T.strip (cs out)) else Left (T.strip (cs err)))
+  (code, out, err) <- command [] "bin/primordial" args
+  pure (if code == ExitSuccess then Right (T.strip out) else Left (T.strip err))

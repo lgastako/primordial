@@ -20,6 +20,8 @@ data Wanted
   | Parenthesised
   -- Its syntax tree
   | Tree
+  -- The text of all its files, whatever is wrong with it
+  | Text
   deriving (Eq)
 
 data Source
@@ -60,6 +62,7 @@ main prelude libraries = case Compile.prepare prelude libraries of
           Ok lines -> Typed lines)
         Parenthesised -> written renderModules
         Tree -> written show
+        Text -> Written program.text
       where
         made result = case result of
           Err e -> Wrong e

@@ -1,5 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections     #-}
 
 -- | Running the parts of the compiler that are written in the language itself.
 module Primordial.SelfHosted.Run
@@ -16,10 +17,9 @@ module Primordial.SelfHosted.Run
 
 import Primordial.Prelude
 
-import System.Directory ( doesFileExist
-                        , listDirectory
-                        )
-import System.FilePath  ( takeDirectory
+import System.Directory ( listDirectory )
+import System.FilePath  ( takeBaseName
+                        , takeDirectory
                         , takeExtension
                         , (</>)
                         )
@@ -29,7 +29,7 @@ import qualified Data.List as L
 import qualified Data.Text as T
 import qualified Numeric   as N
 
-import Primordial.Join       ( joinProgram )
+import Primordial.Own        ( joinedText )
 import Primordial.Run        ( runMainInStack )
 import Primordial.Syntax.AST ( compilerModules
                              , preludeModule
@@ -71,14 +71,10 @@ allFiles = concat <$> for ["compiler", "examples", "prelude"] (\dir ->
 
 -- | The same, each with the modules that it imports. A file is taken as it is if it imports one of prelude/ from there.
 ourPrograms :: IO [Text]
-ourPrograms = allFiles >>= traverse (\path -> do
-  src <- readFile path
-  let locate :: Text -> IO (Maybe (FilePath, Text))
-      locate n = do
-        let file = takeDirectory path </> cs n <> ".prim"
-        exists <- doesFileExist file
-        if exists then Just . (,) file <$> readFile file else pure Nothing
-  either (const src) snd <$> joinProgram locate path src)
+ourPrograms = allFiles >>= \paths -> for paths $ \path -> do
+  src    <- readFile path
+  others <- for [ p | p <- paths, takeDirectory p == takeDirectory path ] $ \p -> (cs (takeBaseName p),) . (p,) <$> readFile p
+  pure (either (const src) identity (joinedText others path src))
 
 -- | Without those that are modules of another one, which has all of them in it, and without what comes with the compiler.
 ourRoots :: IO [Text]

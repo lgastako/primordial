@@ -12,18 +12,7 @@ module Primordial.CompilerSpec
 
 import Primordial.Prelude
 
-import System.Environment ( getEnvironment
-                          , getExecutablePath
-                          , lookupEnv
-                          , setEnv
-                          )
-import System.FilePath    ( takeDirectory
-                          , (</>)
-                          )
-import System.Process     ( CreateProcess(..)
-                          , proc
-                          , readCreateProcessWithExitCode
-                          )
+import System.FilePath    ( (</>) )
 import Test.Hspec         ( Spec
                           , describe
                           , it
@@ -34,41 +23,36 @@ import Test.Hspec         ( Spec
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Host ( withTemporaryDir )
-import Primordial.Run  ( runNode
-                       , runProgram
-                       )
+import Primordial.Run        ( command
+                             , runNode
+                             , runProgram
+                             , v0
+                             , withTemporaryDir
+                             )
+import Primordial.Syntax.AST ( compilerModules )
 
-primordial :: IO FilePath
-primordial = getExecutablePath <&> \path -> takeDirectory (takeDirectory path) </> "primordial" </> "primordial"
+primordial :: [([Char], [Char])] -> [[Char]] -> IO (ExitCode, Text, Text)
+primordial variables = command variables "bin/primordial"
 
 spec_compilerInHost :: Spec
 spec_compilerInHost = describe "the compiler in the language itself, in a thread of the host" $
   it "gives the same as v0, and can be stopped" $ do
-    setEnv "PRIMORDIAL" =<< primordial
     r <- runNode "--test" ["--test-timeout=60000", "host/test/compiler/check.mjs"]
     void r `shouldBe` Right ()
-
--- | Runs the executable, and gives its exit code, output and errors.
-command :: [([Char], [Char])] -> [[Char]] -> IO (ExitCode, Text, Text)
-command variables args = do
-  exe  <- primordial
-  here <- getEnvironment
-  let env' = variables <> filter ((`notElem` map fst variables) . fst) here
-  (\(code, out, err) -> (code, cs out, cs err)) <$> readCreateProcessWithExitCode (proc exe args) { env = Just env' } ""
 
 spec_compilerFromSeed :: Spec
 spec_compilerFromSeed = describe "the compiler made from the seed" $
   it "is the one that v0 makes" $
     withTemporaryDir "primordial-tests-seed" $ \dir -> do
-      r <- runNode "host/bootstrap.mjs" ["seed", "compiler", "prelude", dir </> "made"]
-      r `shouldBe` Right ""
-      (code, _, _) <- command [] ["compiler", "-o", dir </> "v0"]
+      (code, _, _) <- primordial [] ["compiler", "-o", dir]
       code `shouldBe` ExitSuccess
-      names <- lines <$> readFile "prelude/names"
-      for_ ("compiler.wasm" : "names" : [ cs n <> ".prim" | n <- names ]) $ \file -> do
-        same <- (==) <$> BS.readFile (dir </> "made" </> file) <*> BS.readFile (dir </> "v0" </> file)
-        (file, same) `shouldBe` (file, True)
+      haskell   <- v0
+      (code', _, err) <- command [] haskell ["build", "compiler/Endpoint.prim", "-o", dir </> "v0.wasm"]
+      (code', err) `shouldBe` (ExitSuccess, "")
+      same <- (==) <$> BS.readFile (dir </> "compiler.wasm") <*> BS.readFile (dir </> "v0.wasm")
+      same `shouldBe` True
+      names <- lines <$> readFile (dir </> "names")
+      names `shouldBe` compilerModules
 
 spec_compilerCommands :: Spec
 spec_compilerCommands = describe "the commands" $ do
@@ -76,7 +60,7 @@ spec_compilerCommands = describe "the commands" $ do
     withTemporaryDir "primordial-tests-commands" $ \dir -> do
       let write name = BS.writeFile (dir </> name) . encodeUtf8 . T.unlines
           same args  = do
-            results <- for ["v0", "own", "both"] $ \with -> command [] (args <> ["--with", with])
+            results <- for ["v0", "own", "both"] $ \with -> primordial [] (args <> ["--with", with])
             let outcomes = [ (code, T.strip out, T.strip err) | (code, out, err) <- results ]
             outcomes `shouldBe` replicate 3 (fromMaybe (ExitSuccess, "", "") (head outcomes))
             pure (fromMaybe (ExitSuccess, "", "") (head outcomes))
@@ -95,32 +79,44 @@ spec_compilerCommands = describe "the commands" $ do
       (code2, T.isInfixOf "new.prim:4:1: error:" err2) `shouldBe` (ExitFailure 1, True)
       modules <- for ["v0", "own", "both"] $ \with -> do
         let out = dir </> with <> ".wasm"
-        void (command [] ["build", dir </> "p.prim", "-o", out, "--with", with])
+        void (primordial [] ["build", dir </> "p.prim", "-o", out, "--with", with])
         BS.readFile out
       length (ordNub modules) `shouldBe` 1
 
   it "say so if the compilers disagree, and the one in the language counts" $
     withTemporaryDir "primordial-tests-disagree" $ \dir -> do
-      -- Something else than node, which finds errors in every program.
+      -- Something else than v0, which finds errors in every program.
       -- Another process writes it: a file that this one has open can't be run, and processes that are started for other tests in the
       -- meantime would keep it open.
-      written <- readCreateProcessWithExitCode (proc "sh" ["-c", "printf '#!/bin/sh\\necho wrong >&2\\nexit 1\\n' > \"$0\" && chmod +x \"$0\"", dir </> "node"]) ""
+      written <- command [] "sh" ["-c", "printf '#!/bin/sh\\necho wrong >&2\\nexit 1\\n' > \"$0\" && chmod +x \"$0\"", dir </> "wrong"]
       written `shouldBe` (ExitSuccess, "", "")
-      path <- fromMaybe "" <$> lookupEnv "PATH"
-      let with which = command [("PATH", dir <> ":" <> path)] ["check", "examples/basics.prim", "--with", which]
-      (code, out, err) <- with "both"
-      (code, out) `shouldBe` (ExitFailure 1, "")
-      err `shouldSatisfy` T.isInfixOf "in the language itself found errors, but v0 found no errors. The one in the language counts."
-      err `shouldSatisfy` T.isSuffixOf "\nwrong\n"
-      with "v0" >>= (`shouldBe` (ExitSuccess, "ok\n", ""))
-      with "own" >>= (`shouldBe` (ExitFailure 1, "", "wrong\n"))
+      let with exe which = primordial [("PRIMORDIAL_V0", dir </> exe)] ["check", "examples/basics.prim", "--with", which]
+      (code, out, err) <- with "wrong" "both"
+      (code, out) `shouldBe` (ExitSuccess, "ok\n")
+      err `shouldSatisfy` T.isInfixOf "in the language itself found no errors, but v0 found errors. The one in the language counts."
+      with "wrong" "own" >>= (`shouldBe` (ExitSuccess, "ok\n", ""))
+      with "wrong" "v0" >>= (`shouldBe` (ExitFailure 1, "", "wrong\n"))
+      -- It isn't needed.
+      (code', out', err') <- with "missing" "both"
+      (code', out') `shouldBe` (ExitSuccess, "ok\n")
+      err' `shouldSatisfy` T.isPrefixOf "not compared with v0: "
+
+  it "say what is wrong with a command line" $
+    for_ [ (["bake"], "there is no command 'bake'"), (["check"], "it has to be: primordial check FILE"), (["check", "a", "--fast"], "--fast")
+         , (["run", "a"], "it needs --bindings"), (["check", "a", "--with", "x"], "--with has to be 'both', 'own' or 'v0'") ] $ \(args, why) -> do
+      (code, _, err) <- primordial [] args
+      code `shouldBe` ExitFailure 2
+      err `shouldSatisfy` T.isInfixOf why
+
+  it "print a program back" $ do
+    primordial [] ["parse", "examples/Shapes.prim"] >>= \(code, out, _) -> (code, T.isInfixOf "module Shapes (" out) `shouldBe` (ExitSuccess, True)
+    primordial [] ["parse", "--ast", "examples/Shapes.prim"] >>= \(code, out, _) -> (code, T.isPrefixOf "[Module (Just (Header " out) `shouldBe` (ExitSuccess, True)
 
 spec_compilerSwap :: Spec
 spec_compilerSwap = describe "a program that has the compiler in the language itself" $
   for_ ["both", "own"] $ \which -> it (cs ("replaces itself, with " <> which)) $ do
     src <- decodeUtf8 <$> BS.readFile "examples/swap.prim"
-    exe <- primordial
     r <- runProgram src $ T.unlines
       [ "{ \"Out\": { \"interface\": \"console\" }, \"Self\": { \"interface\": \"self\", \"approve\": false },"
-      , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"" <> which <> "\", \"command\": [" <> show exe <> "] } }" ]
+      , "  \"Compiler\": { \"interface\": \"compiler\", \"with\": \"" <> which <> "\" } }" ]
     r `shouldBe` Right "counting by 1: 1 2 3\ncounting by 10: 13 23 33\ndone"

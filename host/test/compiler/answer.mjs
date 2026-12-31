@@ -1,6 +1,6 @@
 // The compiler that is written in the language itself, for the tests in Haskell (test/Primordial/Own.hs):
 //
-//   node answer.mjs DIR        DIR has the compiler (parts.mjs)
+//   node answer.mjs DIR        DIR has the compiler (parts.mjs); "made" is the one of this source (made.mjs)
 //
 // It says "ready" once it has read that. Then there is a request in each line of stdin, as JSON, and for each one, in order, an answer
 // on stdout: a line with its kind and how many bytes it has, and those.
@@ -9,15 +9,17 @@
 //                 what the thread of the compiler takes (compile-thread.mjs), or `wanted` is "value", to run a module
 //                 and show what its main is. `files` has the path and the text of other
 //                 modules by name. `prelude` is one of those below
-// The kinds are bytes, types (one in each line), text (for syntax and tree), value (or the runtime error), errors and failed.
+// The kinds are bytes, types (one in each line), text (for syntax, tree and text), value (or the runtime error), errors and failed.
 
 import { createInterface } from 'node:readline';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
+import { madeCompiler } from '../../made.mjs';
 import { readParts } from '../../parts.mjs';
 import { Program } from '../../program.mjs';
 import { startCompiler, startThread } from '../../thread.mjs';
 
-const parts = await readParts(process.argv[2]);
+const dir = process.argv[2];
+const parts = await readParts(dir === 'made' ? await madeCompiler() : dir);
 
 const preludes = {
   // as programs have it

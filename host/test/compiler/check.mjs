@@ -1,20 +1,20 @@
 // The compiler written in the language itself, in its thread, compared with v0:
-//   PRIMORDIAL=path node --test host/test/compiler/check.mjs
+//   PRIMORDIAL_V0=path node --test host/test/compiler/check.mjs
 // CompilerSpec.hs runs it.
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCompiler } from '../../compiler.mjs';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
+import { madeCompiler } from '../../made.mjs';
 import { nodeHost } from '../../node.mjs';
 import { startCompiler } from '../../thread.mjs';
 
-const command = [process.env.PRIMORDIAL];
-const v0 = createCompiler({ command, with: 'v0' });
-const own = createCompiler({ command, with: 'own' });
+const v0 = createCompiler({ with: 'v0' });
+const own = createCompiler({ with: 'own' });
 after(() => own.close());
 own.prepare();
 
@@ -64,15 +64,16 @@ test('a program that is nested too deeply is a failure of the compiler, and the 
 });
 
 test('a wrong compiler is noticed', async (t) => {
-  // It has a prelude with a definition too many.
+  // The prelude that it has with it has a definition too many.
   const dir = mkdtempSync(join(tmpdir(), 'prim-wrong-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, 'wrong.sh'), '"$PRIMORDIAL" "$@" || exit 1\n[ "$1" != compiler ] || printf "\\ntooMany = 1\\n" >> "$3/Prelude.prim"\n');
-  const wrong = ['sh', join(dir, 'wrong.sh')];
+  cpSync(await madeCompiler(), dir, { recursive: true });
+  appendFileSync(join(dir, 'Prelude.prim'), '\ntooMany = 1\n');
+  const compilerDir = async () => dir;
   const logged = [];
-  const both = createCompiler({ command: wrong }, { log: (line) => logged.push(line) });
+  const both = createCompiler({}, { log: (line) => logged.push(line), compilerDir });
   t.after(() => both.close());
-  const alone = createCompiler({ command: wrong, with: 'own' });
+  const alone = createCompiler({ with: 'own' }, { compilerDir });
   t.after(() => alone.close());
   const wrongly = await outcome(alone, main);
   assert.notEqual(wrongly, await outcome(v0, main));
@@ -87,7 +88,6 @@ test('a wrong compiler is noticed', async (t) => {
 });
 
 test('a stored version that no longer fits the host is compiled by it', async () => {
-  process.env.PRIMORDIAL_COMPILER = process.env.PRIMORDIAL;
   const { platform } = nodeHost({});
   assert.equal((await platform.recompile(main)).hash, await outcome(own, main));
   await assert.rejects(platform.recompile('x = y\n'), (e) => e instanceof Rejected);
@@ -95,19 +95,20 @@ test('a stored version that no longer fits the host is compiled by it', async ()
 
 test('the compilers agree about the chat bot', async (t) => {
   const logged = [];
-  const both = createCompiler({ command }, { log: (line) => logged.push(line) });
+  const both = createCompiler({}, { log: (line) => logged.push(line) });
   t.after(() => both.close());
   assert.equal(await outcome(both, chat.replace('Enter sends', 'Return sends'), chat),
     await outcome(v0, chat.replace('Enter sends', 'Return sends'), chat));
   assert.deepEqual(logged, []);
 });
 
-test('an executable that fails to give the compiler is asked again', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'prim-again-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const mark = join(dir, 'asked');
-  writeFileSync(join(dir, 'again.sh'), `[ -e "${mark}" ] || { touch "${mark}"; echo no >&2; exit 1; }\n"$PRIMORDIAL" "$@"\n`);
-  const again = createCompiler({ command: ['sh', join(dir, 'again.sh')], with: 'own' });
+test('it is asked for again if it could not be had', async (t) => {
+  let asked = 0;
+  const again = createCompiler({ with: 'own' }, { compilerDir: async () => {
+    asked += 1;
+    if (asked === 1) throw new Error('no');
+    return madeCompiler();
+  } });
   t.after(() => again.close());
   assert.equal(await outcome(again, main), 'could not get the compiler: no');
   assert.equal(await outcome(again, main), await outcome(v0, main));

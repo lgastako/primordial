@@ -3,13 +3,15 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readSource } from './files.mjs';
 
 // What its thread is loaded from (compile-thread.mjs).
 export async function readParts(dir) {
-  const read = (name) => fs.readFile(path.join(dir, name), 'utf8');
-  const names = (await read('names')).trim().split('\n');
-  return {
-    module: await fs.readFile(path.join(dir, 'compiler.wasm')),
-    provided: await Promise.all(names.map(async (name) => [name, await read(`${name}.prim`)])),
-  };
+  return { module: await fs.readFile(path.join(dir, 'compiler.wasm')), provided: await readModules(dir) };
+}
+
+// The modules that come with it: the name and source of each.
+export async function readModules(dir) {
+  const names = (await fs.readFile(path.join(dir, 'names'), 'utf8')).trim().split('\n');
+  return Promise.all(names.map(async (name) => [name, await readSource(path.join(dir, `${name}.prim`))]));
 }

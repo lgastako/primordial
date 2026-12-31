@@ -16,12 +16,8 @@ import Control.Lens       ( (^.) )
 import System.Directory   ( doesFileExist
                           , findExecutable
                           )
-import System.Environment ( getExecutablePath
-                          , setEnv
-                          )
-import System.FilePath    ( takeDirectory
-                          , (</>)
-                          )
+import System.Environment ( setEnv )
+import System.FilePath    ( (</>) )
 import Test.Hspec         ( Spec
                           , it
                           , pendingWith
@@ -39,8 +35,6 @@ import Primordial.Run ( runNode )
 -- | A pending test counts as a failure unless this says otherwise.
 test_browser :: IO TestTree
 test_browser = do
-  build <- takeDirectory . takeDirectory <$> getExecutablePath
-  setEnv "PRIMORDIAL" (build </> "primordial" </> "primordial")
   browsers <- traverse found [chromium, firefox]
   localOption TreatPendingAsSuccess <$> testSpec "programs in a web page" (traverse_ spec browsers)
 

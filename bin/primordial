@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+// The command. What it does is in host/cli.mjs; this only sees to it that Node is new enough, so it has to run in old ones, too.
+'use strict';
+
+const major = Number(process.versions.node.split('.')[0]);
+if (major < 22) {
+  console.error(`primordial: node ${process.version} is too old: Node 22 or later is needed (WasmGC)`);
+  process.exit(1);
+}
+import('../host/cli.mjs').then(({ main }) => main(process.argv.slice(2)));

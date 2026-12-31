@@ -82,8 +82,9 @@ export function buildWithBoth(own, v0, disagree, uncompared = () => {}) {
       try {
         if (!other.bytes && !(other.error instanceof Rejected)) {
           await uncompared(other.error.message);
-        } else if (!agree(counts, other)) {
-          await disagree(`${said(counts, 'the one written in the language itself')}, but ${said(other, 'v0')}`, source, base);
+        } else {
+          const what = disagreement(counts, other);
+          if (what) await disagree(what, source, base);
         }
       } catch { /* that it couldn't be reported is no reason to stop */ }
     }
@@ -92,12 +93,21 @@ export function buildWithBoth(own, v0, disagree, uncompared = () => {}) {
   };
 }
 
+// What there is to say if the two didn't make the same, or null. Each is { bytes } or { error }, and has `types` if the bytes are not a
+// module but types.
+export function disagreement(own, v0) {
+  if (agree(own, v0)) return null;
+  if (own.types && v0.types) return 'they give definitions different types';
+  return `${said(own, 'the one written in the language itself')}, but ${said(v0, 'v0')}`;
+}
+
 function agree(a, b) {
   if (a.bytes && b.bytes) return a.bytes.length === b.bytes.length && a.bytes.every((x, i) => x === b.bytes[i]);
   return a.error instanceof Rejected && b.error instanceof Rejected;
 }
 
-function said({ bytes, error }, who) {
+function said({ bytes, error, types }, who) {
+  if (types) return `${who} found no errors`;
   if (bytes) return `${who} made a module of ${bytes.length} bytes`;
   return error instanceof Rejected ? `${who} found errors` : `${who} failed (${error.message})`;
 }
