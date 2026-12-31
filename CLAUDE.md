@@ -662,6 +662,8 @@ to do without v0, in steps, is in git-bug be4b75b.
   - `many`, `separated` and `block` are loops. They are told which tokens begin an item (`beginsPattern` and the like), so
     a new form of pattern, expression or declaration has to be added there, too.
   - Its error messages are its own and aren't compared with v0's.
+- **`Pretty.prim`** is a port of `Primordial.Syntax.Pretty`. Tests see how sources were parsed in what it prints (`syntaxWith` in `Own`), and
+  `host/compile.mjs DIR syntax FILE` prints a program. Of characters that can't be seen, it only escapes control characters.
 - **`Fixity.prim`**: `resolveFixities : Fixities -> Module -> Result FixityError Module`, a port of `Primordial.Syntax.Fixity`. It is given the
   fixities of what the module imports (`Load` does that). Its errors have to be those of v0, word for word.
   Its test has a generator of its own, because generated modules are printed with all parentheses. Right-associative operators use
@@ -709,8 +711,8 @@ to do without v0, in steps, is in git-bug be4b75b.
 - **`Files.prim`** and **`Compile.prim`**: `compileProgram : Base -> Files -> Maybe Old -> String -> Result String Bytes`, with errors as v0 renders them, except
   for the messages of the parser. For the types of `main` and `resume`, `hasType` infers only a small definition that uses them, not the whole program again.
 - **`Join.prim`** is a port of `Primordial.Join`. It can't read files, so it says which one it needs, with a function that goes on when it is given that.
-- **`Endpoint.prim`** has what the host applies, a function from what comes with the compiler, a program and the version before it to the module, its types or
-  the errors, or to the file that it needs next. The host knows the order of the constructors there (`compile-thread.mjs`).
+- **`Endpoint.prim`** has what the host applies, a function from what comes with the compiler, a program and the version before it to the module, its types, its
+  syntax or the errors, or to the file that it needs next. The host knows the order of the constructors there (`compile-thread.mjs`).
 - **`seed/`** is a compiled compiler, with the prelude that it goes with (git-bug be4b75b). `host/bootstrap.mjs` makes the compiler from it: the seed compiles
   `compiler/` to A, A compiles it to B, and B has to compile it to B again. A test sees to it that this is what v0 makes.
   - **Replace the seed only when `compiler/` or `prelude/` is to use something that the seed can't compile**, because each one stays in the history of the
@@ -1224,7 +1226,8 @@ the fake model (`test/Primordial/EffSpec.hs`, `CodegenSpec.hs`). To test the pre
 send the host a request that no program can make, use `runMainInside` and `runProgramInside`: there
 nothing of the prelude is private (`Open` in `test/Primordial/Own.hs`; the executable doesn't offer it).
 Tests of what programs do, and of their errors, use the compiler in the language itself, through `Primordial.Own`, which keeps one Node process
-(`host/test/compiler/answer.mjs`) for it. Only `SelfHosted/` and the tests of single passes use v0. The headless
+(`host/test/compiler/answer.mjs`) for it. Only `SelfHosted/` uses v0, and what needs the generators in
+`Syntax/Gen.hs`. The specs in `Syntax/` and `StrictnessSpec` have the written expectations for single passes, and test the compiler in the language itself. The headless
 terminal's script accepts `{"wait": ms}` and `{"until": "text on screen"}` (prefer it: it is
 faster and doesn't depend on timing, but the text has to stay on the screen for some
 milliseconds), its `answers` are the keys for the approval screen (used up across approvals),

@@ -2,8 +2,8 @@
 //
 //   node compile.mjs DIR WANTED FILE [--since OLD] [--out OUT] [--source SOURCE]
 //
-// DIR has the compiler (parts.mjs), and WANTED is program, module or types (compile-thread.mjs). The module goes
-// to OUT, and the text of all files together to SOURCE; types are printed. It ends with 1 if there are errors in
+// DIR has the compiler (parts.mjs), and WANTED is program, module, types, syntax or tree (compile-thread.mjs). The module goes
+// to OUT, and the text of all files together to SOURCE; the others are printed. It ends with 1 if there are errors in
 // the program, and with 2 if the compiler could not do its work.
 
 import fs from 'node:fs/promises';
@@ -27,6 +27,7 @@ try {
   }, undefined, locate);
   if (answer.note !== undefined) console.error(`not compared with the old version, because it can't be read:\n${answer.note.trim()}`);
   if (answer.types) for (const line of answer.types) console.log(line);
+  if (answer.text !== undefined) process.stdout.write(answer.text.replace(/\n?$/, '\n'));
   if (options.out !== undefined) await fs.writeFile(options.out, answer.bytes);
   if (options.source !== undefined) await fs.writeFile(options.source, answer.source);
 } catch (e) {

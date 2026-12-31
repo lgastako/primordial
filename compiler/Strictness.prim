@@ -8,7 +8,7 @@
 -- program, so functions that call themselves keep what every way through them demands.
 --
 -- The functions here say what comes next instead of returning (see Steps), because Core can be deeply nested.
-module Strictness (Signatures, signatures, Marked(..), Shape(..), mark) where
+module Strictness (Signatures(..), signatures, Marked(..), Shape(..), mark) where
 
 import Core (Prim, CPat(..), Core(..), refutable, forcesPat, boundBy)
 import Map (Map)

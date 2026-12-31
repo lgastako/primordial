@@ -19,6 +19,8 @@ module Primordial.Own
   , compileProgramWith
   , errorsIn
   , errorsOf
+  , syntaxWith
+  , treeWith
   , typesBy
   , typesFrom
   , valueBy
@@ -56,7 +58,7 @@ data Prelude'
 
 data Request = Request
   { prelude :: Prelude'
-  , wanted  :: Text                          -- ^ program, module, types or value
+  , wanted  :: Text                          -- ^ program, module, types, syntax, tree or value
   , file    :: FilePath
   , source  :: Text
   , files   :: [(Text, (FilePath, Text))]    -- ^ those of other modules, by name
@@ -87,6 +89,11 @@ checkProgramSince old path src = typesOf (Request Usual "types" path src [] (Jus
 -- | Given the files of other modules, too.
 checkFiles :: [(Text, (FilePath, Text))] -> FilePath -> Text -> Either Text Types
 checkFiles others path src = typesOf (Request Usual "types" path src others Nothing)
+
+-- | The program with all parentheses that it could have, and its syntax tree. Its names aren't resolved.
+syntaxWith, treeWith :: Prelude' -> FilePath -> Text -> Either Text Text
+syntaxWith with path src = decodeUtf8 <$> answer (Request with "syntax" path src [] Nothing)
+treeWith with path src   = decodeUtf8 <$> answer (Request with "tree" path src [] Nothing)
 
 typesBy :: Compiler -> FilePath -> Text -> Either Text Types
 typesBy which path src = typesFrom which (Request Usual "types" path src [] Nothing)

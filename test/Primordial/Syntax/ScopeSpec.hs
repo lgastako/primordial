@@ -2,74 +2,61 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Primordial.Syntax.ScopeSpec
-  ( prop_totalOnGeneratedModules
-  , spec_scope
+  ( spec_scope
   ) where
 
 import Primordial.Prelude
 
 import Test.Hspec      ( Spec
                        , describe
-                       , expectationFailure
                        , it
                        , shouldBe
-                       )
-import Test.QuickCheck ( Property
-                       , forAll
                        )
 
 import qualified Data.Text as T
 
-import Primordial.Syntax.Gen     ( genModule )
-import Primordial.Syntax.Helpers ( programOf )
-import Primordial.Syntax.Scope   ( builtinScope
-                                 , checkModule
-                                 , renderScopeErrors
-                                 , scopeMessage
-                                 )
+import Primordial.Own ( Prelude'( None )
+                      , checkWith
+                      , errorsIn
+                      )
 
--- | The messages of the scope errors in a module; a parse error shows up as
--- a message too, so it can't go unnoticed.
+-- | The messages of all errors in a module, with nothing but what is built in. Those of later passes, such as wrong types, only come
+-- up if the scope is right.
 messagesOf :: Text -> [Text]
-messagesOf src = case programOf src of
-  Left err -> ["PARSE ERROR: " <> err]
-  Right m  -> map (scopeMessage "t") (checkModule builtinScope m)
+messagesOf src = either (errorsIn "t") (const []) (checkWith None "t" src)
 
 tooLarge :: Text
 tooLarge = "this number is too large for an Int, which goes up to 9223372036854775807"
 
--- | The checker handles every form of syntax: it neither crashes nor loops.
-prop_totalOnGeneratedModules :: Property
-prop_totalOnGeneratedModules = forAll genModule $ \m ->
-  T.length (renderScopeErrors "<generated>" (checkModule builtinScope m)) >= 0
-
 spec_scope :: Spec
 spec_scope = do
   describe "well-scoped programs" $ do
-    -- Without the prelude, its classes and a method of theirs are all that this program lacks.
+    -- Without the prelude, its classes, a method of theirs and what it hides are all that this program lacks.
     it "accepts the example program" $ do
       src <- readFile "examples/basics.prim"
-      messagesOf src `shouldBe` [ "class not in scope: 'Eq'", "class not in scope: 'Show'", "class not in scope: 'Functor'", "variable not in scope: 'map'", "variable not in scope: 'map'" ]
+      messagesOf src `shouldBe` [ "the prelude has no 'length' to hide", "class not in scope: 'Eq'", "class not in scope: 'Show'", "class not in scope: 'Functor'", "variable not in scope: 'map'", "variable not in scope: 'map'" ]
     it "allows top-level definitions to refer to each other in any order" $
       messagesOf "f = g\ng = f\n" `shouldBe` []
     it "allows let and where bindings to be recursive" $
       messagesOf "f = let go = go in go\ng = h\n  where\n    h = k\n    k = h\n" `shouldBe` []
     it "scopes where bindings over every guard" $
-      messagesOf "f x\n  | a = 1\n  | otherwise = b\n  where\n    a = x\n    b = a\n" `shouldBe` []
+      messagesOf "f x\n  | a = b\n  | otherwise = x\n  where\n    a = x\n    b = a\n" `shouldBe` []
     it "scopes the arguments of an equation over its where bindings" $
       messagesOf "f x = y\n  where\n    y = x\n" `shouldBe` []
     it "lets inner bindings shadow outer ones" $
       messagesOf "x = 1\nf x = \\x -> let x = 2 in x\n" `shouldBe` []
     it "lets a module define its own types and values over the built-ins" $
-      messagesOf "data Bool = Yes | No\notherwise = Yes\nf : Bool\nf = otherwise\n" `shouldBe` []
+      messagesOf "import Prelude hiding (Bool(..), otherwise)\ndata Bool = Yes | No\notherwise = Yes\nf : Bool\nf = otherwise\n" `shouldBe` []
     it "allows forward references to types and constructors" $
       messagesOf "f = Mk\ndata T = Mk U\ndata U = U\n" `shouldBe` []
 
   describe "integers" $ do
     it "can be as large as an Int" $
-      messagesOf "f 9223372036854775807 = 0x7fffffffffffffff\n" `shouldBe` []
-    it "can't be larger, in an expression or a pattern" $
-      messagesOf "f 9223372036854775808 = 99999999999999999999\n" `shouldBe` replicate 2 tooLarge
+      messagesOf "f 9223372036854775807 = 0x7fffffffffffffff\nf _ = 1\n" `shouldBe` []
+    it "can't be larger, in an expression or a pattern" $ do
+      messagesOf "f 9223372036854775808 = 9223372036854775808\n" `shouldBe` replicate 2 tooLarge
+      -- One that is larger than that ends the lexer, so only the first is reported.
+      messagesOf "f 9223372036854775809 = 99999999999999999999\n" `shouldBe` [tooLarge]
     it "can be as small as an Int, but not smaller" $ do
       messagesOf "x = -9223372036854775808\n" `shouldBe` []
       messagesOf "x = -9223372036854775809\n" `shouldBe` [tooLarge]
@@ -86,10 +73,7 @@ spec_scope = do
   describe "names that are not in scope" $ do
     it "reports a variable, with its position" $ do
       messagesOf "f = x\n" `shouldBe` ["variable not in scope: 'x'"]
-      case programOf "f = x\n" of
-        Right m -> renderScopeErrors "t.prim" (checkModule builtinScope m)
-          `shouldBe` "t.prim:1:5: error:\n  variable not in scope: 'x'\n"
-        Left err -> expectationFailure (cs err)
+      void (checkWith None "t.prim" "f = x\n") `shouldBe` Left "t.prim:1:5: error:\n  variable not in scope: 'x'"
     it "reports an operator" $
       messagesOf "f = 1 <+> 2\n" `shouldBe` ["operator not in scope: '<+>'"]
     it "reports a backticked identifier as a variable" $
@@ -188,7 +172,7 @@ spec_scope = do
       messagesOf "f y = case y of (x, x) -> x\n" `shouldBe`
         ["conflicting definitions of 'x' (first at 1:18)"]
     it "allows the same variable in different clauses and alternatives" $
-      messagesOf "f x = x\nf y = case y of\n  (x, _) -> x\n  _ -> y\n" `shouldBe` []
+      messagesOf "f x 1 = x\nf x _ = x\ng y = case y of\n  (x, 1) -> x\n  (x, _) -> x\n" `shouldBe` []
     it "reports too many constructor arguments" $
       messagesOf "data T = A Int\nf (A x y) = x\n" `shouldBe`
         ["constructor 'A' should have 1 argument, but has 2"]
@@ -199,7 +183,7 @@ spec_scope = do
       messagesOf "f (True x) = x\n" `shouldBe`
         ["constructor 'True' should have 0 arguments, but has 1"]
     it "checks the arity of cons patterns" $
-      messagesOf "f (x :: xs) = xs\n" `shouldBe` []
+      messagesOf "f (x :: xs) = xs\nf [] = []\n" `shouldBe` []
     it "does not check the arity of constructors used as functions" $
       messagesOf "data T = A Int Int\nf = A 1\n" `shouldBe` []
 

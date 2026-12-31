@@ -70,6 +70,11 @@ spec_selfHostedDeps = describe "built-ins and dependencies in the language itsel
           [ shown builtinPrimTypes, shown builtinDataDecls, shown builtinSigs
           , shown (filter onlyForPrelude (map fst builtinSigs)) ] <> ")" ]
 
+  it "find circles, also of a single node" $ do
+    found <- applied ["Lexer", "Syntax", "Deps"] ["import Deps (components)"]
+      "\\_ -> show (components [('a', 1, [2]), ('b', 2, [3]), ('c', 3, [2]), ('d', 4, [4, 1]), ('e', 5, [9])])" [""]
+    found `shouldBe` Right ["[(['e'], False), (['b', 'c'], True), (['a'], False), (['d'], True)]"]
+
   it "cope with a long chain and a large circle in the stack of a browser" $ do
     found <- applied ["Lexer", "Syntax", "Deps"]
       [ "import Deps (components)", "upTo : Int -> [Int] -> [Int]", "upTo n xs = if n == 0 then xs else upTo (n - 1) (n :: xs)"

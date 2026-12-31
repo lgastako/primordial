@@ -1,5 +1,5 @@
 -- The whole compiler: from the text of a program to a module, or the errors as text, as Primordial.Compile in the Haskell compiler.
-module Compile (prepare, compileModule, compileProgram, typesOf, parseOld, renderProblem, renderWrong) where
+module Compile (prepare, compileModule, compileProgram, typesOf, syntaxOf, parseOld, renderProblem, renderWrong) where
 
 import Bytes (Bytes)
 import Check
@@ -13,7 +13,7 @@ import Load
 import Map
 import NewConstructors (Old, oldVersion)
 import Parser (ParseError(..), parseModules)
-import Syntax (Span(..), Name(..), Type(..), noSpan, preludeModule)
+import Syntax (Module, Span(..), Name(..), Type(..), noSpan, preludeModule)
 import Typecheck (hasType)
 import Types (renderScheme)
 import Unify (TypeError(..))
@@ -53,6 +53,10 @@ typesOf base files old text = mapErr (renderWrong files) (Check.check base old t
   Ok (concatMap (\(name, t) -> case name of
     Global m n | m == c.program -> [n <> " : " <> renderScheme t]
     _ -> []) (Map.toList c.types))
+
+-- The modules of a program as they are written, but for the fixities of operators.
+syntaxOf : Check.Base -> Files -> String -> Result String [Module]
+syntaxOf base files text = mapErr (renderProblem files) (Load.arranged (Check.loadedOf base) text)
 
 -- The version of a program that another is made from, for comparing them. It only has to parse.
 parseOld : Files -> String -> Result String Old

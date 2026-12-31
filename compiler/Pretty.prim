@@ -1,0 +1,301 @@
+-- Printing a syntax tree as source: a port of Primordial.Syntax.Pretty in the Haskell compiler. All operator applications,
+-- negations and annotations are in parentheses, so printing doesn't depend on fixities, and parsing what is printed gives the same tree.
+module Pretty (renderModule, renderModules, renderExpr) where
+
+import Syntax
+  ( Name(..), writtenName, isOperatorName
+  , Module(..), Header(..), Import(..), ImportList(..), Entity(..)
+  , Decl(..), TypeParam(..), ConDecl(..), Assoc(..), OpFixity(..), Clause(..), Rhs(..), Body(..), Guard(..)
+  , Type(..), Pred(..), Pat(..), Expr(..), Stmt(..), CaseAlt(..), Field(..), OpItem(..), Literal(..)
+  )
+
+-- Documents
+
+data Doc
+  = Empty
+  | Text String
+  -- The next line, indented
+  | Line
+  | Beside Doc Doc
+  -- Lines in it are indented by so much more
+  | Nested Int Doc
+  -- Lines in it begin in the column where it begins
+  | Aligned Doc
+
+instance Semigroup Doc where
+  a <> b = Beside a b
+
+infixr 6 <+>
+
+(<+>) : Doc -> Doc -> Doc
+a <+> b = a <> Text " " <> b
+
+joined : Doc -> [Doc] -> Doc
+joined _ [] = Empty
+joined sep (d :: ds) = d <> together (map (\x -> sep <> x) ds)
+
+-- Nested to the right, so that a long list needs no stack.
+together : [Doc] -> Doc
+together = foldr (\d rest -> d <> rest) Empty
+
+commas, spaced, stacked : [Doc] -> Doc
+commas = joined (Text ", ")
+spaced = joined (Text " ")
+stacked = joined Line
+
+parens, brackets, braces : Doc -> Doc
+parens d = Text "(" <> d <> Text ")"
+brackets d = Text "[" <> d <> Text "]"
+braces d = Text "{" <> d <> Text "}"
+
+parensIf : Bool -> Doc -> Doc
+parensIf isSo d = if isSo then parens d else d
+
+-- A loop with a list of what is left, each with its indentation.
+render : Doc -> String
+render doc = go 0 [] [(0, doc)]
+  where
+    go : Int -> [String] -> [(Int, Doc)] -> String
+    go _ found [] = glued (reverse found)
+    go column found ((indent, d) :: rest) = case d of
+      Empty -> go column found rest
+      Text s -> go (column + stringLength s) (s :: found) rest
+      Line -> go indent (concatStrings ("\n" :: replicate indent " ") :: found) rest
+      Beside a b -> go column found ((indent, a) :: (indent, b) :: rest)
+      Nested n a -> go column found ((indent + n, a) :: rest)
+      Aligned a -> go column found ((column, a) :: rest)
+
+-- All of them in one, by gluing neighbours together again and again, or it would take quadratic time.
+glued : [String] -> String
+glued ss = case ss of
+  [] -> ""
+  [s] -> s
+  _ -> glued (pairs [] ss)
+  where
+    pairs found (a :: b :: rest) = (case a <> b of
+      ab -> ab `seq` pairs (ab :: found) rest)
+    pairs found rest = reverse (rest ++ found)
+
+-- Modules
+
+renderModule : Module -> String
+renderModule m = render (moduleDoc m)
+
+-- Several modules, all but the first with headers.
+renderModules : [Module] -> String
+renderModules ms = intercalate "\n" (map renderModule ms)
+
+renderExpr : Expr -> String
+renderExpr e = render (exprDoc e)
+
+-- There are blank lines between declarations, except that a signature stays with the definition after it.
+moduleDoc : Module -> Doc
+moduleDoc (Module header is ds) = headerDoc <> importDocs <> together (declDocs ds) <> Line
+  where
+    headerDoc = case header of
+      Nothing -> Empty
+      Just (Header _ n es) -> Text ("module " <> n <> " ") <> entities es <> Text " where" <> Line <> Line
+    importDocs = case is of
+      [] -> Empty
+      _ -> stacked (map importDoc is) <> Line <> Line
+    importDoc (Import _ n alias items) = Text ("import " <> n) <> (case alias of
+        Nothing -> Empty
+        Just a -> Text (" as " <> a))
+      <> (case items of
+        Openly [] -> Empty
+        Openly es -> Text " " <> entities es
+        Hiding es -> Text " hiding " <> entities es)
+    entities es = parens (commas (map (\(Entity _ n withCons) -> varName n <> (if withCons then Text "(..)" else Empty)) es))
+    declDocs all' = case all' of
+      [] -> []
+      [d] -> [declDoc d]
+      DSig s ns t :: rest@(DFun _ _ _ :: _) -> (declDoc (DSig s ns t) <> Line) :: declDocs rest
+      d :: rest -> (declDoc d <> Line <> Line) :: declDocs rest
+
+-- Declarations
+
+declDoc : Decl -> Doc
+declDoc decl = case decl of
+  DSig _ ns t -> commas (map varName ns) <> Text " : " <> typeDoc t
+  DFun _ n clauses -> stacked (map (clauseDoc n) clauses)
+  DData _ n vs cons ds -> spaced (Text "data" :: name n :: map param vs)
+    <> (if null cons then Empty else Text " = " <> joined (Text " | ") (map con cons))
+    <> (if null ds then Empty else Text " deriving " <> parens (commas (map (\(_, d) -> name d) ds)))
+  DClass _ ctx n v ds -> Text "class " <> context ctx <> name n <+> name v <> members ds
+  DInstance _ _ ctx n t ds -> Text "instance " <> context ctx <> name n <+> typeAt 2 t <> members ds
+  DType _ n vs t -> spaced (Text "type" :: name n :: map param vs) <> Text " = " <> typeDoc t
+  DFixity _ (OpFixity assoc precedence) ns -> Text (keyword assoc <> " " <> showInt precedence <> " ") <> commas (map opName ns)
+  where
+    members ds = case ds of
+      [] -> Empty
+      _ -> Text " where" <> Nested 2 (Line <> stacked (map declDoc ds))
+    param p = case p of
+      AnyParam v -> name v
+      RowParam v -> braces (name v)
+    con (ConDecl _ n fs ts) = case (fs, ts) of
+      (_, [l, r]) | isOperatorName n -> typeAt 1 l <+> name n <+> typeAt 1 r
+      ([], _) -> spaced (name n :: map (typeAt 2) ts)
+      _ -> name n <+> fields (map (\(f, t) -> name f <> Text " : " <> typeDoc t) (zip fs ts))
+    keyword assoc = case assoc of
+      AssocLeft -> "infixl"
+      AssocRight -> "infixr"
+      AssocNone -> "infix"
+
+-- Operators with two arguments are defined infix: x +++ y = ...
+clauseDoc : Name -> Clause -> Doc
+clauseDoc n (Clause _ ps r) = left <> rhs "=" r
+  where
+    left = case ps of
+      [a, b] | isOperatorName n -> patAt 1 a <+> name n <+> patAt 1 b
+      _ -> spaced (varName n :: map (patAt 2) ps)
+
+-- Begins with a space, or with a new line if there are guards.
+rhs : String -> Rhs -> Doc
+rhs sep (Rhs _ body ws) = bodyDoc <> whereDoc
+  where
+    bodyDoc = case body of
+      Unguarded e -> Text (" " <> sep <> " ") <> exprDoc e
+      Guarded gs -> Nested 2 (together (map guardDoc gs))
+    guardDoc (Guard _ c e) = Line <> Text "| " <> exprDoc c <> Text (" " <> sep <> " ") <> exprDoc e
+    whereDoc = case ws of
+      [] -> Empty
+      _ -> Nested 2 (Line <> Text "where" <> Nested 2 (Line <> stacked (map declDoc ws)))
+
+-- Expressions
+
+exprDoc : Expr -> Doc
+exprDoc = exprAt 0
+
+-- Levels: 0 is anything, 1 an operand or a function, which can be an application, and 2 an argument.
+exprAt : Int -> Expr -> Doc
+exprAt level expr = case expr of
+  EVar _ n -> varName n
+  ECon _ n -> varName n
+  ELit _ l -> literal l
+  EApp _ f x -> parensIf (level > 1) (exprAt 1 f <+> exprAt 2 x)
+  ERecord _ n fs -> name n <+> fields (map (field exprDoc) fs)
+  EField _ e n _ -> operand e <> Text "." <> name n
+  EUpdate _ e fs _ -> operand e <+> fields (map (field exprDoc) fs)
+  ELam _ ps b -> parensIf (level > 0) (Text "\\" <> spaced (map (patAt 2) ps) <> Text " -> " <> exprDoc b)
+  ELamCase _ as' -> parensIf (level > 0) (Aligned (Text "\\case" <> alternatives as'))
+  ELet _ ds b -> parensIf (level > 0) (Aligned (Text "let " <> block ds <> Line <> Text "in " <> exprDoc b))
+  EIf _ c t e -> parensIf (level > 0) (Text "if " <> exprDoc c <> Text " then " <> exprDoc t <> Text " else " <> exprDoc e)
+  ECase _ e as' -> parensIf (level > 0) (Aligned (Text "case " <> exprDoc e <> Text " of" <> alternatives as'))
+  EDo _ ss -> parensIf (level > 0) (Aligned (Text "do" <> Nested 2 (together (map (\s -> Line <> stmt s) ss))))
+  ETuple _ es -> parens (commas (map exprDoc es))
+  EList _ es -> brackets (commas (map exprDoc es))
+  EAnn _ e t -> parens (exprAt 1 e <> Text " : " <> typeDoc t)
+  ENeg _ e -> parens (Text "- " <> exprAt 1 e)
+  EOp _ n l r -> parens (exprAt 1 l <+> opName n <+> exprAt 1 r)
+  EOpSeq _ is -> parens (spaced (map (opItem (exprAt 1)) is))
+  where
+    -- Just.f would be a name in a module, and Just { ... } a new record.
+    operand e = case e of
+      ECon _ n | not (isOperatorName n) -> parens (name n)
+      _ -> exprAt 2 e
+    block ds = Aligned (stacked (map declDoc ds))
+    stmt s = case s of
+      SBind _ p e -> patDoc p <> Text " <- " <> exprDoc e
+      SLet _ ds -> Text "let " <> block ds
+      -- Its 'in' would be a statement of its own.
+      SExpr _ e@(ELet _ _ _) -> exprAt 1 e
+      SExpr _ e -> exprDoc e
+    alternatives as' = Nested 2 (together (map (\(CaseAlt _ p r) -> Line <> patDoc p <> rhs "->" r) as'))
+
+opItem : (a -> Doc) -> OpItem a -> Doc
+opItem f item = case item of
+  OpOperand x -> f x
+  OpOperator _ n -> opName n
+  OpNegate _ -> Text "-"
+
+-- Patterns
+
+patDoc : Pat -> Doc
+patDoc = patAt 0
+
+-- Levels: 0 is anything, 1 the application of a constructor, 2 an argument.
+patAt : Int -> Pat -> Doc
+patAt level pat = case pat of
+  PVar _ n -> name n
+  PWild _ -> Text "_"
+  PAs _ n p -> name n <> Text "@" <> patAt 2 p
+  PLit _ l -> literal l
+  PCon _ n [] -> varName n
+  PCon _ n [l, r] | isOperatorName n -> parens (patAt 1 l <+> name n <+> patAt 1 r)
+  PCon _ n ps -> parensIf (level > 1) (spaced (name n :: map (patAt 2) ps))
+  PRecord _ n fs -> name n <+> fields (map (field patDoc) fs)
+  PTuple _ ps -> parens (commas (map patDoc ps))
+  PList _ ps -> brackets (commas (map patDoc ps))
+  POpSeq _ is -> parens (spaced (map (opItem (patAt 1)) is))
+
+-- Records
+
+fields : [Doc] -> Doc
+fields fs = Text "{ " <> commas fs <> Text " }"
+
+field : (a -> Doc) -> Field a -> Doc
+field f (Field _ n x) = name n <> Text " = " <> f x
+
+-- Types
+
+typeDoc : Type -> Doc
+typeDoc = typeAt 0
+
+-- Levels: 0 is anything, 1 an application, 2 an argument.
+typeAt : Int -> Type -> Doc
+typeAt level type' = case type' of
+  TVar _ n -> name n
+  TCon _ n -> name n
+  TApp _ f x -> parensIf (level > 1) (typeAt 1 f <+> typeAt 2 x)
+  TFun _ a b -> parensIf (level > 0) (typeAt 1 a <> Text " -> " <> typeAt 0 b)
+  TTuple _ ts -> parens (commas (map typeDoc ts))
+  TList _ t -> brackets (typeDoc t)
+  TQual _ ctx t -> parensIf (level > 0) (context ctx <> typeDoc t)
+  TRow _ ls r -> braces (commas (map typeDoc ls) <> (case r of
+    Nothing -> Empty
+    Just t -> Text " | " <> typeDoc t))
+
+-- With a space after it, if there is one.
+context : [Pred] -> Doc
+context ctx = case ctx of
+  [] -> Empty
+  [c] -> single c <> Text " => "
+  _ -> parens (commas (map single ctx)) <> Text " => "
+  where
+    single (Pred _ n t) = name n <+> typeAt 2 t
+
+-- Names and literals
+
+name : Name -> Doc
+name n = Text (writtenName n)
+
+-- Where a value belongs: operators get parentheses, (+).
+varName : Name -> Doc
+varName n = parensIf (isOperatorName n) (name n)
+
+-- Where an operator belongs: other names get backticks, `div`.
+opName : Name -> Doc
+opName n = if isOperatorName n then name n else Text ("`" <> writtenName n <> "`")
+
+-- The smallest Int stands for the number without the minus sign (see Lexer).
+literal : Literal -> Doc
+literal l = case l of
+  LInt i -> Text (if i < 0 then "9223372036854775808" else showInt i)
+  LChar c -> Text ("'" <> escaped '\'' c <> "'")
+  LString s -> Text (glued (("\"" :: map (escaped '"') (unpack s)) ++ ["\""]))
+
+-- With the escapes that the lexer knows. Other than in the Haskell compiler, characters after the control characters stay as they
+-- are, also invisible ones.
+escaped : Char -> Char -> String
+escaped quote c
+  | c == quote || c == '\\' = pack ['\\', c]
+  | c == '\n' = "\\n"
+  | c == '\t' = "\\t"
+  | c == '\r' = "\\r"
+  | c < ' ' || c >= '\u{7f}' && c < '\u{a0}' = "\\u{" <> hex (ord c) <> "}"
+  | otherwise = charToString c
+
+hex : Int -> String
+hex n = (if n < 16 then "" else hex (n `div` 16)) <> charToString (chr (if d < 10 then d + 48 else d + 87))
+  where
+    d = n `mod` 16

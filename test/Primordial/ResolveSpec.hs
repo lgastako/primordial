@@ -19,12 +19,12 @@ import Test.Hspec ( Expectation
 import qualified Data.ByteString as BS
 import qualified Data.Text       as T
 
-import Primordial.Compile ( parseWithPrelude )
-import Primordial.Own     ( checkProgram
+import Primordial.Own     ( Prelude'( Usual )
+                          , checkProgram
                           , compileProgram
+                          , syntaxWith
                           )
 import Primordial.Run     ( runMain )
-import Primordial.Syntax.Pretty ( renderModules )
 
 gives :: [Text] -> Text -> Expectation
 gives src expected = runMain (T.unlines src) >>= (`shouldBe` Right expected)
@@ -84,7 +84,7 @@ spec_resolve = do
       [ "f : Bool -> Int", "f otherwise", "  | otherwise = 1" ] `rejected` "non-exhaustive"
 
   describe "fixity" $ do
-    let shown src = renderModules <$> parseWithPrelude "t" (T.unlines src)
+    let shown src = syntaxWith Usual "t" (T.unlines src)
     it "comes with the prelude's operators" $
       shown [ "x = a <> b <> c $! d" ] `shouldBe` Right "x = ((a <> (b <> c)) $! d)\n"
     it "belongs to a definition, not to the operator's name" $ do

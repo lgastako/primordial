@@ -3,7 +3,7 @@
 --
 -- Some modules come with the compiler: the prelude, which every program uses, and libraries, for programs that
 -- import them. They can't be embedded here, so their sources have to be given.
-module Load (Problem(..), Provided(..), Base, prepare, preludeOf, librariesOf, Program(..), load) where
+module Load (Problem(..), Provided(..), Base, prepare, preludeOf, librariesOf, Program(..), load, arranged) where
 
 import Errors (ScopeError(..), inOrder)
 import Fixity (FixityError, resolveFixities)
@@ -123,6 +123,17 @@ misnamed ours ms = go Set.empty ms
       Just (Header s n _) | Set.member n seen || elem n ours -> [ScopeError s ("there is already a module '" <> n <> "'"
         <> (if elem n ours then ", which comes with the compiler" else ""))]
       _ -> []) ++ go (Set.insert (nameOfModule m) seen) rest
+
+-- The modules of a program to show its syntax. Their names aren't resolved; what they import only matters for the fixities of
+-- operators.
+arranged : Base -> String -> Result Problem [Module]
+arranged base source = do
+  flat <- mapErr (NotParsed Nothing) (parseModules source)
+  libs <- needed base.libraries (concatMap imports flat)
+  let exports = Map.union (Map.fromList (map (\(n, p) -> (n, p.exports)) libs)) (Map.fromList (map (\m -> (nameOfModule m, snd' (Resolve.exportsOf m))) flat))
+  each (\m@(Module _ is _) -> mapErr (NotArranged Nothing) (resolveFixities (snd' (Resolve.imported base.prelude.exports exports is)).fixities m)) flat
+  where
+    snd' (_, b) = b
 
 -- For all in a list, up to the first problem.
 each : (a -> Result e b) -> [a] -> Result e [b]

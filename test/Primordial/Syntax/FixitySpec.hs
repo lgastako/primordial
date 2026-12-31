@@ -14,15 +14,11 @@ import Test.Hspec ( Spec
                   , shouldSatisfy
                   )
 
-import qualified Data.Text as T
-
 import Primordial.Syntax.Helpers ( exprAs
+                                 , failsWith
                                  , moduleAs
                                  , patAs
                                  )
-
-failsWith :: Text -> Either Text a -> Bool
-failsWith msg = either (T.isInfixOf msg) (const False)
 
 spec_fixity :: Spec
 spec_fixity = do

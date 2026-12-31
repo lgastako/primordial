@@ -1,51 +1,49 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Shared helpers for syntax tests: parse, resolve fixities, and render back
--- to (fully parenthesised) source, so expectations read like source code.
+-- | Parsing small sources in tests, with the compiler in the language itself and nothing but what is built in.
 module Primordial.Syntax.Helpers
   ( exprAs
+  , failsWith
   , moduleAs
   , patAs
-  , programOf
+  , treeAs
   ) where
 
 import Primordial.Prelude
 
-import Text.Megaparsec ( errorBundlePretty )
+import qualified Data.Text as T
 
-import Primordial.Syntax        ( parseProgram
-                                , renderSyntaxError
-                                )
-import Primordial.Syntax.AST    ( Module )
-import Primordial.Syntax.Fixity ( defaultFixities
-                                , resolveExpr
-                                , resolvePat
-                                )
-import Primordial.Syntax.Parser ( parseExpr
-                                , parsePat
-                                )
-import Primordial.Syntax.Pretty ( prettyExpr
-                                , prettyPat
-                                , render
-                                , renderModule
-                                )
+import Primordial.Own ( Prelude'( None )
+                      , syntaxWith
+                      , treeWith
+                      )
 
--- | Parse and resolve an expression, then render it; errors as text.
-exprAs :: Text -> Either Text Text
-exprAs src = do
-  e  <- first (cs . errorBundlePretty) (parseExpr "<test>" src)
-  e' <- first show (resolveExpr defaultFixities e)
-  pure (render (prettyExpr e'))
+-- | An expression or a pattern printed back, with all parentheses; or the errors. Both are put into a definition.
+exprAs, patAs :: Text -> Either Text Text
+exprAs src = within "it = " <$> moduleAs ("it =\n" <> indented 2 src <> "\n")
+patAs src  = T.dropEnd 5 . within "       " . T.drop 1 . T.dropWhile (/= '\n') <$> moduleAs ("it = \\case\n" <> indented 2 (src <> " -> 1") <> "\n")
 
-patAs :: Text -> Either Text Text
-patAs src = do
-  p  <- first (cs . errorBundlePretty) (parsePat "<test>" src)
-  p' <- first show (resolvePat defaultFixities p)
-  pure (render (prettyPat p'))
+indented :: Int -> Text -> Text
+indented k = T.intercalate "\n" . map (T.replicate k " " <>) . T.splitOn "\n"
 
-programOf :: Text -> Either Text Module
-programOf = first (renderSyntaxError "<test>") . parseProgram "<test>"
+-- | What comes after this, without the indentation that it gives the other lines.
+within :: Text -> Text -> Text
+within before = T.intercalate "\n" . map (T.drop (T.length before)) . T.lines
 
+-- | The modules of a source, printed back.
 moduleAs :: Text -> Either Text Text
-moduleAs = map renderModule . programOf
+moduleAs = syntaxWith None "t"
+
+-- | Its syntax tree, without the places.
+treeAs :: Text -> Either Text Text
+treeAs = map (withoutSpans . T.strip) . treeWith None "t"
+  where
+    -- Most are the argument of a constructor, and some are in a tuple with a name.
+    withoutSpans = T.replace "(#, " "(" . T.replace " (#)" "" . T.concat . pieces
+    pieces t = case T.breakOn "Span (Place " t of
+      (a, b) | T.null b  -> [a]
+             | otherwise -> a : "#" : pieces (T.drop 1 (T.dropWhile (/= ')') (T.drop 1 (T.dropWhile (/= ')') b))))
+
+failsWith :: Text -> Either Text a -> Bool
+failsWith why = either (T.isInfixOf why) (const False)

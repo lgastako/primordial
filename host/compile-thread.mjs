@@ -9,7 +9,7 @@
 //       { ..., file, baseFile }         the same if they are only the files with these paths, which can
 //                                       import modules that are in other files
 //       { found }                       the file that was needed, as [path, text], or null if there is none
-// Out:  { ready }, { bytes, source, note }, { types }, { errors }, or { failed } if the compiler itself trapped
+// Out:  { ready }, { bytes, source, note }, { types }, { text }, { errors }, or { failed } if the compiler itself trapped
 //       { needs: [file, name] }         the module that the program in this file imports. It goes on with { found }.
 //
 // `source` is the text of all files together. A note says why the program was not compared with the one it was
@@ -18,7 +18,7 @@
 import { Runtime } from './wasm.mjs';
 import { arrayToList, listToArray } from './wire.mjs';
 
-const WANTED = ['program', 'module', 'types'];
+const WANTED = ['program', 'module', 'types', 'syntax', 'tree'];
 
 let rt;
 let compile;   // what is left of the function once it has the prelude and the libraries
@@ -59,7 +59,7 @@ const sourceOf = (text, file) => (file === undefined
 const maybe = (value) => (value === null ? rt.mkCon(0) : rt.mkCon(1, [value]));
 
 // data Answer = Wrong String | Needs String String (Maybe (String, String) -> Answer)
-//             | Made Bytes String (Maybe String) | Typed [String]
+//             | Made Bytes String (Maybe String) | Typed [String] | Written String
 // and data Bytes = Bytes String, where any bytes can be in the string.
 function answered(answer) {
   goOn = null;
@@ -77,6 +77,7 @@ function answered(answer) {
         ...(rt.tag(note) === 1 ? { note: rt.str(rt.field(note, 0)) } : {}),
       };
     }
-    default: return { types: listToArray(rt, field(0)).map((line) => rt.str(line)) };
+    case 3: return { types: listToArray(rt, field(0)).map((line) => rt.str(line)) };
+    default: return { text: rt.str(field(0)) };
   }
 }

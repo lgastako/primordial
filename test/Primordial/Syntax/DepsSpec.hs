@@ -7,92 +7,70 @@ module Primordial.Syntax.DepsSpec
 
 import Primordial.Prelude
 
-import Test.Hspec ( Spec
+import Test.Hspec ( Expectation
+                  , Spec
                   , describe
                   , it
                   , shouldBe
                   )
 
-import qualified Data.Set as Set
+import qualified Data.Text as T
 
-import Primordial.Syntax.AST     ( Decl( DFun )
-                                 , Module( Module )
-                                 , unName
-                                 )
-import Primordial.Syntax.Deps    ( BindGroup( BindGroup )
-                                 , bindingGroups
-                                 , freeVars
-                                 )
-import Primordial.Syntax.Fixity  ( defaultFixities
-                                 , resolveExpr
-                                 )
-import Primordial.Syntax.Helpers ( programOf )
-import Primordial.Syntax.Parser  ( parseExpr )
+import Primordial.SelfHosted.Run ( applied )
 
-import Text.Megaparsec ( errorBundlePretty )
-
--- | The binding groups of a module: the (sorted) names in each, and whether
--- the group is recursive.
-groupsOf :: Text -> Either Text [([Text], Bool)]
-groupsOf src = do
-  Module _ _ ds <- programOf src
-  pure [ (sort [ unName n | DFun _ n _ <- gds ], r) | BindGroup gds r <- bindingGroups ds ]
-
-freeVarsOf :: Text -> Either Text [Text]
-freeVarsOf src = do
-  e  <- first (cs . errorBundlePretty) (parseExpr "<test>" src)
-  e' <- first show (resolveExpr defaultFixities e)
-  pure (map unName (Set.toList (freeVars e')))
+-- | What this function, from declarations to a string, makes of some sources.
+finds :: Text -> [(Text, Text)] -> Expectation
+finds function cases = do
+  found <- applied ["Lexer", "Syntax", "Parser", "Fixity", "Deps"]
+    [ "import Deps (bindingGroups, usedOf)", "import Fixity (defaultFixities, resolveFixities)", "import List", "import Parser (parseModules)", "import Set"
+    , "import Syntax (Module(..), Decl(..), Name(..), unName)"
+    , "declarations : String -> [Decl]"
+    , "declarations src = case parseModules src of"
+    , "  Ok (m :: _) -> (case resolveFixities defaultFixities m of"
+    , "    Ok (Module _ _ ds) -> ds"
+    , "    Err _ -> [])"
+    , "  _ -> []"
+    , "groups : [Decl] -> String"
+    , "groups ds = intercalate \", \" (map (\\g -> intercalate \" \" (List.sort (concatMap (\\case"
+    , "  DFun _ n _ -> [unName n]"
+    , "  _ -> []) g))) (bindingGroups ds))"
+    , "free : [Decl] -> String"
+    , "free ds = intercalate \" \" (map unName (concatMap (\\d -> Set.toList (usedOf (Set.fromList (map Name candidates)) d)) ds))"
+    , "candidates : [String]"
+    , "candidates = [" <> T.intercalate ", " [ "\"" <> v <> "\"" | v <- T.words "a b c f g h i p q r s t w x y z + > Just" ] <> "]" ]
+    ("(\\s -> " <> function <> " (declarations s))") (map fst cases)
+  map (zip (map fst cases)) found `shouldBe` Right cases
 
 spec_deps :: Spec
 spec_deps = do
+  -- The sorted names of each group, one after another.
   describe "binding groups" $ do
-    it "puts a binding after the bindings it uses" $
-      groupsOf "a = b\nb = c\nc = 1\n" `shouldBe`
-        Right [(["c"], False), (["b"], False), (["a"], False)]
-    it "marks a self-recursive binding as recursive" $
-      groupsOf "f n = f n\n" `shouldBe` Right [(["f"], True)]
-    it "groups mutually recursive bindings, before their users" $
-      groupsOf "main = isEven 1\nisEven n = isOdd n\nisOdd n = isEven n\n" `shouldBe`
-        Right [(["isEven", "isOdd"], True), (["main"], False)]
-    it "keeps unrelated bindings in separate groups" $
-      fmap length (groupsOf "a = 1\nb = 2\nc = 3\n") `shouldBe` Right 3
-    it "counts a use inside a where block or a guard" $ do
-      -- f uses g in a guard and h in a where block, so it comes last.
-      let groups = groupsOf "f x\n  | g x = 1\n  where\n    y = h\nh = 2\ng _ = True\n"
-      fmap (lastMay . map fst) groups `shouldBe` Right (Just ["f"])
-      fmap (sort . map fst) groups `shouldBe` Right [["f"], ["g"], ["h"]]
-    it "ignores references to bindings that have a type signature" $
-      -- f is signed, so g's use of it is no dependency, and the pair isn't a cycle.
-      groupsOf "f : Int\nf = g\ng = f\n" `shouldBe`
-        Right [(["g"], False), (["f"], False)]
-    it "does not count a self-reference to a signed binding as recursion" $
-      groupsOf "f : Int -> Int\nf n = f n\n" `shouldBe` Right [(["f"], False)]
-    it "does not count a shadowed name as a dependency" $
-      fmap sort (groupsOf "f = 1\ng f = f\nh = let f = 2 in f\nk = \\f -> f\nm = case 1 of f -> f\n")
-        `shouldBe` Right [(["f"], False), (["g"], False), (["h"], False), (["k"], False), (["m"], False)]
-    it "does not count a name shadowed by a where binding as a dependency" $
-      fmap sort (groupsOf "f = 1\ng = f\n  where\n    f = 2\n") `shouldBe`
-        Right [(["f"], False), (["g"], False)]
-    it "counts an operator as a dependency" $
-      groupsOf "(+++) a b = a\nf = 1 +++ 2\n" `shouldBe`
-        Right [(["+++"], False), (["f"], False)]
+    it "come after those that they use, with those that use each other in one" $ finds "groups"
+      [ ("a = b\nb = c\nc = 1\n", "c, b, a")
+      , ("f n = f n\n", "f")
+      , ("main = isEven 1\nisEven n = isOdd n\nisOdd n = isEven n\n", "isEven isOdd, main")
+      -- f uses g in a guard and h in a where block.
+      , ("f x\n  | g x = 1\n  where\n    y = h\nh = 2\ng _ = True\n", "h, g, f")
+      , ("(+++) a b = a\nf = 1 +++ 2\n", "+++, f") ]
+    it "don't count references to what has a signature" $ finds "groups"
+      [ ("f : Int\nf = g\ng = f\n", "g, f")
+      , ("f, g : Int\nf = g\ng = f\nh = f\n", "h, g, f") ]
+    -- If these counted, each would be in one group with f.
+    it "don't count other things of the same name" $ finds "groups"
+      [ ("f = g\ng f = f\n", "g, f")
+      , ("f = h\nh = let f = 2 in f\n", "h, f")
+      , ("f = k\nk = \\f -> f\n", "k, f")
+      , ("f = m\nm = case 1 of f -> f\n", "m, f")
+      , ("f = g\ng = f\n  where\n    f = 2\n", "g, f") ]
+  -- All that these definitions use, in alphabetical order.
   describe "free variables" $ do
-    it "includes variables and operators" $
-      freeVarsOf "x + f y" `shouldBe` Right ["+", "f", "x", "y"]
-    it "excludes constructors" $
-      freeVarsOf "Just x" `shouldBe` Right ["x"]
-    it "excludes variables bound by a lambda" $
-      freeVarsOf "\\x (Just y) -> x + y + z" `shouldBe` Right ["+", "z"]
-    it "excludes let bindings, which are recursive" $
-      freeVarsOf "let f = g f\n    h = 1\nin f h i" `shouldBe` Right ["g", "i"]
-    it "excludes case alternatives' variables" $
-      freeVarsOf "case x of\n  Just y | y > z -> y\n  _ -> w" `shouldBe`
-        Right [">", "w", "x", "z"]
-    it "excludes where bindings, which scope over the guards" $
-      freeVarsOf "case x of\n  y | p -> q\n    | r -> s\n    where\n      p = y\n      q = t\n"
-        `shouldBe` Right ["r", "s", "t", "x"]
-    it "looks inside annotations, tuples and lists" $
-      freeVarsOf "([a], (b, c) : T)" `shouldBe` Right ["a", "b", "c"]
-    it "excludes backticked constructors" $
-      freeVarsOf "a `Cons` b" `shouldBe` Right ["a", "b"]
+    it "are variables and operators, but not constructors" $ finds "free"
+      [ ("it = x + f y\n", "+ f x y")
+      , ("it = Just x\n", "x")
+      , ("it = ([a], (b, c) : T)\n", "a b c") ]
+    it "are not bound further inside" $ finds "free"
+      [ ("it = \\x (Just y) -> x + y + z\n", "+ z")
+      , ("it = let f = g f\n         h = 1\n     in f h i\n", "g i")
+      , ("it = case x of\n  Just y | y > z -> y\n  _ -> w\n", "> w x z")
+      -- A where block scopes over the guards.
+      , ("it = case x of\n  y | p -> q\n    | r -> s\n    where\n      p = y\n      q = t\n", "r s t x") ]

@@ -4,7 +4,7 @@
 -- What comes with the compiler is checked only once, each module by itself, and what others have to know about it is kept. The Haskell
 -- compiler checks it together with each program. That makes no difference: all definitions in it have signatures, so nothing about them depends on
 -- how they are used, and nothing in a program can refer to one before its type is known. (SelfHosted/TypecheckSpec sees to that.)
-module Check (Checked(..), Wrong(..), Base, prepare, check) where
+module Check (Checked(..), Wrong(..), Base, prepare, loadedOf, check) where
 
 import Elaborate (Pieces, assemble)
 import Errors (ScopeError)
@@ -80,6 +80,10 @@ partsOf libraries ps = go [] ps
 
 inScope : Context -> [Part] -> Context
 inScope after parts = foldl (\c p -> both p.found.context c) after parts
+
+-- For reading a program without checking it.
+loadedOf : Base -> Load.Base
+loadedOf base = base.loaded
 
 -- Given what comes with the compiler, and the version that the program was made from, if there is one.
 check : Base -> Maybe Old -> String -> Result Wrong Checked

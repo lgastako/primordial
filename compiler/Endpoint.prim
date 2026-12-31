@@ -5,6 +5,7 @@ import Bytes (Bytes)
 import Compile
 import Files (oneFile)
 import Join (Joined(..), Search(..))
+import Pretty (renderModules)
 
 -- The host knows the order of the constructors of these three.
 
@@ -15,6 +16,10 @@ data Wanted
   | AnyModule
   -- Only the types of the definitions
   | Types
+  -- The program with all parentheses that it could have
+  | Parenthesised
+  -- Its syntax tree
+  | Tree
   deriving (Eq)
 
 data Source
@@ -30,6 +35,7 @@ data Answer
   -- The module, the text that it was made from, and why it wasn't compared with the old version, if that can't be read.
   | Made Bytes String (Maybe String)
   | Typed [String]
+  | Written String
 
 -- Given the source of the prelude, and the names and sources of the libraries, those first that others import. What that gives can be
 -- used again and again, with a program and perhaps the version that it was made from.
@@ -43,7 +49,7 @@ main prelude libraries = case Compile.prepare prelude libraries of
       Just o -> whole o (\j -> case j >>= (\before -> Compile.parseOld before.files before.text) of
         Ok before -> answer base wanted program (Just before) Nothing
         -- The language may have changed since then, which is no reason not to go on.
-        Err e | wanted /= Types -> answer base wanted program Nothing (Just e)
+        Err e | wanted == AProgram || wanted == AnyModule -> answer base wanted program Nothing (Just e)
               | otherwise -> Wrong e))
   where
     answer base wanted program old unread = case wanted of
@@ -52,10 +58,15 @@ main prelude libraries = case Compile.prepare prelude libraries of
         Types -> (case Compile.typesOf base program.files old program.text of
           Err e -> Wrong e
           Ok lines -> Typed lines)
+        Parenthesised -> written renderModules
+        Tree -> written show
       where
         made result = case result of
           Err e -> Wrong e
           Ok bytes -> Made bytes program.text unread
+        written f = case Compile.syntaxOf base program.files program.text of
+          Err e -> Wrong e
+          Ok ms -> Written (f ms)
 
 -- Goes on with the joined files of a program, or what is wrong with them.
 whole : Source -> (Result String Joined -> Answer) -> Answer

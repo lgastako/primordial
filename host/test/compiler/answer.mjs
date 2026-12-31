@@ -9,7 +9,7 @@
 //                 what the thread of the compiler takes (compile-thread.mjs), or `wanted` is "value", to run a module
 //                 and show what its main is. `files` has the path and the text of other
 //                 modules by name. `prelude` is one of those below
-// The kinds are bytes, types (one in each line), value (or the runtime error), errors and failed.
+// The kinds are bytes, types (one in each line), text (for syntax and tree), value (or the runtime error), errors and failed.
 
 import { createInterface } from 'node:readline';
 import { OwnCompiler, Rejected } from '../../compiling.mjs';
@@ -57,8 +57,9 @@ async function valueOf(bytes) {
 
 async function answer({ prelude, files, wanted, ...message }) {
   try {
-    const { bytes, types } = await compilers[prelude].run({ ...message, wanted: wanted === 'value' ? 'module' : wanted, baseFile: 'old' }, undefined, async (_, name) => files[name] ?? null);
+    const { bytes, types, text } = await compilers[prelude].run({ ...message, wanted: wanted === 'value' ? 'module' : wanted, baseFile: 'old' }, undefined, async (_, name) => files[name] ?? null);
     if (wanted === 'value') return ['value', await valueOf(bytes)];
+    if (text !== undefined) return ['text', text];
     return types ? ['types', types.join('\n')] : ['bytes', bytes];
   } catch (e) {
     return [e instanceof Rejected ? 'errors' : 'failed', e.message];
