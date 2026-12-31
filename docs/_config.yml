@@ -1,0 +1,7 @@
+# The site, which GitHub Pages builds from this directory with Jekyll.
+title: primordial
+description: A pure, lazy, Haskell-like language for programs that rewrite themselves while they run.
+repo_url: https://github.com/lgastako/primordial
+theme: null
+exclude:
+  - providers.md

@@ -8,6 +8,7 @@ and this project adheres to the
 
 ## Unreleased
 
+- A site for the language, in `docs/`, for GitHub Pages.
 - **Changed:** the command is `bin/primordial`, a Node script that uses this source directory. It makes the compiler from its source
   when that has changed.
 - **Removed:** the compiler in Haskell, and with it the comparison of the two: `--with`, and `"with"` and `"command"` in the bindings

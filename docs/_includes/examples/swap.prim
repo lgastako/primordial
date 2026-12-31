@@ -1,0 +1,48 @@
+-- The page shows what is between the two lines of dashes. SiteSpec runs all of it.
+
+type Powers = {Console, Self, Compiler}
+
+main : Resolver -> Eff Powers ()
+main res = count res 0
+
+count : Resolver -> Int -> Eff Powers ()
+count res total = do
+  console <- resolve res console "Out"
+  me <- resolve res self "Self"
+  compiler <- resolve res compiler "Compiler"
+  case (console, me, compiler) of
+    (Ok out, Ok s, Ok c) -> do
+      consolePrint out ("total: " <> showInt (total + step))
+      if step == 1 then improve s c (total + step) >>= consolePrint out else pure ()
+    _ -> pure ()
+
+edit : String -> String
+edit source = intercalate "\n" (map faster (splitLines source))
+
+faster : String -> String
+faster line = if line == "step = 1" then "step = 10" else line
+
+----------------------------------------
+step : Int
+step = 1
+
+-- Edit our own source, compile it, and become the result.
+improve : Handle Self -> Handle Compiler -> Int -> Eff Powers String
+improve me compiler total = do
+  source <- selfSource me
+  compileSource compiler (edit (fromMaybe "" source)) >>= \case
+    Err (CompileError e) -> pure e
+    Ok new -> do
+      SwapError e <- selfSwap me new (WInt total)
+      pure ("still the old version: " <> e)
+
+-- The new version takes over here, with the old one's total.
+resume : Resolver -> Wire -> Eff Powers ()
+resume res state = resolve res self "Self" >>= \case
+  Err _ -> pure ()
+  Ok me -> case state of
+    WInt total -> do
+      selfConfirm me
+      count res total
+    _ -> selfDecline me "the state is not a number"
+----------------------------------------

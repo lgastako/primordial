@@ -51,6 +51,7 @@ test-suite primordial-test
       Primordial.SelfHosted.Run
       Primordial.SelfHosted.SeedSpec
       Primordial.SelfHosted.Typed
+      Primordial.SiteSpec
       Primordial.SwapSpec
       Primordial.Syntax.DepsSpec
       Primordial.Syntax.FixitySpec

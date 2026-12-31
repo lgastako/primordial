@@ -1,0 +1,10 @@
+data Shape
+  = Circle Int
+  | Rectangle Int Int
+  | Triangle Int Int
+  deriving (Eq, Show)
+
+area : Shape -> Int
+area = \case
+  Circle r -> 3 * r * r
+  Rectangle w h -> w * h

@@ -1,0 +1,27 @@
+-- The page shows what is between the two lines of dashes. SiteSpec runs all of it.
+
+import Map (Map)
+
+main : Resolver -> Eff {Console} ()
+main res = resolve res console "Out" >>= \case
+  Err _ -> pure ()
+  Ok out -> do
+    let plots = [Plot { crop = "beans", width = 3, height = 4 }, widen 2 (Plot "beans" 1 2), Plot "maize" 5 5]
+    consolePrint out (show (Map.toList (harvest plots)))
+
+----------------------------------------
+data Plot = Plot { crop : String, width : Int, height : Int }
+  deriving (Eq, Show)
+
+area : Plot -> Int
+area p = p.width * p.height
+
+widen : Int -> Plot -> Plot
+widen n p = p { width = p.width + n }
+
+-- How much of each crop there is.
+harvest : [Plot] -> Map String Int
+harvest = foldl add Map.empty
+  where
+    add seen p = Map.insertWith (+) p.crop (area p) seen
+----------------------------------------

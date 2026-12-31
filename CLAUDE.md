@@ -1187,3 +1187,13 @@ key events, clipboard and input method in both. `BrowserSpec.hs` runs them, or r
 browser that isn't installed (`firefox-esr` in Debian). Tests that use the clipboard or an input method
 have to run one after the other. Every wait needs a deadline (`page.until`, `page.holds`), or a failure
 hangs the suite. Safari was only tried by hand (2026-12-29), without an input method.
+
+## The site (`docs/`)
+
+One page, which GitHub Pages builds with its own Jekyll from `docs/` on `main`, so only the plugins that it allows work. There is no theme.
+
+- **The programs on the page are files in `docs/_includes/examples/`**, and `SiteSpec` runs them. Of a file with two lines of dashes the
+  page shows only what is between them. What they print is written in `index.html`; change it together with `SiteSpec`.
+- They are highlighted as Haskell, by Rouge, when the page is built. The colours of its classes are in `assets/site.css`.
+- `docs/providers.md` isn't part of the site (`exclude` in `_config.yml`). A new file in `docs/` is, unless it is listed there.
+- To look at it: `jekyll serve -s docs -d ignored/site` (`apt-get install jekyll`), with `--host 0.0.0.0` in a container.

@@ -1,0 +1,16 @@
+{%- comment -%}
+A window with a program in it. file: one of examples/, title: what the window is called.
+Of a program with two lines of dashes only what is between them is shown.
+{%- endcomment -%}
+{%- capture source -%}{%- include examples/{{ include.file }} -%}{%- endcapture -%}
+{%- assign line = "----------------------------------------" -%}
+{%- assign parts = source | split: line -%}
+{%- if parts.size > 1 -%}{%- assign source = parts[1] -%}{%- endif -%}
+<div class="window">
+  <div class="bar"><i></i><i></i><i></i><span>{{ include.title }}</span></div>
+  {% highlight haskell %}{{ source }}{% endhighlight %}
+  {%- if include.output %}
+  <pre class="output{% if include.wrong %} wrong{% endif %}" tabindex="0" aria-label="Output"><b>$ {{ include.command }}</b>
+{{ include.output }}</pre>
+  {%- endif %}
+</div>

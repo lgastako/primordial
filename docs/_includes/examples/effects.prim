@@ -1,0 +1,22 @@
+-- The page shows what is between the two lines of dashes. SiteSpec runs all of it.
+
+main : Resolver -> Eff {Console, Llm} ()
+main res = do
+  console <- resolve res console "Out"
+  model <- resolve res llm "Chat"
+  case (console, model) of
+    (Ok out, Ok chat) -> ask out chat
+    _ -> pure ()
+
+----------------------------------------
+-- This can use a console and a language model.
+-- It can't do anything else, and its type says so.
+ask : Handle Console -> Handle Llm -> Eff {Console, Llm} ()
+ask out model = do
+  consolePrint out "What do you want to know?"
+  question <- consoleReadLine out
+  let prompt = fromMaybe "Why is the sky blue?" question
+  llmComplete model [Message User prompt] >>= \case
+    Ok answer -> consolePrint out answer
+    Err (LlmError e) -> consolePrint out ("error: " <> e)
+----------------------------------------

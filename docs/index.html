@@ -1,0 +1,124 @@
+---
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ site.title }}: a language for programs that rewrite themselves</title>
+  <meta name="description" content="{{ site.description }}">
+  <meta property="og:title" content="{{ site.title }}">
+  <meta property="og:description" content="{{ site.description }}">
+  <meta name="theme-color" content="#e2e8d3">
+  <link rel="icon" href="assets/symbol.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<div class="page">
+  <header class="mast">
+    <div class="identity">
+      <img src="assets/symbol.svg" alt="" width="54" height="54">
+      <div>
+        <h1>primordial</h1>
+        <p class="eyebrow">A programming language</p>
+      </div>
+    </div>
+    <p class="motto">Pure &middot; lazy &middot; self-modifying</p>
+    <p class="meta"><strong>Early days</strong> An experiment, not for production</p>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="pitch">
+        <p class="eyebrow">01 / Growth</p>
+        <h2>Programs that rewrite themselves while they run</h2>
+        <p>primordial is a pure, lazy, statically typed language in the family of Haskell. Its programs can edit
+          their own source, compile it, and carry on as the result, with their state intact.</p>
+        <p>A new version starts on trial. If it crashes or hangs before it confirms, the old one takes over again.</p>
+        <p class="actions"><a class="button filled" href="#try">Try it</a> <a class="button" href="{{ site.repo_url }}">Source on GitHub</a></p>
+      </div>
+      <figure>
+        <div class="arch">
+          {% include landscape.svg %}
+          {% include code.html file="swap.prim" title="swap.prim" command="primordial run swap.prim" output="total: 1
+total: 11" %}
+        </div>
+        <figcaption><span>The heart of a program that changes its own step from 1 to 10</span>
+          <a href="{{ site.repo_url }}/blob/main/docs/_includes/examples/swap.prim">The whole program</a></figcaption>
+      </figure>
+    </section>
+
+    <div class="pair">
+      <section>
+        <div class="heading"><h2>Every case, or no program</h2><p class="eyebrow">02 / Certainty</p></div>
+        <p>A case that nobody thought of is an error, not a warning. When a program replaces itself, a constructor that is
+          new can't slip into an old catch-all either.</p>
+        <div class="field gold">{% include code.html file="shapes.prim" title="shapes.prim" command="primordial check shapes.prim" wrong=true output="shapes.prim:8:8: error:
+  non-exhaustive patterns in case expression: not matched: Triangle _ _" %}</div>
+      </section>
+      <section>
+        <div class="heading"><h2>Effects you can read</h2><p class="eyebrow">03 / Limits</p></div>
+        <p>Types list the effects that code may have. Programs name what they need, and a file outside of them says which
+          model or terminal that is, so they never see a key or a URL.</p>
+        <div class="field teal">{% include code.html file="effects.prim" title="ask.prim" %}</div>
+      </section>
+    </div>
+
+    <div class="pair">
+      <section>
+        <div class="heading"><h2>Familiar ground</h2><p class="eyebrow">04 / Language</p></div>
+        <p>Inference, type classes, pattern matching and records whose fields don't clash.
+          <code>:</code> means &ldquo;has type&rdquo;, and <code>::</code> builds a list.</p>
+        <div class="field clay">{% include code.html file="records.prim" title="garden.prim" %}</div>
+      </section>
+      <section>
+        <div class="heading"><h2>Under the soil</h2><p class="eyebrow">05 / Roots</p></div>
+        <dl>
+          <div><dt>Written in itself</dt><dd>The compiler is a primordial program, and compiles itself.</dd></div>
+          <div><dt>WebAssembly, garbage collected</dt><dd>Programs become WasmGC modules, for Node and for the browser.</dd></div>
+          <div><dt>You approve the changes</dt><dd>The host can show you each change as a diff before it runs. The program can't skip the question.</dd></div>
+          <div><dt>Every version is kept</dt><dd>Versions are named by their content, so a program can go back to any of them.</dd></div>
+        </dl>
+        <aside>
+          <h3>A chat bot that edits itself</h3>
+          <p>Ask <a href="{{ site.repo_url }}/blob/main/examples/chat.prim">the example bot</a> for a change to itself. A
+            language model writes it, you approve it, and the conversation carries on in the new version.</p>
+        </aside>
+      </section>
+    </div>
+
+    <section id="try" class="try">
+      <div>
+        <div class="heading"><h2>Try it</h2><p class="eyebrow">06 / Planting</p></div>
+        <p>All you need is <a href="https://nodejs.org/">Node</a> 22 or later. The first run makes the compiler from its own
+          source, which takes some seconds.</p>
+        <p>The chat bot also wants a language model: <a href="https://ollama.com/">Ollama</a> on your machine, or any other that
+          you name in its bindings. The <a href="{{ site.repo_url }}#readme">README</a> says how.</p>
+      </div>
+      <div class="window">
+        <div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
+        <pre class="shell" tabindex="0" aria-label="Commands"><span class="c1"># get it</span>
+git clone {{ site.repo_url }}
+cd primordial
+
+<span class="c1"># a program that replaces itself</span>
+bin/primordial run examples/swap.prim \
+  --bindings examples/bindings.swap.json
+
+<span class="c1"># the chat bot, in the terminal or in a web page</span>
+bin/primordial run examples/chat.prim \
+  --bindings examples/bindings.json
+bin/primordial serve examples/chat.prim \
+  --bindings examples/bindings.json</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>primordial is young, and everything about it may change.</span>
+    <a class="button" href="{{ site.repo_url }}">Source on GitHub</a>
+    <span>&copy; 2026 John Evans</span>
+  </footer>
+</div>
+</body>
+</html>

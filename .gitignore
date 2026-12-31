@@ -3,3 +3,5 @@
 host/test/.wire.wasm
 ignored/
 .versions/
+docs/_site/
+docs/.jekyll-cache/
